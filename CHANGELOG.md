@@ -2,6 +2,30 @@
 
 # Changelog
 
+### Unreleased
+
+**Changed: the ledger's NDJSON export is byte-stable**
+
+- **`ledger.export_reconstruction` writes the same bytes for the same graph.** The relationship lines carried
+  `stmt_id`, a counter the ledger assigns, so two ledgers holding the same graph wrote different files, and a diff of
+  two exports showed ids instead of changes. The export no longer writes `stmt_id`: a relationship is identified by
+  `(s, p, o, graph)`. The relationships are ordered by subject, predicate, object, graph (the default graph first) and
+  canonical qualifiers, by Unicode code point; the order no longer falls back on the counter. The file is opened as
+  UTF-8 with `\n` line ends, so the same graph no longer differs between operating systems (on Windows each line
+  ended in `\r\n`).
+- **The first line is a header**, `{"format":"ivg-ledger-export","type":"header","version":1}`, naming the format and
+  its version. It holds no time, host, namespace, revision id or actor. A graph with no nodes or relationships exports
+  as the header alone. `ExportSummary.nodes` and `.rels` do not count it.
+- **`import_graph_ndjson` reads the header** without a warning and counts it nowhere. A header of another
+  format, or of a version it does not know, raises `ValueError` naming it, and nothing is written (before, an unknown line was skipped with a
+  warning). Files written by 4.7.1 and earlier, with no header and a `stmt_id` on each relationship, import as before.
+  It reads the file as UTF-8 (it used the platform's default encoding).
+- **What to do.** Nothing, for a file that IVG's own `import_graph_ndjson` reads. A program that read `stmt_id` from
+  an export takes `(s, p, o, graph)` instead; `ledger.reconstruct`, `ledger.diff` and the streamed reconstruction
+  still carry `stmt_id`. A file kept in version control shows one diff when it is first written again, for the header
+  and the dropped `stmt_id`. The `ExportLine` contract (spec 213, `changeset.schema.json`) no longer requires
+  `stmt_id` on a `rel` line and gains the header line.
+
 ### v4.7.1 (2026-11-14)
 
 Fixes for the wrong answers a code review of 4.7.0 found, each checked against the 4.7.0 release.
