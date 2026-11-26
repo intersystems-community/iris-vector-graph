@@ -1239,6 +1239,19 @@ The seven nodes are the six from section 2 and Frank; the nine edges are the eig
 `export_temporal_edges_ndjson(path)` writes those. RDF export (`export_rdf`, Turtle, N-Triples,
 N-Quads, JSON-LD) is in the [Semantic Layer guide](SEMANTIC_LAYER.md).
 
+`ledger.export_reconstruction(revision_id, path)` (section 9) writes the graph as of a revision, in a form a
+version-control system can diff: two ledgers that hold the same graph write the same bytes, however many revisions
+built it and in whatever order the operations ran. The first line is a header,
+`{"format":"ivg-ledger-export","type":"header","version":1}`. Then come the nodes by id, and the relationships by
+subject, predicate, object, graph (the default graph first) and qualifiers, in Unicode code point order. Every line
+has sorted keys and non-ASCII text as it is, the file is UTF-8, and each line ends in `\n` on every operating system.
+The file holds a graph, not its history, so it has no revision id, time or actor. A relationship line has no
+`stmt_id` (the ledger's own counter, which differs between ledgers): a relationship is identified by its subject,
+predicate, object and graph. The summary's `nodes` and `rels` leave the header out. `import_graph_ndjson` reads the
+file, and reads the files older IVG wrote, which have no header and a `stmt_id` on each relationship. A header whose
+version it does not know, or a header of another format, raises `ValueError`, naming it, before it writes anything. The line shapes are in
+[Data formats](setup/DATA_FORMATS.md#3-ndjson).
+
 ---
 
 ## 11. More

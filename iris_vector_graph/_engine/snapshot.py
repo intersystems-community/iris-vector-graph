@@ -438,6 +438,36 @@ def kg_export_subscripts() -> List[List[str]]:
     ]
 
 
+#: The ledger export format versions ``import_graph_ndjson`` reads (spec 263; the header line names one).
+LEDGER_EXPORT_VERSIONS = (1,)
+
+
+def _check_ledger_export_header(header: Dict[str, Any], path: str) -> None:
+    """Raise ``ValueError`` unless ``header`` (a ledger export's first line) names this format and a version IVG reads.
+
+    A version is an integer; ``True``, ``1.0`` and ``"1"`` are not version 1. The message names what the file says."""
+    from iris_vector_graph.ledger.export import EXPORT_FORMAT
+
+    if header.get("format") != EXPORT_FORMAT:
+        raise ValueError(
+            f"import_graph_ndjson: {path} starts with a header of format {header.get('format')!r}, not {EXPORT_FORMAT!r}. "
+            "Nothing was written"
+        )
+    readable = ", ".join(map(str, LEDGER_EXPORT_VERSIONS))
+    if "version" not in header:
+        raise ValueError(
+            f"import_graph_ndjson: {path} starts with a header that names no version; "
+            f"this IVG reads ledger export version(s) {readable}. Nothing was written"
+        )
+    version = header["version"]
+    if type(version) is not int or version not in LEDGER_EXPORT_VERSIONS:
+        raise ValueError(
+            f"import_graph_ndjson: {path} is a ledger export of version {version!r}, which this IVG does not read "
+            f"(it reads version(s) {readable}); upgrade IVG to import it. "
+            "Nothing was written"
+        )
+
+
 class SnapshotMixin:
     """Graph snapshot/serialization mixin for IRISGraphEngine.
 
@@ -1746,6 +1776,10 @@ class SnapshotMixin:
         ``upsert_nodes`` their endpoints are created there first. An edge line names its endpoints ``source``
         and ``target`` (or ``source_id`` and ``target_id``). Malformed lines, lines of an unknown kind, and node or
         edge lines missing their id, source, predicate or target are logged with their line number and skipped.
+        A ledger export's first line is a header (``{"format":"ivg-ledger-export","type":"header","version":1}``,
+        spec 263): it is read without a warning and counted nowhere. A header of a version this IVG does not read
+        raises ``ValueError`` naming it, before anything is written. Files with no header (written before 4.8.0)
+        import as before, and a ``stmt_id`` on a relationship line is ignored. The file is read as UTF-8.
         Returns ``nodes``, ``edges`` and ``temporal_edges``, the lines processed (not rows created), and
         ``skipped``, the lines skipped.
         """
@@ -1755,12 +1789,15 @@ class SnapshotMixin:
         temporal_edges = 0
         skipped = 0
         temporal_batch = []
+        first_line = True
 
-        with open(path, "r") as f:
+        with open(path, "r", encoding="utf-8") as f:
             for lineno, line in enumerate(f, start=1):
                 line = line.strip()
                 if not line:
                     continue
+                at_first_line = first_line
+                first_line = False
                 try:
                     event = json.loads(line)
                 except json.JSONDecodeError:
@@ -1775,6 +1812,9 @@ class SnapshotMixin:
                 kind = event.get("kind", "")
                 # spec 213: reconstruction exports use {"type": "node"|"rel", ...}
                 etype = event.get("type", "")
+                if at_first_line and not kind and etype == "header":
+                    _check_ledger_export_header(event, path)
+                    continue
                 if not kind and etype == "node":
                     kind = "node"
                     event = {

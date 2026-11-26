@@ -325,8 +325,18 @@
       }
     },
     "ExportLine": {
-      "description": "One NDJSON line of a reconstruction export (FR-037). Superset of import_graph_ndjson input.",
+      "description": "One NDJSON line of a reconstruction export (FR-037). Superset of import_graph_ndjson input. Spec 263: the first line is the header; a rel line carries no stmt_id (a relationship is identified by s, p, o, graph); every line is canonical JSON (sorted keys, compact separators, non-ASCII as is) and ends in LF.",
       "oneOf": [
+        {
+          "type": "object",
+          "required": ["type", "format", "version"],
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "header" },
+            "format": { "const": "ivg-ledger-export" },
+            "version": { "const": 1 }
+          }
+        },
         {
           "type": "object",
           "required": ["type", "id"],
@@ -339,15 +349,14 @@
         },
         {
           "type": "object",
-          "required": ["type", "s", "p", "o", "stmt_id"],
+          "required": ["type", "s", "p", "o"],
           "properties": {
             "type": { "const": "rel" },
             "s": { "type": "string" },
             "p": { "type": "string" },
             "o": { "type": "string" },
             "graph": { "type": ["string", "null"] },
-            "quals": { "type": "object" },
-            "stmt_id": { "$ref": "#/$defs/StmtId" }
+            "quals": { "type": "object" }
           }
         }
       ]

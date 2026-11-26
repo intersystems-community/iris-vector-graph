@@ -138,6 +138,25 @@ engine.execute_cypher("MATCH (d {node_id: 'drug:Erlotinib'})-[:TARGETS]->(g) RET
 # → [['EGFR']]
 ```
 
+The ledger's reconstruction export, `ledger.export_reconstruction(revision_id, path)`, is NDJSON of another shape,
+written so that two ledgers holding the same graph write the same bytes. A header line comes first, then a
+`{"type": "node", ...}` line per node (by id), then a `{"type": "rel", ...}` line per relationship (by subject,
+predicate, object, graph and qualifiers; `graph` is `null` for the default graph, and sorts first):
+
+```jsonl
+{"format":"ivg-ledger-export","type":"header","version":1}
+{"id":"pump-7","labels":["Equipment"],"props":{"status":"ok"},"type":"node"}
+{"id":"tank-2","labels":[],"props":{},"type":"node"}
+{"graph":null,"o":"tank-2","p":"FEEDS","quals":{"weight":"1.0"},"s":"pump-7","type":"rel"}
+```
+
+Keys are sorted, separators are compact, non-ASCII text is written as it is, the file is UTF-8 without a byte-order
+mark, and every line ends in `\n` on every operating system. A `rel` line has no `stmt_id`: the ledger's counter
+differs between ledgers, and the subject, predicate, object and graph identify a relationship. The header names the
+format and its version (1) and holds nothing else. `import_graph_ndjson` reads the header without a warning and
+counts it nowhere. It raises `ValueError`, before writing anything, for a header of another format or a version it does not read. A
+file with no header, as older IVG wrote, imports as before, and so does a `stmt_id` on a `rel` line (it is ignored).
+
 The edge's `confidence` is a relationship property, and reads back as the number it was written as:
 
 ```python
