@@ -22,6 +22,13 @@
 # running, scripts/dev/driver_matrix.sh runs the property-reading E2E files under the same two interpreters, in a
 # scratch namespace made for this run and dropped after.
 #
+# Speed (4.8.0): the venvs are built at the same time, then the three unit suites (every interpreter and driver the
+# gate named, none dropped) run at the same time, each in a copy of the tree of its own and under pytest-xdist
+# (IVG_UNIT_WORKERS workers each, default a third of the cores, 2 to 8). The unit suite never touches the container (the
+# Docker daemon is hidden), so the three share nothing. A job that fails, or is killed, fails the script
+# (scripts/dev/parallel_jobs.sh, tests/unit/test_480_ci_parity_parallel.py). The container stages, which time and
+# reset a namespace, still run alone, after the units.
+#
 # Gate mode (R309): IVG_GATE=1 is exported, so an E2E test that skips without a line in tests/e2e/gate_skips.txt
 # fails (tests/e2e/gate.py).
 #
@@ -59,44 +66,76 @@ done
 
 driver_of() { "$1" -c 'import importlib.metadata as m; print(m.version("intersystems-irispython"))'; }
 
+# 4.8.0: the venvs are built, and then the unit suites run, at the same time (scripts/dev/parallel_jobs.sh). The three
+# runs share nothing, so one after another was 16 of the script's 21 minutes. Each has a copy of the tree of its own
+# ($WORK/src-<tag>), its own venv and its own pytest-xdist workers; every job's output is printed in the order the jobs
+# were started, and a job that fails (or never reports) fails the script.
+# shellcheck source=scripts/dev/parallel_jobs.sh
+source "$REPO/scripts/dev/parallel_jobs.sh"
+pj_init "$WORK/jobs"
+UNIT_TARGET="${IVG_UNIT_TARGET:-tests/unit}" # a developer checking the plumbing narrows it; a gate run never does
+cores="$(getconf _NPROCESSORS_ONLN 2>/dev/null || nproc 2>/dev/null || echo 4)"
+UNIT_WORKERS="${IVG_UNIT_WORKERS:-$(( cores / 3 < 2 ? 2 : (cores / 3 > 8 ? 8 : cores / 3) ))}" # three runs share the host
+
+build_venv() { # build_venv <python version> <driver pin or fresh> <tag>
+    local py=$1 drv=$2 tag=$3
+    local venv="$WORK/venv-$tag" src="$WORK/src-$tag"
+    cp -Rp "$WORK/src" "$src"
+    "$UV" venv -q --python "$py" "$venv"
+    (cd "$src" && VIRTUAL_ENV="$venv" "$UV" pip install -q -e ".[dev,full]")
+    if [ "$drv" != fresh ]; then
+        VIRTUAL_ENV="$venv" "$UV" pip install -q "intersystems-irispython==${drv}"
+        if [ "$(driver_of "$venv/bin/python")" != "$drv" ]; then
+            echo "ci-parity: $venv has intersystems-irispython $(driver_of "$venv/bin/python"), not $drv"
+            return 1
+        fi
+    fi
+    touch "$venv/.ivg-ready"
+}
+
+run_unit() { # run_unit <tag>
+    # Some fixtures (arno_iris_connection) skip only when `docker ps` does not list
+    # the container, so a running local container lets live tests run here that CI
+    # skips. CI's runner has no Docker daemon: neither does this run. The container
+    # names stay at their defaults, which tests assert on.
+    local tag=$1
+    cd "$WORK/src-$tag" && SKIP_IRIS_TESTS=true DOCKER_HOST=unix:///nonexistent/ci-parity.sock \
+        "$WORK/venv-$tag/bin/python" -m pytest "${UNIT_TARGET:-tests/unit}" \
+        -q --no-header --tb=short -p no:cacheprovider -rfE -n "$UNIT_WORKERS"
+}
+
 status=0
+tags=()
 for py in "${VERSIONS[@]}"; do
     # the first version once per driver, pinned; the others as a fresh install resolves them
     if [ "$py" = "${VERSIONS[0]}" ]; then pins=("${DRIVERS[@]}"); else pins=(fresh); fi
     for drv in "${pins[@]}"; do
-        echo "=== unit suite, Python $py, intersystems-irispython $drv ==="
-        venv="$WORK/venv-$py-$drv"
-        "$UV" venv -q --python "$py" "$venv"
-        (cd "$WORK/src" && VIRTUAL_ENV="$venv" "$UV" pip install -q -e ".[dev,full]")
-        if [ "$drv" != fresh ]; then
-            VIRTUAL_ENV="$venv" "$UV" pip install -q "intersystems-irispython==${drv}"
-            if [ "$(driver_of "$venv/bin/python")" != "$drv" ]; then
-                echo "ci-parity: $venv has intersystems-irispython $(driver_of "$venv/bin/python"), not $drv"
-                status=1
-                continue
-            fi
-        fi
-        # Some fixtures (arno_iris_connection) skip only when `docker ps` does not list
-        # the container, so a running local container lets live tests run here that CI
-        # skips. CI's runner has no Docker daemon: neither does this run. The container
-        # names stay at their defaults, which tests assert on.
-        if ! (cd "$WORK/src" && SKIP_IRIS_TESTS=true DOCKER_HOST=unix:///nonexistent/ci-parity.sock \
-            "$venv/bin/python" -m pytest tests/unit \
-            -q --no-header --tb=short -p no:cacheprovider -rfE); then
-            status=1
-        fi
+        tags+=("$py-$drv")
+        pj_start "venv-$py-$drv" build_venv "$py" "$drv" "$py-$drv"
     done
 done
+pj_wait || status=1
+for tag in "${tags[@]}"; do
+    if [ -f "$WORK/venv-$tag/.ivg-ready" ]; then
+        pj_start "unit-$tag" run_unit "$tag"
+    else
+        echo "ci-parity: venv-$tag was not built: its unit suite is not run, and the script fails"
+        status=1
+    fi
+done
+echo "=== unit suites (Python/driver ${tags[*]}), $UNIT_WORKERS pytest-xdist workers each ==="
+pj_wait || status=1
 
 # the docs and the inventory run under the driver a fresh install gets
 venv_old="$WORK/venv-${VERSIONS[0]}-${DRIVERS[0]}"
 venv0="$WORK/venv-${VERSIONS[0]}-${DRIVERS[1]}"
+src0="$WORK/src-${VERSIONS[0]}-${DRIVERS[1]}" # the tree venv0 was installed from
 
 # Doc-test layer 2 (4.6.0 R043): every link, path, class, method, global, env var, port and script the docs name
 # exists. No container: it always runs, with the Docker daemon hidden as above. Its known failures are XFAIL
 # (tests/docs/consistency_known_failures.txt); -rx lists them.
 echo "=== docs agree with the code (R043) ==="
-if ! (cd "$WORK/src" && SKIP_IRIS_TESTS=true DOCKER_HOST=unix:///nonexistent/ci-parity.sock \
+if ! (cd "$src0" && SKIP_IRIS_TESTS=true DOCKER_HOST=unix:///nonexistent/ci-parity.sock \
     "$venv0/bin/python" -m pytest tests/docs/test_docs_consistent.py \
     -q --no-header --tb=short -p no:cacheprovider -rfEx); then
     status=1
@@ -107,13 +146,13 @@ fi
 CONTAINER="${IVG_TEST_CONTAINER:-ivg-iris-enterprise}"
 if [ "$(docker inspect -f '{{.State.Status}}' "$CONTAINER" 2>/dev/null)" = "running" ]; then
     echo "=== docs run and their answers match (R042), $CONTAINER namespace IVG460DOC ==="
-    if ! (cd "$WORK/src" && IVG_NAMESPACE=IVG460DOC "$venv0/bin/python" -m pytest tests/docs/test_docs_run.py \
+    if ! (cd "$src0" && IVG_NAMESPACE=IVG460DOC "$venv0/bin/python" -m pytest tests/docs/test_docs_run.py \
         -q --no-header --tb=line -p no:cacheprovider -rfExs); then
         status=1
     fi
     echo "=== installed inventory (spec 262 T061) ==="
-    if [ -f "$WORK/src/tests/e2e/test_262_inventory.py" ]; then
-        if ! (cd "$WORK/src" && "$venv0/bin/python" -m pytest tests/e2e/test_262_inventory.py \
+    if [ -f "$src0/tests/e2e/test_262_inventory.py" ]; then
+        if ! (cd "$src0" && "$venv0/bin/python" -m pytest tests/e2e/test_262_inventory.py \
             -q --no-header --tb=short -p no:cacheprovider -rfEs); then
             status=1
         fi
@@ -123,12 +162,12 @@ if [ "$(docker inspect -f '{{.State.Status}}' "$CONTAINER" 2>/dev/null)" = "runn
     # R309: the property-reading E2E files under both drivers, in a namespace of this run's own (never USER)
     matrix_ns="IVG460FXCP$(od -An -N2 -tx2 /dev/urandom | tr -d ' \n' | tr a-f A-F)"
     echo "=== both drivers: scripts/dev/driver_matrix.sh, namespace $matrix_ns ==="
-    if (cd "$WORK/src" && "$venv0/bin/python" scripts/dev/make_scratch_namespace.py "$matrix_ns"); then
-        if ! (cd "$WORK/src" && IVG_PY_REPO="$venv_old/bin/python" IVG_PY_FRESH="$venv0/bin/python" IVG_NAMESPACE="$matrix_ns" \
+    if (cd "$src0" && "$venv0/bin/python" scripts/dev/make_scratch_namespace.py "$matrix_ns"); then
+        if ! (cd "$src0" && IVG_PY_REPO="$venv_old/bin/python" IVG_PY_FRESH="$venv0/bin/python" IVG_NAMESPACE="$matrix_ns" \
             scripts/dev/driver_matrix.sh "$WORK/driver-matrix" --no-unit); then
             status=1
         fi
-        (cd "$WORK/src" && "$venv0/bin/python" scripts/dev/make_scratch_namespace.py --drop "$matrix_ns") || status=1
+        (cd "$src0" && "$venv0/bin/python" scripts/dev/make_scratch_namespace.py --drop "$matrix_ns") || status=1
     else
         echo "ci-parity: could not make $matrix_ns: driver matrix not run"
         status=1

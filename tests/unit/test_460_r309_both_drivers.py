@@ -41,10 +41,14 @@ def test_ci_parity_pins_each_driver_and_runs_the_unit_suite_with_it():
     code = _code(CI_PARITY)
     assert re.search(r'intersystems-irispython==\$\{?drv\}?', code), "a venv per driver, with that driver pinned"
     assert 'pins=("${DRIVERS[@]}")' in code, "the first Python version runs once per driver"
+    # 4.8.0: the per-driver loop starts a job per interpreter and driver (venv, then unit suite on that venv); the unit
+    # suite is `run_unit`, and a job that fails fails the wait that follows it
     loop = code[code.index('for drv in "${pins[@]}"'):]
-    unit = re.search(r"pytest tests/unit\b", loop)
-    assert unit, "the unit suite runs inside the per-driver loop"
-    assert "status=1" in loop[unit.start(): unit.start() + 400]
+    assert re.search(r'pj_start "venv-\$py-\$drv" build_venv "\$py" "\$drv"', loop), "a venv per driver, as a job"
+    assert re.search(r'pj_start "unit-\$tag" run_unit "\$tag"', code), "the unit suite runs on every venv built"
+    unit = re.search(r"pytest \"\$\{UNIT_TARGET:-tests/unit\}\"", code)
+    assert unit, "the unit suite's pytest line"
+    assert re.search(r"pj_wait \|\| status=1", code[code.index("pj_start \"unit-"):]), "a failed unit job fails the run"
 
 
 def test_ci_parity_checks_each_venv_has_the_driver_it_pinned():
