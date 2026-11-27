@@ -326,6 +326,12 @@ changed module, or names a changed ObjectScript class, plus a fixed smoke set); 
 through the engine is not picked. It prints what it left out and why. It exits 3, never 0, when the container is down and
 files were selected. Its result is not a gate.
 
+How weak it is, measured: replayed over the last 35 commits that changed library code and an existing E2E file, with
+only the library paths as input, its selection held an E2E file the commit changed in 10 of the 35 (11 of 58 files).
+Adding "E2E files that changed in the same commits as this module before" found no more, so it was left out. A fix's
+tests reach the code through the engine, not through an import; read the quick tier as feedback on the change's
+neighbourhood, not as regression cover.
+
 **Parallel E2E.** `scripts/dev/e2e_parallel.sh` runs `tests/e2e` across N pytest-xdist workers. Worker `gw<k>` runs in the
 scratch namespace `IVG470W<k+1>`, which the controller makes once before the workers start (IVG installed from the
 checkout) and drops after. Four rules keep that sound (`tests/xdist_ivg.py`, `tests/unit/test_480_xdist_isolation.py`):
