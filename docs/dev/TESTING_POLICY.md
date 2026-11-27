@@ -311,6 +311,50 @@ Private method through a throwaway subclass.
 - Timing assertions do not run under load. A full-suite run alongside other
   work is not a benchmark; rerun a timing failure alone before believing it.
 
+### Tiers and parallel runs (4.8.0)
+
+Three tiers, cheapest first. A faster tier never replaces the one after it.
+
+| Tier    | Command                                        | What it runs                                                                                                                      | When             |
+| ------- | ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | ---------------- |
+| quick   | `scripts/dev/quick.sh [--base REV] [-n N]`     | the unit suite under pytest-xdist, Docker hidden; the E2E files the change can reach, across N workers in namespaces of their own | every commit     |
+| parity  | `scripts/ci-parity.sh`                         | both Python versions and both drivers' unit suites at the same time, then the container stages and the wheel                      | before any push  |
+| release | `scripts/dev/e2e_parallel.sh -n N` (or serial) | the whole E2E tree, plus the TCK and the reader gate as `PRE_RELEASE_CHECKLIST.md` lists them                                     | before a release |
+
+The quick tier is a heuristic. `scripts/dev/quick_tier.py` picks E2E files by static analysis (a file that imports a
+changed module, or names a changed ObjectScript class, plus a fixed smoke set); a file that reaches a changed helper only
+through the engine is not picked. It prints what it left out and why. It exits 3, never 0, when the container is down and
+files were selected. Its result is not a gate.
+
+**Parallel E2E.** `scripts/dev/e2e_parallel.sh` runs `tests/e2e` across N pytest-xdist workers. Worker `gw<k>` runs in the
+scratch namespace `IVG470W<k+1>`, which the controller makes once before the workers start (IVG installed from the
+checkout) and drops after. Four rules keep that sound (`tests/xdist_ivg.py`, `tests/unit/test_480_xdist_isolation.py`):
+
+- A worker that would use a namespace other than its own raises, and an xdist run with no per-worker namespaces
+  (`IVG_XDIST_NAMESPACES=1`) is refused at connect. Two workers in one namespace collide: with the mapping forced to
+  one namespace, the isolation file errors with `ERROR #5864: ... has 'Graph.KG.LedgerRedact.cls' open for editing`.
+- Shared state keeps its files on one worker: a file and every gate group it shares, the FHIR session namespace
+  (`IVGFHIR`), and the files that change container-wide state (users, roles, the Docker daemon) are each one work unit.
+  The `r306` algorithm oracle splits by (mode, seed) because its cases write nothing shared.
+- `tests/e2e/test_480_xdist_namespace_isolation_e2e.py` runs first on every worker: each worker writes a node in its own
+  namespace and proves, through a connection into the other worker's namespace, that its node is absent there and the
+  other's is absent here.
+- Every worker must collect the same ids in the same order, or xdist aborts the run. A test id that holds a `uuid`, a
+  time or a set's order breaks that (`test_lone_label_count_e2e.py` did); `test_480_xdist_isolation.py` collects the
+  whole tree twice with different hash seeds and compares.
+
+**`--dist loadgroup` does not group with pytest 9.2.0 and pytest-xdist 3.8.0.** xdist reads an `xdist_group` mark through
+`item._nodeid`, which pytest 9.2 stopped reading, so the files and gate groups spread across workers and nothing says so.
+`tests/xdist_ivg.py` supplies its own scheduler (`pytest_xdist_make_scheduler`) and
+`test_under_real_xdist_a_file_and_its_gate_group_stay_on_one_worker...` runs real xdist to prove a group stays together.
+Recheck after any pytest or xdist upgrade.
+
+**Timing.** `IVG_TIMING_LOG=<file>` appends one JSON line per test phase as it ends, so a run of hours is readable while
+it goes; `scripts/dev/timing_report.py <file> [--top N]` turns it into a per-file table.
+
+**Container limits.** The workers share one IRIS instance. One suite at a time on it, and not beside another project's
+work: the write daemon stalls under heavy journaling (above). Namespace setup is serial and costs about 20 s each.
+
 ---
 
 ## Rationale
