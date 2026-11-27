@@ -102,3 +102,43 @@ def test_dist_other_than_loadgroup_is_refused():
     res = _run("-n", "2", "--dist", "load")
     assert res.returncode == 2
     assert "loadgroup" in res.stderr
+
+
+CT = "tests/e2e/test_460_r308_crosstype_e2e.py"
+
+
+def test_the_whole_tree_run_slices_the_crosstype_file_beside_the_workers_instead_of_inside_them():
+    out = _run("-n", "6").stdout.splitlines()
+    xdist = [ln for ln in out if " -n 6 " in ln + " "]
+    sliced = [ln for ln in out if "crosstype_sharded.sh" in ln]
+    assert len(xdist) == 1 and f"--ignore={CT}" in xdist[0]
+    assert len(sliced) == 1 and "-n 4" in sliced[0]
+
+
+def test_crosstype_shards_sets_the_slice_count_and_zero_leaves_the_file_to_the_workers():
+    out = _run("-n", "2", "--crosstype-shards", "3").stdout
+    assert "crosstype_sharded.sh -n 3" in out
+    off = _run("-n", "2", "--crosstype-shards", "0").stdout
+    assert "crosstype_sharded.sh" not in off and "--ignore" not in off
+
+
+def test_named_files_that_leave_the_crosstype_file_out_run_no_slices():
+    out = _run("-n", "2", "tests/e2e/test_edge_weights.py").stdout
+    assert "crosstype_sharded.sh" not in out and "--ignore" not in out
+
+
+def test_naming_the_crosstype_file_runs_it_as_slices_and_not_as_a_worker_path():
+    out = _run("-n", "2", CT, "tests/e2e/test_edge_weights.py").stdout.splitlines()
+    pytest_line = [ln for ln in out if "tests/e2e/test_edge_weights.py" in ln][0]
+    assert CT not in pytest_line.replace(f"--ignore={CT}", "")
+    assert any("crosstype_sharded.sh" in ln for ln in out)
+
+
+@pytest.mark.parametrize("bad", ["x", "-2", "1.5", ""])
+def test_a_slice_count_that_is_not_a_whole_number_is_refused(bad):
+    res = _run("-n", "2", "--crosstype-shards", bad)
+    assert res.returncode == 2 and "whole number" in res.stderr
+
+
+def test_the_environment_sets_the_default_slice_count():
+    assert "crosstype_sharded.sh -n 2" in _run("-n", "2", env={"IVG_E2E_CROSSTYPE_SHARDS": "2"}).stdout
