@@ -358,6 +358,18 @@ Recheck after any pytest or xdist upgrade.
 **Timing.** `IVG_TIMING_LOG=<file>` appends one JSON line per test phase as it ends, so a run of hours is readable while
 it goes; `scripts/dev/timing_report.py <file> [--top N]` turns it into a per-file table.
 
+**The crosstype file is sliced, not scheduled.** `test_460_r308_crosstype_e2e.py` is six tests (two graph modes by the
+comparison, math and size families) that each loop 47 to 962 cases, purging the SQL plan cache before every case so that
+no case is answered from an earlier case's cached types. xdist cannot split one test, and the purge stays: it is what
+catches a plan that keeps the first call's types. `e2e_parallel.sh` therefore runs the file as K slices beside the workers
+(`scripts/dev/crosstype_sharded.sh`: the file's own `IVG_R308_CT_SHARD=k/K`, one namespace `IVG470X<k+1>` each) and
+`scripts/dev/crosstype_merge.py` fails the run unless every family in both modes ran every case once across the slices
+and none disagreed. `--crosstype-shards 0` leaves the file to the workers.
+
+**The TCK runs sharded and under both drivers at once.** `scripts/tck/run_drivers.sh [-n SHARDS] <outdir> 540=<python>
+541=<python>` makes `IVG470TCK<driver><A..>` namespaces, runs each driver's `run_sharded.sh` side by side, fails if any
+namespace or any driver's run failed, and drops the namespaces.
+
 **Container limits.** The workers share one IRIS instance. One suite at a time on it, and not beside another project's
 work: the write daemon stalls under heavy journaling (above). Namespace setup is serial and costs about 20 s each.
 
