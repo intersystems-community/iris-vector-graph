@@ -14,10 +14,9 @@ from __future__ import annotations
 class LedgerMixin:
     @property
     def ledger(self):
-        """This engine's revision ledger client (``GraphLedger``, spec 213), made on first use and kept.
+        """This engine's revision ledger client (``GraphLedger``, spec 213), made on first use and kept; its methods include ``enable``, ``commit``, ``history``, ``verify``, ``export_reconstruction`` (the graph as of a revision) and ``export_prov`` (the history as PROV-O, spec 264).
 
-        Making it reads nothing from the database; its methods (``enable``, ``commit``, ``history``,
-        ``verify`` and the rest) call the server.
+        Making it reads nothing from the database; its methods call the server.
         """
         obj = self.__dict__.get("_ledger_obj")
         if obj is None:

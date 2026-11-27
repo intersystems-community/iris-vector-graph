@@ -2360,7 +2360,7 @@ The graph revision ledger. Defined in `LedgerMixin` (`iris_vector_graph/_engine/
 def ledger()
 ```
 
-This engine's revision ledger client (`GraphLedger`, spec 213), made on first use and kept.
+This engine's revision ledger client (`GraphLedger`, spec 213), made on first use and kept; its methods include `enable`, `commit`, `history`, `verify`, `export_reconstruction` (the graph as of a revision) and `export_prov` (the history as PROV-O, spec 264).
 
 ### SQL table mappings
 

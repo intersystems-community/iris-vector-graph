@@ -269,6 +269,20 @@ Limits of the PROV-O export in 4.6.0:
   history window by window with `ts_start` and `ts_end`.
 - `prov_as_dict` and `prov_export_from_cypher` read every temporal edge of the default graph to find theirs.
 
+## PROV-O provenance from ledger revisions
+
+`prov_export` describes temporal edges. The revision ledger records something else: who changed the graph, when, with
+what message and source, and which nodes and relationships each revision created or deleted.
+`engine.ledger.export_prov(path)` writes that as PROV-O: each revision is a `prov:Activity` with its `prov:Agent`, and
+each node or relationship it created, deleted or changed is linked to it with `prov:wasGeneratedBy`,
+`prov:wasInvalidatedBy` or `prov:wasInfluencedBy`. Nodes get the same IRI as in `prov_export`
+(`urn:ivg:entity/<node_id>`). No property, label or qualifier value is exported, and a revision whose content a
+redaction removed stays in the file marked `ivg:redacted true`.
+
+The default output is sorted N-Triples, byte-stable and needing no `rdflib`; `format="turtle"` writes a readable copy.
+`nodes`, `since` and `until` narrow it. The mapping table, the arguments and the guarantees are in the
+[User Guide](USER_GUIDE.md#10-export-and-snapshots).
+
 ## Using the files
 
 Load an export into a SPARQL store, for example Apache Jena Fuseki's upload endpoint:

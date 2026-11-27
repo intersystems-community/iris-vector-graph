@@ -1104,6 +1104,8 @@ the ledger head stays locked, so another connection's `commit` waits and then ra
   `Changeset(auto_stub_missing_nodes=True)` creates the missing nodes instead.
 - **Reading the past.** `ledger.reconstruct(revision_id)` returns the graph as of a revision, and
   `ledger.export_reconstruction(revision_id, path)` writes it as NDJSON for `import_graph_ndjson`.
+- **History as provenance.** `ledger.export_prov(path)` writes who changed what, when and why as W3C PROV-O
+  (section 10).
 - **Writes outside the ledger.** `create_node`, `create_edge` and the other methods still work with the ledger on.
   Their writes are not recorded, and `verify()` reports them (`verify(adopt=True)` records them). Strict mode refuses
   them instead:
@@ -1192,6 +1194,56 @@ predicate, object and graph. The summary's `nodes` and `rels` leave the header o
 file, and reads the files older IVG wrote, which have no header and a `stmt_id` on each relationship. A header whose
 version it does not know, or a header of another format, raises `ValueError`, naming it, before it writes anything. The line shapes are in
 [Data formats](setup/DATA_FORMATS.md#3-ndjson).
+
+`ledger.export_prov(path)` writes the ledger's history, not a graph, as W3C PROV-O: who changed the graph, when, with
+what message, and which nodes and relationships each revision created, deleted or changed. It only reads. It returns
+the counts:
+
+```python
+summary = engine.ledger.export_prov("history.nt")
+summary.revisions == len(engine.ledger.history(limit=1000).revisions)
+# → True
+```
+
+`summary` also has `entities` (the nodes and relationships named) and `triples`. `since` and `until` are revision ids
+that bound the range, both inclusive; `nodes` is one node id or a list, and keeps the revisions that created,
+deleted or changed one of them, or a relationship with one of them as an endpoint, and exports those entities from
+them. `format="turtle"` writes a readable copy (it needs the `[rdf]` extra and promises no layout). A `since` or
+`until` that is not a revision, `since` after `until`, an empty `nodes` list and an unknown `format` raise
+`ValueError` naming the argument, and nothing is written. A redaction that has not finished raises
+`RedactionInProgressError`, as the other ledger readers do.
+
+| Ledger                                        | PROV-O                                                                                                                                                                                             |
+| --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| a revision                                    | `prov:Activity` `urn:ivg:revision:<revision_id>`, with `prov:startedAtTime` and `prov:endedAtTime` (both the commit time: `xsd:dateTime`, UTC, milliseconds), `ivg:seq`, `ivg:opCount`, `ivg:kind` |
+| its actor                                     | `prov:Agent` `urn:ivg:agent:<actor_type>:<actor>` (each part percent-encoded), linked by `prov:wasAssociatedWith`, with `ivg:actorType`. The connection user is not exported                       |
+| message, source, correlation id, key          | `ivg:message`, `ivg:source` (the JSON text, keys sorted), `ivg:correlationId`, `ivg:idempotencyKey`, each when present                                                                             |
+| a revision whose content a redaction cleared  | `ivg:redacted true` and none of the four above                                                                                                                                                     |
+| a node a revision created, or deleted         | `prov:Entity` `urn:ivg:entity/<node_id>` (the IRI `prov_export` gives it), `prov:wasGeneratedBy`, or `prov:wasInvalidatedBy`, the revision                                                         |
+| a relationship it created, or deleted         | `prov:Entity` `urn:ivg:rel:<s>:<p>:<o>:<graph>` (each part percent-encoded, the graph empty for the default graph), linked the same way. The ledger's statement counter is never exported          |
+| a label, property or qualifier it changed     | `prov:wasInfluencedBy` the revision. No value, label or qualifier value is exported                                                                                                                |
+| a record that redaction replaced by tombstone | nothing: no entity and no link                                                                                                                                                                     |
+
+`ivg:` is `urn:ivg:vocab/`. A node or relationship created together with its labels, properties or qualifiers is
+linked twice to that revision, once as generated and once as influenced. Because no value is exported, the file cannot
+show content that a redaction later removes; a revision whose records were redacted stays in the file, so the history's
+shape is kept, and says so with `ivg:redacted true` in place of its free text (see
+[ADR-0013](adr/0013-redaction-removes-content-from-history.md)). A qualifier change in a revision after the one that
+created the relationship names the relationship from that earlier create record, read from the history before the range.
+
+The default, `format="nt"`, is sorted N-Triples and is the contract: UTF-8, `\n` on every operating system, one triple
+per line, the lines in Unicode code point order, no blank nodes, no duplicates, no header, one `\n` at the end, and no
+`rdflib` needed. The same ledger gives the same bytes. Two ledgers built separately differ in each revision's id and
+commit time (the ledger assigns both), and in nothing else, when they hold the same history. An empty ledger writes an
+empty file.
+
+```text
+<urn:ivg:entity/pump-7> <http://www.w3.org/ns/prov#wasGeneratedBy> <urn:ivg:revision:2c1b9b7a5d0d4a7a8f0e6c5d9a1f3e44> .
+<urn:ivg:revision:2c1b9b7a5d0d4a7a8f0e6c5d9a1f3e44> <http://www.w3.org/ns/prov#wasAssociatedWith> <urn:ivg:agent:ingest:etl-bot> .
+```
+
+The ledger's PROV-O export and `prov_export` (temporal edges, [Semantic Layer guide](SEMANTIC_LAYER.md)) are separate;
+`prov_export` is unchanged.
 
 ---
 
