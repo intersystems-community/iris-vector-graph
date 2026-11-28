@@ -1,4 +1,4 @@
-"""4.7.2: an index setup could not create is named in the reply and at WARNING.
+"""4.7.2: an index setup could not create is named in the reply and in the log (INFO for an optional one: test_472_optional_indexes).
 
 On IRIS 2026.1 no expression index is accepted in SQL DDL, so ``idx_edges_confidence`` (``JSON_VALUE(qualifiers,
 '$.confidence')``) is refused with SQLCODE -1 and setup carried on: the skip was a DEBUG line, the
@@ -8,7 +8,7 @@ On IRIS 2026.1 no expression index is accepted in SQL DDL, so ``idx_edges_confid
   create (the reason is the server's error on one line); an index that exists, or that the ALTER TABLE fallback
   created, is not skipped;
 - ``initialize_schema()``'s reply carries them under ``skipped_indexes``, and the log gets one WARNING per index per
-  run saying which queries run without it.
+  run saying which queries run without it (WARNING, or INFO for an optional index no IVG query reads).
 """
 
 from __future__ import annotations
@@ -228,22 +228,23 @@ def test_a_setup_that_skips_nothing_replies_an_empty_list():
     assert status["skipped_indexes"] == []
 
 
-def test_one_warning_per_index_per_run_naming_the_index_and_what_runs_without_it(caplog):
+def test_one_line_per_index_per_run_naming_the_index_and_what_runs_without_it(caplog):
     with caplog.at_level(logging.INFO, logger="iris_vector_graph"):
         _run_setup()
-    lines = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING and CONFIDENCE in r.getMessage()]
+    # idx_edges_confidence is optional: INFO (the required-index WARNING is in test_472_optional_indexes)
+    lines = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO and CONFIDENCE in r.getMessage()]
     assert len(lines) == 1, lines
     assert "confidence" in lines[0] and "qualifiers" in lines[0]
     assert "KEYS expected" in lines[0]
     assert "scan" in lines[0]  # which queries run without it: they scan rdf_edges
 
 
-def test_a_second_run_warns_again_once(caplog):
+def test_a_second_run_says_it_again_once(caplog):
     with caplog.at_level(logging.INFO, logger="iris_vector_graph"):
         _run_setup()
         caplog.clear()
         _run_setup()
-    lines = [r for r in caplog.records if r.levelno == logging.WARNING and CONFIDENCE in r.getMessage()]
+    lines = [r for r in caplog.records if r.levelno == logging.INFO and CONFIDENCE in r.getMessage()]
     assert len(lines) == 1
 
 

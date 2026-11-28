@@ -436,6 +436,27 @@ class AdminMixin:
                 "initialize_schema() records the schema as its last step). Run initialize_schema() again.")
         return recorded, refusal, count, None
 
+    def _optional_indexes_not_built(self, cursor, errors: list) -> List[str]:
+        """The optional indexes (``GraphSchema.OPTIONAL_INDEXES``) this IVG Schema does not hold, in name order. A failed
+        read is an error on the report and an empty list, not a claim that every one is missing (4.7.2)."""
+        from iris_vector_graph.schema import GraphSchema
+
+        wanted = sorted(GraphSchema.OPTIONAL_INDEXES)
+        try:
+            cursor.execute(
+                "SELECT INDEX_NAME FROM INFORMATION_SCHEMA.INDEXES WHERE TABLE_SCHEMA = ? AND INDEX_NAME IN ("
+                + ", ".join("?" for _ in wanted) + ")",
+                [self._ivg_schema, *wanted],
+            )
+            held = {str(row[0]).lower() for row in cursor.fetchall()}
+        except Exception as e:
+            from iris_vector_graph._dictionary import sql_refused
+
+            if not sql_refused(e):  # a role refused the catalog cannot tell either way: no claim, no error (R050)
+                errors.append(f"optional index probe failed (INFORMATION_SCHEMA.INDEXES): {e}")
+            return []
+        return [name for name in wanted if name.lower() not in held]
+
     def _status_probes(self, internals: bool) -> "EngineStatus":
         import time as _time
 
@@ -667,6 +688,7 @@ class AdminMixin:
             ivf_indexes=ivf,
             bm25_indexes=bm25,
             plaid_indexes=plaid,
+            optional_not_built=self._optional_indexes_not_built(cursor, errors),
         )
 
         if arno.loaded and arno.capabilities.get("bfs") and adjacency.nkg_populated:

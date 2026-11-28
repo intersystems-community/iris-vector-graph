@@ -2524,8 +2524,12 @@ class SchemaMixin:
         GraphSchema.ensure_indexes(cursor, skipped=skipped_indexes)
         skipped_indexes = self._skipped_indexes_in_schema(skipped_indexes)
         for entry in skipped_indexes:
-            logger.warning(
-                "IVG setup: index %s on %s was not created, so %s. IRIS said: %s",
+            # an optional index no IVG query reads is INFO; one IVG's queries rely on is a WARNING
+            optional = entry["index"] in GraphSchema.OPTIONAL_INDEXES
+            logger.log(
+                logging.INFO if optional else logging.WARNING,
+                "IVG setup: %sindex %s on %s was not created, so %s. IRIS said: %s",
+                "optional " if optional else "",
                 entry["index"],
                 entry["table"],
                 GraphSchema.INDEX_IMPACT.get(entry["index"], "queries that filter on its columns scan the table"),

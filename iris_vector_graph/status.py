@@ -68,6 +68,9 @@ class IndexInventory:
     ivf_indexes: List[str] = field(default_factory=list)
     bm25_indexes: List[str] = field(default_factory=list)
     plaid_indexes: List[str] = field(default_factory=list)
+    # 4.7.2: the optional indexes (GraphSchema.OPTIONAL_INDEXES, none of them read by IVG's own queries) this namespace
+    # does not hold, e.g. idx_edges_confidence on IRIS 2026.3, which refuses it; setup says so at INFO
+    optional_not_built: List[str] = field(default_factory=list)
 
 
 @dataclass
@@ -294,6 +297,9 @@ class EngineStatus:
             lines.append(f"  IVF:   {ivf_names}")
             lines.append(f"  PLAID: {plaid_names}")
             lines.append(f"  BM25:  {bm25_names}")
+
+        for name in self.indexes.optional_not_built:
+            lines.append(f"Optional index:  {name} (optional, not built)")
 
         if not self.adjacency.kg_predicates_consistent and self.adjacency.kg_populated:
             lines.append(

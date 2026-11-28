@@ -154,13 +154,17 @@
   none of them. A regression test pins it (`tests/e2e/test_472_bulk_edges_fk_e2e.py`).
   **Fixed: setup says what it did not create**
 
-- **An index setup could not create is named in the reply and at WARNING.** On IRIS 2026.1 no expression index is
+- **An index setup could not create is named in the reply and in the log.** On IRIS 2026.1 no expression index is
   accepted in SQL DDL, so `idx_edges_confidence` (`JSON_VALUE(qualifiers, '$.confidence' RETURNING INTEGER)`) is
   refused with `SQLCODE -1`, "KEYS expected, IDENTIFIER (qualifiers) found". Setup carried on, as it should, and said
   nothing at the default log level: the skip was a DEBUG line, `warnings` was `[]` and no key named the index.
   `initialize_schema()` now returns `skipped_indexes`, a list of `{"index", "table", "reason"}` (the server's error on
-  one line; `[]` when nothing was skipped), and logs one WARNING per skipped index per run, naming it and saying
-  which queries run without it. It covers every index setup creates and lets fail without raising: `idx_edges_confidence`,
+  one line; `[]` when nothing was skipped), and logs one line per skipped index per run, naming it and saying
+  which queries run without it: a WARNING for an index IVG's queries rely on, and INFO for the three optional ones
+  (`idx_edges_confidence` and the two iFind indexes, `GraphSchema.OPTIONAL_INDEXES`), which no IVG query reads, so a
+  server that refuses `idx_edges_confidence` (IRIS 2026.3 does) does not put a WARNING in every setup. `status()` lists
+  an optional index the namespace does not hold (`status.indexes.optional_not_built`, and an "Optional index: ...
+  (optional, not built)" line in its report). It covers every index setup creates and lets fail without raising: `idx_edges_confidence`,
   the two iFind indexes (`idx_props_val_ifind`, `idx_docs_text_ifind`), the plain indexes of `ensure_indexes`, and
   `idx_edges_graph_id` and `idx_edges_graph_oid`. An index that already exists, or that the ALTER TABLE fallback
   created, is not listed. `GraphSchema.ensure_indexes(cursor, skipped=None)` takes the list to fill. The

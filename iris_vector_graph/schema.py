@@ -605,7 +605,11 @@ CREATE INDEX idx_props_val_ifind ON TABLE Graph_KG.rdf_props (val) AS %iFind.Ind
 CREATE INDEX idx_edges_confidence ON Graph_KG.rdf_edges(JSON_VALUE(qualifiers, '$.confidence' RETURNING INTEGER));
 """
 
-    #: Which queries run without each optional index, for the setup WARNING when it could not be created (4.7.2). An
+    #: The indexes no IVG query relies on: setup logs one it could not create at INFO, not WARNING (4.7.2), and
+    #: ``status()`` lists one the namespace does not hold as "optional, not built".
+    OPTIONAL_INDEXES = frozenset({"idx_props_val_ifind", "idx_docs_text_ifind", "idx_edges_confidence"})
+
+    #: Which queries run without each optional index, for the setup log line when it could not be created (4.7.2). An
     #: index not listed here is a plain btree index: the queries that filter on its columns scan the table.
     INDEX_IMPACT = {
         "idx_edges_confidence": (
@@ -699,7 +703,7 @@ CREATE INDEX idx_edges_confidence ON Graph_KG.rdf_edges(JSON_VALUE(qualifiers, '
             ("drop_idx_props_key_val", "DROP INDEX idx_props_key_val"),
         ]
 
-        _OPTIONAL_INDEXES = {"idx_props_val_ifind", "idx_docs_text_ifind", "idx_edges_confidence"}
+        _OPTIONAL_INDEXES = GraphSchema.OPTIONAL_INDEXES
 
         status = {}
         for name, sql in indexes:
