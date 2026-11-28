@@ -22,10 +22,10 @@ from collections import Counter
 
 import pytest
 
-from tests.e2e import ns460alt as alt
+from tests.e2e import ns463
 from tests.helpers import typed_graph_472 as tg
 
-pytestmark = [pytest.mark.e2e, *alt.requires_namespace]
+pytestmark = [pytest.mark.e2e, *ns463.requires_namespace]
 
 P = "T472:"
 BOTH, LONELY, SPEC1 = f"{P}BOTH", f"{P}DOC:lonely", f"{P}SPEC:only"
@@ -58,7 +58,7 @@ def data():
 @pytest.fixture(scope="module")
 def engine(data):
     nodes, edges = data
-    conn = alt.connect()
+    conn = ns463.connect()
     import iris
 
     from iris_vector_graph import IRISGraphEngine
@@ -68,7 +68,7 @@ def engine(data):
         conn.close()
         pytest.skip("the synthetic graph loader writes the Graph_KG schema")
     tg.unload(conn, P)
-    eng = IRISGraphEngine(conn, namespace=alt.NS, schema_prefix=schema, native_cypher=False)
+    eng = IRISGraphEngine(conn, namespace=ns463.NS, schema_prefix=schema, native_cypher=False)
     tg.load(conn, nodes, edges)
     eng.sync()
     yield eng
