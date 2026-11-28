@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import sys
 import time
 from decimal import Decimal
 from typing import List
@@ -96,9 +97,15 @@ def test_every_route_gives_opencyphers_answer(engines, stored, family):
              and (not TEMPORAL_ONLY or any(k in c.label.split() for k in ct.TEMPORAL_KINDS))][SHARD[0]::SHARD[1]]
     found: List[dict] = []
     now_right: List[str] = []  # a case in crosstype.KNOWN_WRONG_461 that agrees: the set is out of date
+    slow: List[tuple] = []  # (seconds, label) of the slowest cases: a case that runs for minutes idles the purge connection
     for case in cases:
+        case_started = time.time()
         _purge(engines)  # each case from its own plans: a cached one keeps an earlier case's types (R308)
         answers = {route: run(engines, route, case.text, case.params) for route in ROUTES}
+        took = round(time.time() - case_started, 1)
+        if took > 20:
+            print(f"crosstype {family}-{stored}: {took}s for [{case.form}] {case.label}", file=sys.stderr, flush=True)
+        slow = sorted(slow + [(took, f"[{case.form}] {case.label}")])[-3:]
         wrong = {k: a.show() for k, a in answers.items() if not agrees(a, case)}
         known = (case.form, case.label) in ct.KNOWN_WRONG_461
         if wrong and not known:
@@ -107,7 +114,7 @@ def test_every_route_gives_opencyphers_answer(engines, stored, family):
         elif known and len(wrong) < len(ROUTES):
             now_right.append(f"[{case.form}] {case.label}: {sorted(set(ROUTES) - set(wrong))} agree")
     _write_report(f"crosstype-{family}-{stored}-{SHARD[0]}of{SHARD[1]}", {"driver": DRIVER, "cases": len(cases),
-                                                    "seconds": round(time.time() - started, 1),
+                                                    "seconds": round(time.time() - started, 1), "slowest": slow,
                                                     "disagreements": found, "known_now_right": now_right})
     assert not now_right, "known 4.6.1 disagreements now agree: update crosstype.KNOWN_WRONG_461\n" + \
         "\n".join(now_right)
