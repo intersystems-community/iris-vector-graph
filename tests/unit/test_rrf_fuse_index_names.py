@@ -151,6 +151,29 @@ def test_an_empty_text_query_skips_the_leg_and_needs_no_index():
     assert not [s for s in engine.searched if s[0] == "bm25"]
 
 
+def test_an_empty_query_vector_skips_the_vector_leg_and_needs_no_vector_index():
+    """`kg_RRF_FUSE`'s default `query_vector` is "[]", a text-only call: the vector leg is not asked for, so it is
+    not a failed leg (4.7.2: a hybrid search with no vector raised FusionLegError on a graph with an HNSW index)."""
+    # an HNSW index exists, and a search with an empty vector would raise: the leg must not be tried
+    engine = _Engine(registry={"docs": "bm25", "hnsw": "hnsw"}, vector=ValueError("query vector has 0 dimensions"))
+
+    fused = VectorMixin.kg_RRF_FUSE(engine, 5, 10, 10, C, "[]", "zebra")
+
+    assert [row[0] for row in fused] == ["B"]  # the text leg alone: docs answers B for "zebra"
+    assert not [s for s in engine.searched if s[0] in ("vec", "ivf")]
+
+
+def test_an_empty_query_vector_with_a_named_vector_index_still_raises():
+    from iris_vector_graph.errors import FusionLegError
+
+    engine = _Engine(vector=ValueError("query vector has 0 dimensions"))
+
+    with pytest.raises(FusionLegError) as caught:
+        VectorMixin.kg_RRF_FUSE(engine, 5, 10, 10, C, "[]", "zebra", vector_index="hnsw")
+
+    assert caught.value.legs == {"vector": "hnsw"}
+
+
 def test_a_named_vector_index_is_read():
     engine = _Engine(registry={"ivf1": "ivf", "docs": "bm25", "hnsw": "hnsw"})
 

@@ -1498,8 +1498,15 @@ class VectorMixin:
         failed: Dict[str, str] = {}
         errors: Dict[str, BaseException] = {}
 
+        # An empty query vector (the default, "[]") is a text-only call: the vector leg was not asked for, so it is
+        # skipped as the text leg is when there is no text, not tried and reported as failed. A vector index named
+        # with no vector is still tried, and fails, because that call asked for the leg.
+        no_vector_asked = vector_index is None and (vec_list is None or len(vec_list) == 0)
+
         try:
-            if vector_index is None:
+            if no_vector_asked:
+                vec_name = vec_type = None
+            elif vector_index is None:
                 vec_name, vec_type = self._fusion_leg_index(("ivf", "hnsw"), graph_id)
             if vec_type == "ivf":
                 # ivf_search answers (node_id, score) tuples; reading them as dicts raised

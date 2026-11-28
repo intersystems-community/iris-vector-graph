@@ -53,7 +53,10 @@
   and fused what was left: a failed vector leg answered `[]` and the text leg never ran, and a failed text leg
   answered the vector ranking alone, scored as a fusion. Each leg now runs on its own; when any fails, the call
   raises `FusionLegError` after both were tried, naming each failed leg and its index (`.legs`, `.errors`). This
-  removes the KNOWN_ISSUES entry "`kg_RRF_FUSE` answers `[]` when an index search fails".
+  removes the KNOWN_ISSUES entry "`kg_RRF_FUSE` answers `[]` when an index search fails". A call with no vector (the
+  default `query_vector="[]"`) did not ask for the vector leg, so that leg is skipped, as the text leg is with no
+  text; the first build of this change raised on it whenever the graph had an HNSW index. A `vector_index=` named
+  with no vector is still tried and fails.
 
 **Fixed: the revision ledger**
 
