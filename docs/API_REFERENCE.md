@@ -999,7 +999,7 @@ def kg_RRF_FUSE(
 ) -> List[Tuple[str, float, float, float]]
 ```
 
-Client-side RRF over a vector leg and a BM25 leg. The vector leg takes `k1` hits from the graph's IVF index or `kg_KNN_VEC`, the BM25 leg `k2` hits for `query_text` (skipped when it is empty); each hit scores `1 / (c + rank)`. `text_index` and `vector_index` name the index each leg reads. Returns up to `k` tuples `(node_id, rrf, vector_score, bm25_score)`, highest `rrf` first. A leg that fails raises `FusionLegError`. Read-only.
+Client-side RRF over a vector leg and a BM25 leg. The vector leg takes `k1` hits from the graph's IVF index or `kg_KNN_VEC`, the BM25 leg `k2` hits for `query_text` (skipped when it is empty); each hit scores `1 / (c + rank)`. `text_index` names the BM25 index the text leg reads and `vector_index` the IVF index (or `"hnsw"`) the vector leg reads. Left out, the text leg reads the first BM25 index the engine lists for the graph (with more than one, the choice is logged at WARNING, naming them) and the vector leg the graph's IVF or HNSW index. A name the engine does not list raises `IndexNotFoundError`; an index of the other kind, or one built for another graph, raises `ValueError`. A call with no query vector (`query_vector` `'[]'` or empty) is a text-only call: the vector leg is not tried, as the text leg is not with no `query_text`; a `vector_index` named with no vector is still tried and fails. Returns up to `k` tuples `(node_id, rrf, vector_score, bm25_score)`, highest `rrf` first. Each leg runs on its own; when any leg fails the call raises `FusionLegError` after both were tried, and never fuses what is left. Read-only.
 
 #### `kg_TXT`
 
@@ -2363,7 +2363,7 @@ The graph revision ledger. Defined in `LedgerMixin` (`iris_vector_graph/_engine/
 def ledger()
 ```
 
-This engine's revision ledger client (`GraphLedger`, spec 213), made on first use and kept.
+This engine's revision ledger client (`GraphLedger`, spec 213), made on first use and kept. Its methods are described in the User Guide's revision ledger section. `verify(*, adopt=False, actor="system:ledger-verify")` compares the ledger's replay with the tables, node by graph, and returns a result whose `.result` is `'equal'` or `'diverges'`; each `DiffEntry` in a difference has a `graph` (`None` is the default graph).
 
 ### SQL table mappings
 
@@ -2954,7 +2954,7 @@ def kg_RRF_FUSE(
 )
 ```
 
-Same as `IRISGraphEngine.kg_RRF_FUSE`, with defaults for every argument: reciprocal-rank fusion of a vector leg and a BM25 leg, as `(node_id, rrf, vector_score, bm25_score)` tuples. `text_index` and `vector_index` name the index each leg reads.
+Same as `IRISGraphEngine.kg_RRF_FUSE`, with defaults for every argument: reciprocal-rank fusion of a vector leg and a BM25 leg, as `(node_id, rrf, vector_score, bm25_score)` tuples. The default `query_vector='[]'` is a text-only call (the vector leg is skipped), and the default `query_text=''` a vector-only one. `text_index` and `vector_index` name the index each leg reads, as on the engine; a failed leg raises `FusionLegError`.
 
 #### `IRISGraphOperators.kg_SUBGRAPH`
 
@@ -3066,7 +3066,7 @@ Raised when `Graph.KG.FHIRGraph` answers `{"status": "error"}` (spec 231).
 
 `from iris_vector_graph import FusionLegError`; subclass of `IVGError`, `RuntimeError`.
 
-One or both legs of `kg_RRF_FUSE` failed.
+One or both legs of `kg_RRF_FUSE` failed. Both legs are tried before it is raised. `.legs` maps each failed leg (`"vector"` or `"text"`) to the name of the index it was reading, and `.errors` maps it to the exception it raised; the first underlying error is the `__cause__`.
 
 ### `GraphWriteError`
 

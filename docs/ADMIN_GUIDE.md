@@ -150,7 +150,9 @@ procedures (`RAG.funcJSONVALUE`; a class that only starts with `func` is fine), 
 embedding table (`kgemb` and 16 hex digits). The error names the classes and says nothing was created. 4.6.0 to
 4.7.1 refused any package holding a class IVG did not create. A name that breaks a rule raises `ValueError` before any
 database call. Choose before the first setup: a
-recorded name cannot be changed in 4.6.0.
+recorded name cannot be changed. To see before setup whether a schema's package holds a class IVG would refuse, call
+`colliding_classes(conn, schema)` from `iris_vector_graph.schema_name`: it returns the clashing class names, and an empty
+list means setup would not refuse on that account.
 
 **The record.** The first `initialize_schema()` in a namespace writes the name to `^IVG.Deploy("schema")`, with
 `^IVG.Deploy("schema","recorded")` saying when and by which IVG version. Every later engine in that namespace is

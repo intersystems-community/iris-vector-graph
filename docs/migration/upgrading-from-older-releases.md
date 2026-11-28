@@ -53,6 +53,21 @@ Answers that change in 4.6.0, with no action needed beyond the redeploy:
 `initialize_schema()` also builds the new index `idx_edges_graph_oid` on `rdf_edges` (a single pass, 0.3 s for
 300,000 rows when measured).
 
+## To 4.7.2: redeploy the classes; a ledger's first verify
+
+4.7.2 changes seven ObjectScript classes (the adjacency index, BM25, erase, the graph-store inventory, the ledger genesis
+and redaction, and the temporal index), so run `engine.initialize_schema()` once in each namespace after
+`pip install -U iris-vector-graph`, outside a transaction. Four behaviours change for a caller:
+
+- A ledger enabled before 4.7.2 recorded every node with no graph. If its graph has nodes with labels or properties in a
+  named graph, the first `verify()` reports them as differences, which they are; `verify(adopt=True)` records them once.
+  A graph with nodes in the default graph only is unaffected.
+- Bolt `BEGIN`, `COMMIT` and `ROLLBACK` are a transaction. A client that relied on `BEGIN` doing nothing, and on its
+  `CREATE` staying after a `ROLLBACK`, now loses the write (see the Admin API).
+- A failed leg of `kg_RRF_FUSE` raises `FusionLegError` where 4.7.1 fused what was left.
+- `foreign_classes` in `iris_vector_graph.schema_name` is now `colliding_classes`, which returns the real name clashes
+  only; code that called the old name changes.
+
 ## To 4.7.0: node number filters read the stored type
 
 A filter comparing a node property with a number matches a stored number only (row 24): `n.score = 0.95` no longer
