@@ -1581,8 +1581,8 @@ class Parser:
             props = self.parse_map_literal()
             self.expect(TokenType.RBRACE)
 
-        if self.peek().kind == TokenType.WHERE:
-            self._parse_inline_where(inline_where)
+        if self.peek().kind == TokenType.WHERE and self.lexer.peek_ahead(1).kind != TokenType.RPAREN:
+            self._parse_inline_where(inline_where)  # `(where)` is a reserved word where a name was expected, not this
         if label_tree is not None:
             inline_where.insert(mark, self._label_predicate(label_tree, var, rel=False))
         self.expect(TokenType.RPAREN)
