@@ -56,40 +56,6 @@ def _translates_or_clean_error(query, params=None):
         return None
 
 
-@pytest.mark.xfail(strict=True, reason="m09")
-def test_480_m09_temporal_truncate_with_a_non_literal_is_a_bare_sql_call():
-    """functions/temporal-instant: `date.truncate('month', n.d)` emits DATE.TRUNCATE(...), which IRIS does not have."""
-    sql = _translates_or_clean_error("MATCH (a:P) RETURN date.truncate('month', a.d) AS r")
-    if sql is not None:
-        assert "DATE.TRUNCATE(" not in sql.upper(), sql
-
-
-@pytest.mark.xfail(strict=True, reason="m10")
-def test_480_m10_unknown_namespaced_function_goes_to_sql():
-    """functions: an unknown `ns.fn(...)` is an UnknownFunction error; the translator emits `FOO.BAR(1)` for IRIS to refuse."""
-    with pytest.raises(SyntaxError, match="UnknownFunction"):
-        _sql("RETURN foo.bar(1) AS r")
-
-
-@pytest.mark.xfail(strict=True, reason="m11")
-def test_480_m11_listed_function_names_with_no_implementation_go_to_sql_bare():
-    """functions/scalar: `toIntegerOrNull`, `toStringOrNull`, `valueType`, the `to<Type>List` family and `btrim`,
-    `normalize`, `point` pass the name allowlist and are emitted as `TOINTEGERORNULL(...)`, which nothing defines."""
-    for q in (
-        "RETURN toIntegerOrNull('x') AS r",
-        "RETURN toFloatOrNull('x') AS r",
-        "RETURN toBooleanOrNull('x') AS r",
-        "RETURN toStringOrNull(1) AS r",
-        "RETURN toIntegerList(['1', 'x']) AS r",
-        "RETURN valueType(1) AS r",
-        "RETURN point({x: 1, y: 2}) AS r",
-    ):
-        sql = _translates_or_clean_error(q)
-        if sql is not None:
-            assert not re.search(r"(?<![\w.])(TOINTEGERORNULL|TOFLOATORNULL|TOBOOLEANORNULL|TOSTRINGORNULL|"
-                                 r"TOINTEGERLIST|VALUETYPE|POINT)\(", sql), (q, sql)
-
-
 @pytest.mark.xfail(strict=True, reason="m12")
 def test_480_m12_scalar_function_arity_is_not_checked():
     """functions: `toString(1, 2)` has one argument too many; the manual gives it one parameter, the translation silently drops the second."""
@@ -136,10 +102,3 @@ def test_480_m18_map_subscript_by_a_string_variable_is_a_type_error():
     """operators/map: `m[k]` with m a map and k a string from the same WITH is m.a; the translation raises a list-index error."""
     sql = _sql("WITH {a: 1} AS m, 'a' AS k RETURN m[k] AS r")
     assert "TYPEERROR" not in sql.upper(), sql
-
-
-@pytest.mark.xfail(strict=True, reason="m21")
-def test_480_m21_count_distinct_star_is_emitted_as_sql():
-    """functions/aggregating: `count(DISTINCT *)` is a syntax error in Cypher; the translation is COUNT(DISTINCT *)."""
-    sql = _translates_or_clean_error("MATCH (n) RETURN count(DISTINCT *) AS c")
-    assert sql is None, sql

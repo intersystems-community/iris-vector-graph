@@ -38,6 +38,15 @@ class CypherParseError(Exception):
         return msg
 
 
+#: `toIntegerOrNull(x)` and the like are the plain conversions, which answer null for a value they cannot convert.
+_OR_NULL_FUNCTIONS = {
+    "tointegerornull": "tointeger",
+    "tofloatornull": "tofloat",
+    "tobooleanornull": "toboolean",
+    "tostringornull": "tostring",
+}
+
+
 class Parser:
     """Base Recursive-Descent Parser for Cypher"""
 
@@ -1599,6 +1608,17 @@ class Parser:
                 # Function call or aggregation
                 distinct = self.matches(TokenType.DISTINCT)
                 args = []
+                # 4.8.0: `*` as the whole argument is `count(*)`'s alone; `count(DISTINCT *)`, `sum(*)` and the rest are
+                # syntax errors (they reached SQL as COUNT(DISTINCT *) and SUM(*))
+                if self.peek().kind == TokenType.STAR and self.lexer.peek_ahead(1).kind == TokenType.RPAREN:
+                    if name.lower() != "count" or distinct:
+                        tok = self.peek()
+                        raise CypherParseError(
+                            f"InvalidArgumentType: `*` is the argument of count(*) only, not of "
+                            f"{name}({'DISTINCT ' if distinct else ''}*)",
+                            tok.line,
+                            tok.column,
+                        )
                 if not self.matches(TokenType.RPAREN):
                     while True:
                         args.append(self.parse_expression())
@@ -1610,7 +1630,14 @@ class Parser:
                     arg = args[0] if args else None
                     return ast.AggregationFunction(name.lower(), arg, distinct)
                 else:
-                    call = ast.FunctionCall(name.lower(), args)
+                    fn_name = name.lower()
+                    # toIntegerOrNull(x) is toInteger(x): IVG's conversions answer null for a value they cannot convert;
+                    # btrim(x) is trim(x) (4.8.0: both were emitted as bare SQL calls nothing defines)
+                    if fn_name in _OR_NULL_FUNCTIONS:
+                        fn_name = _OR_NULL_FUNCTIONS[fn_name]
+                    elif fn_name == "btrim" and len(args) == 1:
+                        fn_name = "trim"
+                    call = ast.FunctionCall(fn_name, args)
                 if not self._dot_starts_range() and self.matches(TokenType.DOT):
                     prop_tok = self.expect(TokenType.IDENTIFIER)
                     if (

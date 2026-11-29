@@ -845,11 +845,10 @@ def test_date_truncate_no_args():
 
 
 def test_datetime_truncate_runtime_unit():
-    """datetime.truncate with a variable unit → None / falls through."""
-    # When unit is a variable (not a literal string), should return None or a runtime expression
-    sql = tr("MATCH (n) RETURN datetime.truncate(n.unit, datetime('2017-10-11T12:30:00Z')) AS r")
-    # Should not crash; result is some SQL
-    assert sql is not None
+    """datetime.truncate with a unit only the row knows is a named error (4.8.0; it was the bare SQL call
+    DATETIME.TRUNCATE(...), which IRIS does not have)."""
+    with pytest.raises(SyntaxError, match="UnsupportedFunction: datetime.truncate"):
+        tr("MATCH (n) RETURN datetime.truncate(n.unit, datetime('2017-10-11T12:30:00Z')) AS r")
 
 
 def test_date_truncate_from_map_datetime():

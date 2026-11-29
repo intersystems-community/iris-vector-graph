@@ -232,3 +232,37 @@ def test_480_m06_unit_subquery_writes(engines, chain, route):
     ns463.rows(e, "MATCH (n:T480G {id: 'g:a'}) CALL { WITH n SET n.v = 5 } RETURN n.id")
     assert ns463.rows(chain, "MATCH (n:T480H) RETURN n.i ORDER BY n.i") == [[1], [2], [3]]
     assert ns463.rows(chain, "MATCH (n:T480G {id: 'g:a'}) RETURN n.v") == [[5]]
+
+
+# --- m09, m10, m11, m21: names and forms that reached IRIS with no function behind them ---------------------------------
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_480_m11_or_null_conversions_and_btrim_answer(engines, route):
+    e = engines[route]
+    assert ns463.rows(e, "RETURN toIntegerOrNull('42') AS a, toIntegerOrNull('x') AS b, toFloatOrNull('1.5') AS c") == [
+        [42, None, 1.5]]
+    assert ns463.rows(e, "RETURN toStringOrNull(12) AS a, btrim('  a b  ') AS b") == [["12", "a b"]]
+    assert ns463.rows(e, "RETURN date.realtime() = date() AS same") == [[True]]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+@pytest.mark.parametrize(
+    "q,named",
+    [
+        ("RETURN foo.bar(1) AS r", "UnknownFunction"),
+        ("RETURN toIntegerList(['1']) AS r", "UnsupportedFunction"),
+        ("RETURN valueType(1) AS r", "UnsupportedFunction"),
+        ("MATCH (n:T480G) RETURN date.truncate('month', n.born) AS r", "UnsupportedFunction"),
+        ("MATCH (n:T480G) RETURN count(DISTINCT *) AS c", "InvalidArgumentType"),
+    ],
+)
+def test_480_names_ivg_cannot_compute_are_named_cypher_errors(engines, route, q, named):
+    with pytest.raises(Exception, match=named):
+        ns463.rows(engines[route], q)
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_480_m09_truncate_of_a_with_bound_date(engines, route):
+    got = ns463.rows(engines[route], "WITH date('2020-05-17') AS d RETURN date.truncate('month', d) AS r")
+    assert got == [["2020-05-01"]], got

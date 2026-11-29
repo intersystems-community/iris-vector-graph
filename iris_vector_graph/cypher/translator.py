@@ -28689,6 +28689,13 @@ def _eval_temporal_ns_function(fn, args_exprs, context):
         "localtime.truncate",
         "time.truncate",
     ):
+        # a name a WITH bound to a constant temporal is that constructor (4.8.0)
+        args_exprs = [
+            (getattr(context, "with_temporals", None) or {}).get(a.name, a)
+            if isinstance(a, ast.Variable) and not a.is_parameter
+            else a
+            for a in args_exprs
+        ]
         return _eval_truncate(fn, args_exprs)
 
     return None
@@ -29743,6 +29750,16 @@ def _expr_function_call(expr, context, segment):
     return sql
 
 
+#: Names the translator accepts (`_PASSTHROUGH_FUNCTION_NAMES`) that no SQL function of IRIS or of IVG is behind: they
+#: were emitted as `TOINTEGERLIST(...)` and failed in IRIS with SQLCODE -359 (4.8.0: a named error at translation).
+_UNIMPLEMENTED_FUNCTIONS = frozenset(
+    {
+        "tobooleanlist", "tointegerlist", "tofloatlist", "tostringlist", "tolist", "valuetype", "point", "distance",
+        "normalize",
+    }
+)
+
+
 def _expr_function_body(expr, context, segment):
     fn = expr.function_name.lower()
 
@@ -29751,6 +29768,27 @@ def _expr_function_body(expr, context, segment):
         result = _eval_temporal_ns_function(fn, expr.arguments, context)
         if result is not None:
             return result
+        base, _, variant = fn.partition(".")
+        if base in ("date", "datetime", "localdatetime", "time", "localtime") and variant in (
+            "statement",
+            "transaction",
+            "realtime",
+        ):
+            # 4.8.0: the clocks are the one statement clock IVG has (it was the bare SQL call DATE.STATEMENT())
+            return translate_expression(ast.FunctionCall(base, expr.arguments), context, segment=segment)
+        if variant == "truncate" and base in ("date", "datetime", "localdatetime", "time", "localtime"):
+            raise SyntaxError(
+                f"UnsupportedFunction: {expr.function_name}() truncates a value known when the query is translated "
+                f"(a unit and a date(...), datetime(...) ... of literal text); a property, a column or a parameter is not "
+                f"truncated by IVG yet"
+            )
+        raise SyntaxError(f"UnknownFunction: Unknown function '{expr.function_name}'")
+
+    if fn in _UNIMPLEMENTED_FUNCTIONS or (fn == "btrim" and len(expr.arguments) != 1):
+        raise SyntaxError(
+            f"UnsupportedFunction: {expr.function_name}() is a Cypher function IVG does not implement"
+            + (" (btrim takes no character set)" if fn == "btrim" else "")
+        )
 
     result = _expr_fn_shortestpath(fn, expr, context)
     if result is not None:
