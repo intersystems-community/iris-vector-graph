@@ -230,7 +230,9 @@ class PowerIterationFailedConvergence(IVGError, RuntimeError):
 
 
 class FusionLegError(IVGError, RuntimeError):
-    """One or both legs of ``kg_RRF_FUSE`` failed.
+    """One or both legs of ``kg_RRF_FUSE`` failed. Both legs are tried before it is raised. ``legs`` maps each
+    failed leg (``"vector"`` or ``"text"``) to the name of the index it was reading, and ``errors`` maps it to
+    the exception it raised; the first underlying error is the ``__cause__``.
 
     A fusion of a failed leg and a working one is a different ranking from the one asked for, and
     it looks like an answer, so the call raises instead of fusing what is left. ``legs`` maps each

@@ -1448,9 +1448,15 @@ class VectorMixin:
         """Client-side RRF over a vector leg and a BM25 leg.
         The vector leg takes ``k1`` hits from the graph's IVF index or ``kg_KNN_VEC``, the
         BM25 leg ``k2`` hits for ``query_text`` (skipped when it is empty); each hit scores
-        ``1 / (c + rank)``. ``text_index`` and ``vector_index`` name the index each leg reads.
+        ``1 / (c + rank)``. ``text_index`` names the BM25 index the text leg reads and ``vector_index`` the IVF
+        index (or ``"hnsw"``) the vector leg reads; left out, the text leg reads the first BM25 index the engine
+        lists for the graph and the vector leg the graph's IVF or HNSW index. A name the engine does not list raises
+        ``IndexNotFoundError``; an index of the other kind, or one built for another graph, raises ``ValueError``.
+        A call with no query vector (``'[]'`` or empty) is a text-only call: the vector leg is not tried, as the
+        text leg is not with no ``query_text``; a ``vector_index`` named with no vector is still tried and fails.
         Returns up to ``k`` tuples ``(node_id, rrf, vector_score, bm25_score)``, highest ``rrf``
-        first. A leg that fails raises ``FusionLegError``. Read-only.
+        first. Each leg runs on its own; when any leg fails the call raises ``FusionLegError`` after both were
+        tried, and never fuses what is left. Read-only.
 
         `graph` scopes every leg, matching the generated `kg_RRF_FUSE` procedure,
         which takes `graphId` in 4.0.0 (FR-023). `None` means the default graph,

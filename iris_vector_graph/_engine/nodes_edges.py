@@ -1471,7 +1471,10 @@ class NodesEdgesMixin:
         return [row[0] for row in cursor.fetchall()]
 
     def erase_graph(self, graph: Optional[str] = None) -> int:
-        """Remove one graph's content from every store that holds it.
+        """Remove one graph's content from every store that holds it, the graph's BM25 indexes included (4.7.2:
+        each is emptied, counters at zero, ``k1``, ``b`` and the recorded graph kept, and it stays listed).
+        ``^IVF``, ``^VecIdx`` and ``^PLAID`` are not cleaned, because their entries do not record which graph they
+        were built from: rebuild them (User Guide, erasure).
 
         The single deletion path. ``drop_graph`` deleted rows from five tables and
         said so in its own comment — ``# BYPASS: SQL rows deleted without touching
@@ -1569,7 +1572,8 @@ class NodesEdgesMixin:
         return removed
 
     def erase_all(self) -> int:
-        """Remove every graph's content, including the stores no per-graph erase reaches.
+        """Remove every graph's content, including the stores no per-graph erase reaches. Every BM25 index is
+        emptied (4.7.2); ``^IVF``, ``^VecIdx`` and ``^PLAID`` are not cleaned: rebuild them.
 
         ``rdf_labels`` and ``rdf_props`` are keyed by node id alone, ``^NKG``
         interns identifiers with no graph dimension, ``^KG("labelset")`` is

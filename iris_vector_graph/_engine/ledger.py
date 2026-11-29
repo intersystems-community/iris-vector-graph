@@ -14,7 +14,10 @@ from __future__ import annotations
 class LedgerMixin:
     @property
     def ledger(self):
-        """This engine's revision ledger client (``GraphLedger``, spec 213), made on first use and kept.
+        """This engine's revision ledger client (``GraphLedger``, spec 213), made on first use and kept. Its methods are described in the
+        User Guide's revision ledger section. ``verify(*, adopt=False, actor="system:ledger-verify")`` compares the
+        ledger's replay with the tables, node by graph, and returns a result whose ``.result`` is ``'equal'`` or
+        ``'diverges'``; each ``DiffEntry`` in a difference has a ``graph`` (``None`` is the default graph).
 
         Making it reads nothing from the database; its methods (``enable``, ``commit``, ``history``,
         ``verify`` and the rest) call the server.
