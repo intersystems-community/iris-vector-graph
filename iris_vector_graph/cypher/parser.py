@@ -531,6 +531,14 @@ class Parser:
                     and self.lexer.peek_ahead(1).kind in (TokenType.LBRACE, TokenType.LPAREN)
                 ):
                     clauses.append(self.parse_subquery_call())
+                elif self.peek().kind == TokenType.CALL:
+                    tok = self.peek()
+                    raise CypherParseError(
+                        "UnsupportedFeature: OPTIONAL CALL of a procedure: IVG runs a procedure call as CALL name(...) "
+                        "YIELD ..., and takes OPTIONAL before MATCH and before a CALL { } subquery only",
+                        tok.line,
+                        tok.column,
+                    )
                 else:
                     self.expect(TokenType.MATCH)
                     clauses.extend(self._match_clauses(optional=True))
@@ -994,6 +1002,17 @@ class Parser:
             high = low
         self.expect(TokenType.RBRACE)
         return low, high
+
+    def _dotted_name_ahead(self) -> int:
+        """How many `.name` pairs follow, when they end in `(`: the rest of a function name with three or more parts
+        (`a.b.c(1)`); 0 when what follows is not a call."""
+        i = 0
+        while self.lexer.peek_ahead(i).kind == TokenType.DOT:
+            nxt = self.lexer.peek_ahead(i + 1)
+            if not (nxt.kind == TokenType.IDENTIFIER or (nxt.value and nxt.value.replace("_", "").isalnum())):
+                return 0
+            i += 2
+        return i // 2 if i and self.lexer.peek_ahead(i).kind == TokenType.LPAREN else 0
 
     def parse_unwind_clause(self) -> ast.UnwindClause:
         """Parse UNWIND [1,2,3] AS x"""
@@ -2352,6 +2371,8 @@ class Parser:
                             break
                     self.expect(TokenType.RPAREN)
 
+                if name.lower() == "exists" and len(args) == 1 and isinstance(args[0], ast.ExistsExpression) and args[0].is_pattern_predicate:
+                    return args[0]  # exists((a)-[:R]->()) is the pattern predicate itself
                 if name.lower() in ["count", "sum", "avg", "min", "max", "collect"]:
                     arg = args[0] if args else None
                     return ast.AggregationFunction(name.lower(), arg, distinct)
@@ -2389,9 +2410,13 @@ class Parser:
                         "Expected property name", prop_tok.line, prop_tok.column
                     )
                 # Check if this is a namespace.function(...) call, e.g. duration.between(...)
-                if self.peek().kind == TokenType.LPAREN:
-                    self.eat()  # consume LPAREN
+                extra_parts = self._dotted_name_ahead()
+                if self.peek().kind == TokenType.LPAREN or extra_parts:
                     ns_fn_name = f"{name.lower()}.{prop_tok.value.lower()}"
+                    for _ in range(extra_parts):  # `a.b.c(...)`: a function in a package of a dotted name
+                        self.eat()  # the dot
+                        ns_fn_name += "." + (self.eat().value or "").lower()
+                    self.expect(TokenType.LPAREN)
                     args = []
                     if not self.matches(TokenType.RPAREN):
                         while True:

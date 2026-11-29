@@ -13495,6 +13495,11 @@ def _translate_set_value(expr, context, target_prop: str) -> tuple:
             elif kind == "float" or expr.name in context.float_vars:
                 pair = f"CAST({pair} AS DOUBLE)"
             return (pair, [], True)
+        if context.variable_aliases.get(expr.name) == "__foreach_literal__":
+            # `FOREACH (x IN [1, 2] | SET n.v = x)`: the body runs once per element, and x is that element
+            held = _constant_value(expr, context)
+            if held is not _NOT_CONSTANT:
+                return _translate_set_value(ast.Literal(held), context, target_prop)
         raise SyntaxError(f"UndefinedVariable: Variable `{expr.name}` not defined")
 
     def _own(e) -> bool:
@@ -13602,6 +13607,12 @@ def _translate_set_value(expr, context, target_prop: str) -> tuple:
                     safe = v.replace("'", "''")
                     return f"CAST('{safe}' AS VARCHAR(256))", []
                 return str(v), []
+            if context.variable_aliases.get(e.name) == "__foreach_literal__":
+                held = _constant_value(e, context)  # `FOREACH (x IN [1, 2] | SET n.v = x + 1)`
+                if isinstance(held, (int, float)) and not isinstance(held, bool):
+                    return str(held), []
+                if isinstance(held, str):
+                    return "CAST('" + held.replace("'", "''") + "' AS VARCHAR(256))", []
             raise SyntaxError(f"UndefinedVariable: Variable `{e.name}` not defined")
 
         if isinstance(e, ast.PropertyReference):
@@ -30783,6 +30794,12 @@ def _expr_function_body(expr, context, segment):
             # a namespace the Cypher manuals define and IVG does not; any other qualified name (a schema's SQL
             # function, `ivg.*`) goes on to the SQL pass-through below, as at 4.7.2
             raise SyntaxError(f"UnknownFunction: Unknown function '{expr.function_name}'")
+
+    if fn.count(".") >= 2 and not fn.startswith("ivg."):
+        raise SyntaxError(
+            f"UnsupportedFunction: {expr.function_name}(): IVG calls an SQL function by its name or as "
+            "`schema.name`; IRIS has no SQL function with a name of three or more parts"
+        )
 
     if fn in _UNIMPLEMENTED_FUNCTIONS or (fn == "btrim" and len(expr.arguments) != 1):
         raise SyntaxError(

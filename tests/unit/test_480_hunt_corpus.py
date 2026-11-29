@@ -86,12 +86,8 @@ TRANSLATE_CASES = [
         "WITH m, row OPTIONAL MATCH (m)-[old:G]->(:Genre) DELETE old",
         {"rows": [{"id": 1, "t": "a"}]},
     ),
-    # semantics unknown: neither source has a CALL subquery, a FOREACH, COUNT/COLLECT subqueries, dynamic labels,
-    ("namespaced-function", "RETURN a.b.c(1) AS v", {}),
+    # left as it is: a parameter map inside a node pattern after a label is not a form either grammar source names
     ("param-properties", "MATCH (n:X $p) RETURN n", {"p": {"a": 1}}),
-    ("optional-call", "OPTIONAL CALL db.labels() YIELD label RETURN label", {}),
-    ("foreach-binding", "MATCH (n:X) FOREACH (x IN [1, 2] | SET n.v = x)", {}),
-    ("pattern-expression", "MATCH (p:P) WHERE exists((p)-[:R]->()) RETURN p", {}),
 ]
 
 

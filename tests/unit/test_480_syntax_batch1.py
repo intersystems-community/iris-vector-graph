@@ -585,3 +585,59 @@ def test_a_malformed_quantifier_is_a_parse_error(q):
 def test_a_plus_after_a_relationship_is_still_not_an_operator_on_the_pattern():
     assert _sql("MATCH (a:X)-[:R]->(b) RETURN a.id + 1 AS i, b.id AS j")
     assert _sql("MATCH (a:X)-[:R*]->(b) RETURN a.id AS i")
+
+
+# --- 10. a function named with three or more parts ----------------------------------------------------------------------
+
+
+def test_a_function_name_of_three_parts_parses_and_is_refused_by_name():
+    # IRIS answers SQLCODE -359 for a three-part SQL function name, so IVG says so before it asks
+    with pytest.raises(SyntaxError, match=r"UnsupportedFunction: a\.b\.c\(\).*three or more parts"):
+        _translate("RETURN a.b.c(1) AS v")
+
+
+def test_a_function_name_of_two_parts_still_goes_to_sql_as_schema_dot_name():
+    assert "FOO.BAR(" in _sql("RETURN foo.bar(1) AS v").upper()
+
+
+# --- 10. exists(pattern), FOREACH variable in a SET value, OPTIONAL CALL of a procedure ------------------------------------
+
+
+@pytest.mark.parametrize("neg", ["", "NOT "])
+def test_exists_of_a_pattern_is_the_pattern_predicate(neg):
+    assert _sql(f"MATCH (p:P) WHERE {neg}exists((p)-[:R]->()) RETURN p.id AS i") == _sql(
+        f"MATCH (p:P) WHERE {neg}(p)-[:R]->() RETURN p.id AS i"
+    )
+
+
+def test_exists_of_a_property_is_still_the_property_test():
+    assert "EXISTS((SELECT val FROM" in _sql("MATCH (p:P) WHERE exists(p.x) RETURN p.id AS i")
+
+
+def test_exists_of_a_pattern_is_still_refused_where_a_pattern_expression_is():
+    with pytest.raises(SyntaxError, match="Pattern expression is not allowed"):
+        _translate("MATCH (p:P) RETURN exists((p)-[:R]->()) AS e")
+
+
+@pytest.mark.parametrize("body", ["SET n.v = x", "SET n.v = x + 1", "SET n.v = 1 + x"])
+def test_a_foreach_variable_is_the_element_in_a_set_value(body):
+    r = _translate(f"MATCH (n:X) FOREACH (x IN [1, 2] | {body})")
+    assert r.sql
+
+
+def test_a_foreach_variable_is_still_undefined_outside_its_body():
+    with pytest.raises(SyntaxError, match="UndefinedVariable: Variable `x` not defined"):
+        _translate("MATCH (n:X) FOREACH (x IN [1, 2] | SET n.v = 1) SET n.w = x")
+
+
+@pytest.mark.parametrize("q", [
+    "OPTIONAL CALL db.labels() YIELD label RETURN label",
+    "MATCH (a) OPTIONAL CALL db.labels() YIELD label RETURN label",
+])
+def test_optional_call_of_a_procedure_is_a_named_refusal(q):
+    with pytest.raises(CypherParseError, match="UnsupportedFeature: OPTIONAL CALL of a procedure"):
+        parse_query(q)
+
+
+def test_optional_before_a_call_subquery_is_still_taken():
+    assert parse_query("MATCH (a) OPTIONAL CALL { MATCH (b) RETURN b } RETURN a")

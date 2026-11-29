@@ -290,3 +290,36 @@ def test_a_quantifier_on_a_relationship_walks_the_hops_it_names(engs, route):
     assert ks("MATCH (a:SYA {k: 'q1'})-[:SYR]->{3,1}(b) RETURN b.k") == []
     assert ks("MATCH (a:SYA {k: 'q1'})-[:SYR]->+(b WHERE b.k > 'q2') RETURN b.k") == ["q3", "q4"]
     assert _run(e, "MATCH (a:SYA {k: 'q1'})-[r:SYR]->{2}(b) RETURN size(r), b.k") == [[2, "q3"]]
+
+
+# --- exists(pattern), a FOREACH variable in a SET value, the refusals ------------------------------------------------------
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_exists_of_a_pattern_keeps_the_nodes_that_have_the_edge(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (:SYA {k: 'e1'})-[:SYR]->(:SYB {k: 'e2'}), (:SYA {k: 'e3'})")
+    assert _run(e, "MATCH (a:SYA) WHERE exists((a)-[:SYR]->()) RETURN a.k") == [["e1"]]
+    assert _run(e, "MATCH (a:SYA) WHERE NOT exists((a)-[:SYR]->()) RETURN a.k") == [["e3"]]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_a_foreach_variable_is_each_element_in_a_set_value(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (:SYA {k: 'f1'})")
+    _run(e, "MATCH (n:SYA {k: 'f1'}) FOREACH (x IN [1, 2, 3] | SET n.v = x)")
+    assert _run(e, "MATCH (n:SYA {k: 'f1'}) RETURN n.v") == [[3]]
+    _run(e, "MATCH (n:SYA {k: 'f1'}) FOREACH (x IN [10, 20] | SET n.w = x + 1)")
+    assert _run(e, "MATCH (n:SYA {k: 'f1'}) RETURN n.w") == [[21]]
+    _run(e, "MATCH (n:SYA {k: 'f1'}) FOREACH (x IN ['p', 'q'] | SET n.s = x)")
+    assert _run(e, "MATCH (n:SYA {k: 'f1'}) RETURN n.s") == [["q"]]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+@pytest.mark.parametrize("q, message", [
+    ("RETURN a.b.c(1) AS v", "UnsupportedFunction: a.b.c"),
+    ("OPTIONAL CALL db.labels() YIELD label RETURN label", "UnsupportedFeature: OPTIONAL CALL of a procedure"),
+])
+def test_a_form_ivg_cannot_answer_is_refused_by_name(engs, route, q, message):
+    with pytest.raises(Exception, match=message):
+        engs[route].execute_cypher(q, {}, raise_on_error=True)
