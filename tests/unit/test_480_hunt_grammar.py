@@ -29,16 +29,6 @@ PARAMS = {
 #: (root cause id, classification, the smallest query that shows it)
 ROOT_CAUSES = [
     (
-        "skip-limit-expression",
-        "parse error",
-        "MATCH (n) RETURN n SKIP $pint * $lim LIMIT $lim",
-    ),
-    (
-        "skip-limit-function",
-        "unsupported-feature",
-        "MATCH (n) RETURN n LIMIT toInteger($pint)",
-    ),
-    (
         "set-from-graph-map",
         "unsupported-feature",
         "MATCH (m:L), (n:L) SET n += properties(m)",
@@ -54,19 +44,9 @@ ROOT_CAUSES = [
         "WITH 5 AS s MATCH (c:L) SET c.v = s * 2",
     ),
     (
-        "call-yield-then-clause",
+        "call-yield-then-write-after-match",
         "parse error",
-        "CALL ivg.neighbors('a') YIELD neighbor SET neighbor.seen = true",
-    ),
-    (
-        "create-param-properties",
-        "parse error",
-        "CREATE (n:L $props)",
-    ),
-    (
-        "with-star-and-items",
-        "parse error",
-        "MATCH (n) WITH *, n.a AS a RETURN a",
+        "MATCH (n) CALL ivg.neighbors('a') YIELD neighbor SET neighbor.seen = true",
     ),
     (
         "relationships-of-carried-path",
@@ -87,11 +67,6 @@ ROOT_CAUSES = [
         "optional-vlp-after-unwind",
         "translator crash",
         "UNWIND [1] AS x OPTIONAL MATCH (n)-[:T*1..2]->(m) RETURN m",
-    ),
-    (
-        "map-projection",
-        "parse error",
-        "MATCH (n) RETURN n {.*}",
     ),
     (
         "set-map-literal-expression",
@@ -119,16 +94,6 @@ ROOT_CAUSES = [
         "MATCH (n) WITH n RETURN [(n)-->(k)-->(j) | j.a]",
     ),
     (
-        "keyword-after-dot",
-        "parse error",
-        "MATCH (n) RETURN n.end",
-    ),
-    (
-        "create-named-path",
-        "parse error",
-        "CREATE p = (a:L)-[:T]->(b:M) RETURN p",
-    ),
-    (
         "pattern-comprehension-bound-to-path",
         "unknown-variable-or-type-conflict",
         "MATCH (n) RETURN [q = (n)-->(k) | length(q)]",
@@ -137,26 +102,6 @@ ROOT_CAUSES = [
         "delete-expression",
         "unsupported-feature",
         "MATCH ()-[r]->() DELETE startNode(r)",
-    ),
-    (
-        "exists-subquery-several-patterns",
-        "parse error",
-        "MATCH (n) WHERE EXISTS { (n)-->(), (n)<--() } RETURN n",
-    ),
-    (
-        "not-exists-subquery-with-return",
-        "parse error",
-        "MATCH (n) WHERE NOT EXISTS { MATCH (n)-[:T]->(k) RETURN k } RETURN n",
-    ),
-    (
-        "list-literal-starting-with-parenthesis",
-        "parse error",
-        "RETURN [(1), 2]",
-    ),
-    (
-        "unary-plus",
-        "parse error",
-        "RETURN +1",
     ),
     (
         "optional-match-unwind-write-scope",
@@ -194,26 +139,6 @@ ROOT_CAUSES = [
         "MATCH (c:L) WITH c ORDER BY $pint RETURN c",
     ),
     (
-        "doubled-backtick-escape",
-        "parse error",
-        "MATCH (n:`a``b`) RETURN n",
-    ),
-    (
-        "delimited-parameter-name",
-        "parse error",
-        "RETURN $`a b`",
-    ),
-    (
-        "non-ascii-comprehension-variable",
-        "unsupported-feature",
-        "RETURN ALL(名前 IN [1] WHERE 名前 > 0) AS v",
-    ),
-    (
-        "combining-character-in-name",
-        "parse error",
-        "MATCH (n:x́) RETURN n",
-    ),
-    (
         "write-after-with-guard",
         "unsupported-feature",
         "MATCH (n)-[r:T]->(m) WHERE n.a IS NOT NULL AND n:L SET r.a = [1, 2] WITH r AS w MERGE (n:L) ON MATCH SET n.m = 1 RETURN id(w)",
@@ -245,4 +170,4 @@ def test_valid_cypher_translates(query):
 def test_one_test_per_root_cause():
     ids = [rc for rc, _c, _q in ROOT_CAUSES]
     assert len(ids) == len(set(ids))
-    assert len(ids) >= 30
+    assert len(ids) >= 10  # fixes remove entries; the file is about the ones still open

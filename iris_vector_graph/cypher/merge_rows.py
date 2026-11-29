@@ -98,6 +98,8 @@ class RowMergePlan:
 
 
 def plan_row_merge(q: ast.CypherQuery, params: Optional[Dict[str, Any]]) -> Optional[RowMergePlan]:
+    if q.pattern_param_maps or q.creates_named_path:
+        return None  # `CREATE (n $props)`, `CREATE p = (…)`: the translator binds what this plan does not read
     params = params or {}
     if q.union_queries or q.subsequent_queries or q.procedure_call is not None:
         return None
@@ -267,6 +269,8 @@ def plan_row_create(q: ast.CypherQuery, params: Optional[Dict[str, Any]]) -> Opt
     (n)-[:R]->(:H)` made one H for every row). A relationship or path the WITH carries keeps the static translation
     (None), as does anything whose WITH aggregates (one row, which the static statements already create once).
     """
+    if q.pattern_param_maps or q.creates_named_path:
+        return None  # `CREATE (n $props)`, `CREATE p = (…)`: the translator binds what this plan does not read
     params = params or {}
     if q.union_queries or q.subsequent_queries or q.procedure_call is not None:
         return None

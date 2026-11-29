@@ -6,7 +6,7 @@ Replaces the temporary regex-based implementation.
 """
 
 from typing import List, Optional, Any, Dict
-from .lexer import Lexer, Token, TokenType
+from .lexer import _KEYWORDS, Lexer, Token, TokenType
 from . import ast
 import copy
 import logging
@@ -62,11 +62,34 @@ _FUNCTION_ARITY = {
 }
 
 
+#: the clauses that may follow `CALL p(...) YIELD ...` at the start of a query
+_CLAUSE_AFTER_CALL_HEAD = frozenset(
+    {
+        TokenType.MATCH, TokenType.WITH, TokenType.UNWIND, TokenType.CREATE, TokenType.MERGE, TokenType.SET,
+        TokenType.DELETE, TokenType.DETACH, TokenType.REMOVE, TokenType.CALL, TokenType.FOREACH,
+    }
+)
+
+
+def _with_of_yielded(proc: ast.CypherProcedureCall) -> ast.WithClause:
+    """`WITH x, y` over the names a `CALL ... YIELD` binds (the alias of a renamed one), or `WITH *` after `YIELD *`."""
+    if proc.yield_star or not proc.yield_items:
+        return ast.WithClause(items=[], star=True)
+    names = [item[1] if isinstance(item, tuple) else item for item in proc.yield_items]
+    return ast.WithClause(items=[ast.ReturnItem(expression=ast.Variable(name)) for name in names])
+
+
 class Parser:
     """Base Recursive-Descent Parser for Cypher"""
 
     def __init__(self, lexer: Lexer):
         self.lexer = lexer
+        #: whether a pattern being parsed may take a parameter as its whole property map (CREATE only: the TCK makes
+        #: it InvalidParameterUse in MATCH and MERGE)
+        self._param_maps_ok = False
+        #: whether the text has such a pattern (the translator then binds the parameter's map; see
+        #: ast.CypherQuery.pattern_param_maps)
+        self._pattern_param_maps = False
 
     def peek(self) -> Token:
         return self.lexer.peek()
@@ -106,6 +129,69 @@ class Parser:
             line=tok.line,
             column=tok.column,
         )
+
+    def expect_property_key(self) -> Token:
+        """The key after a dot (`n.end`, `SET n.limit = 1`, `m {.order}`): an identifier or any word at all.
+
+        openCypher's property key is a schema name, which is a symbolic name or a reserved word, so `n.match` is a
+        property read; only a position that needs a variable keeps reserved words out. A number, a string, a
+        parameter or punctuation is not a key and gives the same error as before.
+        """
+        tok = self.peek()
+        if tok.kind == TokenType.IDENTIFIER:
+            return self.eat()
+        if tok.kind.name in _KEYWORDS and tok.value:
+            self.eat()
+            if tok.kind in (TokenType.STARTS, TokenType.ENDS) and self.peek().kind == TokenType.WITH_KW:
+                # `WHERE n.ends WITH n ...`: the lexer joined `ends WITH` into one operator; here it is a key and a
+                # WITH clause
+                nxt = self.peek()
+                self.lexer.tokens[self.lexer.token_index] = Token(
+                    TokenType.WITH, nxt.value, nxt.pos, nxt.line, nxt.column
+                )
+            return tok
+        raise CypherParseError(
+            f"Expected IDENTIFIER, got {tok.kind.value if tok.kind.value else tok.kind}",
+            line=tok.line,
+            column=tok.column,
+        )
+
+    def _parse_map_projection(self, variable: str) -> ast.MapProjection:
+        """`variable {...}` with the opening brace next. Each element is a pair `(key, value)`: `('.k', None)` for a
+        property selector `.k`, `('.*', None)` for `.*` (every property), `('k', expr)` for `k: expr`, and
+        `('x', Variable('x'))` for the variable selector `x`."""
+        self.expect(TokenType.LBRACE)
+        keys = []
+        while not self.matches(TokenType.RBRACE):
+            tok = self.peek()
+            if tok.kind == TokenType.DOT:
+                self.eat()
+                if self.matches(TokenType.STAR):
+                    keys.append((".*", None))
+                else:
+                    keys.append(("." + self.expect_property_key().value, None))
+            elif self.lexer.peek_ahead(1).kind == TokenType.COLON and (
+                tok.kind == TokenType.IDENTIFIER or tok.kind.name in _KEYWORDS
+            ):
+                key = self.eat().value
+                self.eat()  # the colon
+                keys.append((key, self.parse_expression()))
+            elif tok.kind == TokenType.IDENTIFIER or tok.kind.name in _KEYWORDS:
+                # a keyword-named variable (`WITH 1 AS asc RETURN n {asc}`) is read as the expression `asc` is
+                keys.append((self.eat().value, ast.Variable(tok.value)))
+            else:
+                # a number, a string, the end of the text: a syntax error, not an element (4.6.0: it was left
+                # unconsumed and the loop never ended)
+                raise CypherParseError(
+                    f"Expected a map projection element (.key, .*, key: value or a variable), got "
+                    f"{tok.kind.value if tok.kind.value else tok.kind}",
+                    line=tok.line,
+                    column=tok.column,
+                )
+            if not self.matches(TokenType.COMMA):
+                self.expect(TokenType.RBRACE)
+                break
+        return ast.MapProjection(variable=variable, keys=keys)
 
     def expect_identifier_or_keyword(self) -> Token:
         """Accept an IDENTIFIER or any keyword token as an identifier.
@@ -223,7 +309,7 @@ class Parser:
             else:
                 proc = self.parse_procedure_call()
 
-                while self.peek().kind in (TokenType.MATCH, TokenType.WITH) or (
+                while self.peek().kind in _CLAUSE_AFTER_CALL_HEAD or (
                     self.peek().kind == TokenType.IDENTIFIER
                     and self.peek().value
                     and self.peek().value.upper() == "OPTIONAL"
@@ -236,6 +322,17 @@ class Parser:
                             query_parts.append(ast.QueryPart(clauses=[]))
                         query_parts[-1].with_clause = with_clause
                         query_parts.append(part)
+                    elif (
+                        not query_parts
+                        and proc.yield_where is None
+                        and self.peek().kind in _CLAUSE_AFTER_CALL_HEAD
+                        and self.peek().kind != TokenType.MATCH
+                    ):
+                        # `CALL p() YIELD x SET ...`: every yielded name is in scope for the clause, as in
+                        # `CALL p() YIELD x WITH x SET ...`, so it is that query (the translator builds the same
+                        # statements for it). A YIELD WHERE becomes the WITH in the translator (yield_where_as_with).
+                        query_parts.append(ast.QueryPart(clauses=[], with_clause=_with_of_yielded(proc)))
+                        query_parts.append(self.parse_query_part())
                     else:
                         query_parts.append(self.parse_query_part())
 
@@ -247,9 +344,15 @@ class Parser:
                 skip = self.parse_skip()
                 limit = self.parse_limit()
 
+                union_queries = []
+                while self.peek().kind == TokenType.UNION:
+                    self.eat()
+                    union_all = self.matches(TokenType.ALL)
+                    union_queries.append({"query": self._parse_union_branch(), "all": union_all})
+
                 self.expect(TokenType.EOF)
 
-                return ast.CypherQuery(
+                call_query = ast.CypherQuery(
                     query_parts=query_parts,
                     return_clause=return_clause,
                     order_by_clause=order_by,
@@ -262,6 +365,8 @@ class Parser:
                     # downstream could notice (spec 227 T071).
                     graph_context=graph_context,
                 )
+                call_query.union_queries = union_queries
+                return call_query
 
         # Parse first QueryPart (MATCH ...)
         query_parts.append(self.parse_query_part())
@@ -357,30 +462,28 @@ class Parser:
     def parse_with_clause(self) -> ast.WithClause:
         self.expect(TokenType.WITH)
 
+        star = False
+        distinct = False
         if self.peek().kind == TokenType.STAR:
             self.eat()
-            where_clause = self.parse_where_clause()
-            order_by = self.parse_order_by_clause()
-            skip = self.parse_skip()
-            limit = self.parse_limit()
-            return ast.WithClause(
-                items=[], distinct=False, where_clause=where_clause, star=True,
-                order_by_clause=order_by, skip=skip, limit=limit
-            )
-
-        distinct = self.matches(TokenType.DISTINCT)
+            star = True
+        else:
+            distinct = self.matches(TokenType.DISTINCT)
         items = []
 
-        while True:
-            expr = self.parse_expression()
-            alias = None
-            if self.matches(TokenType.AS):
-                alias = self.expect_identifier_or_keyword().value
+        # `WITH *` alone, or `WITH *, expr AS name` (4.8.0: the star carries every variable in scope; the translator
+        # lowers it to those names ahead of the items)
+        if not star or self.matches(TokenType.COMMA):
+            while True:
+                expr = self.parse_expression()
+                alias = None
+                if self.matches(TokenType.AS):
+                    alias = self.expect_identifier_or_keyword().value
 
-            items.append(ast.ReturnItem(expression=expr, alias=alias))
+                items.append(ast.ReturnItem(expression=expr, alias=alias))
 
-            if not self.matches(TokenType.COMMA):
-                break
+                if not self.matches(TokenType.COMMA):
+                    break
 
         where_clause = self.parse_where_clause()
         order_by = self.parse_order_by_clause()
@@ -388,7 +491,7 @@ class Parser:
         limit = self.parse_limit()
 
         return ast.WithClause(
-            items=items, distinct=distinct, where_clause=where_clause,
+            items=items, distinct=distinct, where_clause=where_clause, star=star,
             order_by_clause=order_by, skip=skip, limit=limit
         )
 
@@ -680,7 +783,12 @@ class Parser:
                                             TokenType.STAR, TokenType.SLASH):
                 return False
             j += 1
-        return True
+        else:
+            return False
+        # A pattern comprehension holds a relationship pattern, so the node's closing parenthesis is followed by a
+        # `-` or a `<`. Anything else (`[(1), 2]`, `[(n).a]`, `[(s)]`) is a list whose first item is parenthesised.
+        nxt = tokens[j + 1] if j + 1 < len(tokens) else None
+        return nxt is not None and nxt.kind in (TokenType.MINUS, TokenType.LESS_THAN, TokenType.ARROW_LEFT)
 
     def _parse_union_branch(self) -> ast.CypherQuery:
         # `USE GRAPH` prefixes the whole query. The translator rebuilds every branch
@@ -783,10 +891,40 @@ class Parser:
 
     def parse_create_clause(self) -> ast.CreateClause:
         self.expect(TokenType.CREATE)
-        patterns = [self.parse_graph_pattern()]
-        while self.matches(TokenType.COMMA):
-            patterns.append(self.parse_graph_pattern())
-        return ast.CreateClause(patterns=patterns)
+        outer, self._param_maps_ok = self._param_maps_ok, True
+        patterns = []
+        named_paths = []
+        try:
+            while True:
+                # `CREATE p = (a)-[:T]->(b)`: a name and `=` before the pattern bind the path
+                path_var = None
+                if self.peek().kind == TokenType.IDENTIFIER and self.lexer.peek_ahead(1).kind == TokenType.EQUALS:
+                    path_var = self.eat().value
+                    self.eat()
+                pattern = self.parse_graph_pattern()
+                patterns.append(pattern)
+                if path_var:
+                    named_paths.append(ast.NamedPath(variable=path_var, pattern=pattern))
+                if not self.matches(TokenType.COMMA):
+                    break
+        finally:
+            self._param_maps_ok = outer
+        return ast.CreateClause(patterns=patterns, named_paths=named_paths)
+
+    def _parse_pattern_param(self) -> str:
+        """`$name` as the whole property map of a pattern (`CREATE (n:L $props)`); the name."""
+        tok = self.expect(TokenType.PARAMETER)
+        if not self._param_maps_ok:
+            raise CypherParseError(
+                "InvalidParameterUse: a parameter cannot be the property map of a MATCH or MERGE pattern "
+                "(write the keys: `{id: $id}`)",
+                line=tok.line,
+                column=tok.column,
+            )
+        if not tok.value:
+            raise CypherParseError("Expected a parameter name after $", line=tok.line, column=tok.column)
+        self._pattern_param_maps = True
+        return tok.value
 
     def parse_delete_clause(self) -> ast.DeleteClause:
         detach = self.matches(TokenType.DETACH)
@@ -964,7 +1102,11 @@ class Parser:
 
         props = {}
         has_map = False
-        if self.matches(TokenType.LBRACE):
+        props_param = None
+        if self.peek().kind == TokenType.PARAMETER:
+            has_map = True
+            props_param = self._parse_pattern_param()
+        elif self.matches(TokenType.LBRACE):
             has_map = True
             props = self.parse_map_literal()
             self.expect(TokenType.RBRACE)
@@ -976,6 +1118,7 @@ class Parser:
             properties=props,
             labels_or=labels_or,
             has_property_map=has_map,
+            properties_param=props_param,
         )
 
     def parse_relationship_pattern(self) -> ast.RelationshipPattern:
@@ -1131,7 +1274,10 @@ class Parser:
                 var_len = ast.VariableLength(min_h, max_h)
 
         props = {}
-        if self.peek().kind == TokenType.LBRACE:
+        props_param = None
+        if self.peek().kind == TokenType.PARAMETER:
+            props_param = self._parse_pattern_param()
+        elif self.peek().kind == TokenType.LBRACE:
             self.eat()
             props = self.parse_map_literal()
             self.expect(TokenType.RBRACE)
@@ -1154,7 +1300,7 @@ class Parser:
 
         return ast.RelationshipPattern(
             variable=var, types=types, direction=direction, variable_length=var_len,
-            properties=props,
+            properties=props, properties_param=props_param,
         )
 
     def _source_between(self, start: int, end: int) -> Optional[str]:
@@ -1228,18 +1374,47 @@ class Parser:
             ):
                 self.eat()
                 self.eat()
-                if self.peek().kind == TokenType.MATCH:
-                    self.eat()
-                pattern = self.parse_graph_pattern()
-                where_cond = None
-                if self.peek().kind == TokenType.WHERE:
-                    self.eat()
-                    where_cond = self.parse_expression()
-                self.expect(TokenType.RBRACE)
-                return ast.ExistsExpression(pattern=pattern, negated=True, where_condition=where_cond)
+                return self._parse_exists_body(negated=True)
             operand = self.parse_not_expression()
             return ast.BooleanExpression(ast.BooleanOperator.NOT, [operand])
         return self.parse_comparison_expression()
+
+    def _parse_exists_body(self, negated: bool) -> ast.ExistsExpression:
+        """The inside of `EXISTS { ... }` after its opening brace, through the closing one: an optional MATCH, one or
+        more comma-separated patterns, WHERE, WITH, and a RETURN whose items (and their braces) are skipped, since a
+        subquery answers only whether it has a row."""
+        if self.peek().kind == TokenType.MATCH:
+            self.eat()
+        pattern = self.parse_graph_pattern()
+        extra_patterns = []
+        while self.matches(TokenType.COMMA):
+            extra_patterns.append(self.parse_graph_pattern())
+        where_cond = None
+        if self.peek().kind == TokenType.WHERE:
+            self.eat()
+            where_cond = self.parse_expression()
+        with_clause = None
+        if self.peek().kind == TokenType.WITH:
+            with_clause = self.parse_with_clause()
+        if self.peek().kind == TokenType.RETURN:
+            self.parse_return_clause()
+            if self.peek().kind in (TokenType.ORDER, TokenType.SKIP, TokenType.LIMIT):
+                # ORDER BY, SKIP and LIMIT of the subquery's RETURN are read past, as the RETURN always was
+                depth = 0
+                while self.peek().kind != TokenType.EOF and not (depth == 0 and self.peek().kind == TokenType.RBRACE):
+                    if self.peek().kind == TokenType.LBRACE:
+                        depth += 1
+                    elif self.peek().kind == TokenType.RBRACE:
+                        depth -= 1
+                    self.eat()
+        self.expect(TokenType.RBRACE)
+        return ast.ExistsExpression(
+            pattern=pattern,
+            negated=negated,
+            where_condition=where_cond,
+            with_clause=with_clause,
+            extra_patterns=extra_patterns,
+        )
 
     def parse_additive_expression(self) -> Any:
         left = self.parse_multiplicative_expression()
@@ -1388,7 +1563,7 @@ class Parser:
                         base = ast.SubscriptExpression(expression=base, index=first)
             elif self.peek().kind == TokenType.DOT:
                 self.eat()
-                prop_tok = self.expect(TokenType.IDENTIFIER)
+                prop_tok = self.expect_property_key()
                 base = ast.PropertyAccessExpression(
                     expression=base, property_name=prop_tok.value or ""
                 )
@@ -1540,22 +1715,7 @@ class Parser:
 
             if name.lower() == "exists" and self.peek().kind == TokenType.LBRACE:
                 self.eat()
-                if self.peek().kind == TokenType.MATCH:
-                    self.eat()
-                pattern = self.parse_graph_pattern()
-                where_cond = None
-                if self.peek().kind == TokenType.WHERE:
-                    self.eat()
-                    where_cond = self.parse_expression()
-                with_clause = None
-                if self.peek().kind == TokenType.WITH:
-                    with_clause = self.parse_with_clause()
-                if self.peek().kind == TokenType.RETURN:
-                    self.eat()
-                    while self.peek().kind not in (TokenType.RBRACE, TokenType.EOF):
-                        self.eat()
-                self.expect(TokenType.RBRACE)
-                return ast.ExistsExpression(pattern=pattern, negated=False, where_condition=where_cond, with_clause=with_clause)
+                return self._parse_exists_body(negated=False)
 
             if name.lower() in ("shortestpath", "allshortestpaths") and self.peek().kind == TokenType.LPAREN:
                 self.eat()
@@ -1672,7 +1832,7 @@ class Parser:
                     self._check_function_arity(fn_name, args, name)
                     call = ast.FunctionCall(fn_name, args)
                 if not self._dot_starts_range() and self.matches(TokenType.DOT):
-                    prop_tok = self.expect(TokenType.IDENTIFIER)
+                    prop_tok = self.expect_property_key()
                     if (
                         call.function_name == "properties"
                         and len(args) == 1
@@ -1689,7 +1849,7 @@ class Parser:
                 return call
 
             if not self._dot_starts_range() and self.matches(TokenType.DOT):
-                prop_tok = self.expect(TokenType.IDENTIFIER)
+                prop_tok = self.expect_property_key()
                 if prop_tok.value is None:
                     raise CypherParseError(
                         "Expected property name", prop_tok.line, prop_tok.column
@@ -1709,27 +1869,16 @@ class Parser:
                 return ast.PropertyReference(name, prop_tok.value)
             if self.peek().kind == TokenType.LBRACE:
                 lookahead = self.lexer.peek_ahead(1)
-                if lookahead.kind == TokenType.DOT or (
-                    lookahead.kind == TokenType.IDENTIFIER and self.lexer.peek_ahead(2).kind == TokenType.COLON
-                ) or lookahead.kind == TokenType.RBRACE:
-                    self.eat()
-                    keys = []
-                    while not self.matches(TokenType.RBRACE):
-                        if self.peek().kind == TokenType.DOT:
-                            self.eat()
-                            k = self.expect(TokenType.IDENTIFIER)
-                            keys.append(("." + k.value, None))
-                        elif self.peek().kind == TokenType.IDENTIFIER:
-                            k = self.eat().value
-                            keys.append((k, None))
-                        if self.peek().kind == TokenType.COMMA:
-                            self.eat()
-                        else:
-                            # anything else (`a: 1`, a number, the end of the text) is a syntax error: it was left
-                            # unconsumed and the loop never ended (4.6.0)
-                            self.expect(TokenType.RBRACE)
-                            break
-                    return ast.MapProjection(variable=name, keys=keys)
+                after = self.lexer.peek_ahead(2)
+                if lookahead.kind in (TokenType.DOT, TokenType.RBRACE) or (
+                    # `n {k: expr}` (any word is a key) and `n {x}` / `n {x, ...}` (a variable selector)
+                    (lookahead.kind == TokenType.IDENTIFIER or lookahead.kind.name in _KEYWORDS)
+                    and after.kind == TokenType.COLON
+                ) or (
+                    (lookahead.kind == TokenType.IDENTIFIER or lookahead.kind.name in _KEYWORDS)
+                    and after.kind in (TokenType.COMMA, TokenType.RBRACE)
+                ):
+                    return self._parse_map_projection(name)
             return ast.Variable(name)
 
         if tok.kind == TokenType.PARAMETER:
@@ -1797,6 +1946,18 @@ class Parser:
                     items.append(self.parse_expression())
                 self.expect(TokenType.RBRACKET)
             return ast.Literal(items)
+
+        if tok.kind == TokenType.PLUS:
+            # Unary plus: a number stays itself. Any other operand takes the type check of unary minus by being
+            # negated twice, so `+'a'` is the error `-'a'` is and `+x` is x for a number, null for null.
+            self.eat()
+            inner = self.parse_primary_expression()
+            if isinstance(inner, ast.Literal) and isinstance(inner.value, (int, float)) and not isinstance(
+                inner.value, bool
+            ):
+                return inner
+            negated = ast.FunctionCall(function_name="__arith_-", arguments=[ast.Literal(0), inner])
+            return ast.FunctionCall(function_name="__arith_-", arguments=[ast.Literal(0), negated])
 
         if tok.kind == TokenType.MINUS:
             self.eat()
@@ -1958,32 +2119,27 @@ class Parser:
                 break
         return ast.OrderByClause(items=items)
 
+    def _parse_page_value(self) -> Any:
+        """The value after SKIP or LIMIT: an integer literal (as an int), or an expression (a parameter is a
+        Variable). openCypher asks only that it holds no row variable; the translator evaluates it (4.8.0: it took a
+        literal, a parameter or a function, so `SKIP $page * $size` and `LIMIT 5 - 2` did not parse)."""
+        start = self.lexer.token_index
+        tok = self.peek()
+        expr = self.parse_expression()
+        if tok.kind == TokenType.INTEGER_LITERAL and self.lexer.token_index == start + 1 and tok.value is not None:
+            return int(tok.value)
+        return expr
+
     def parse_limit(self) -> Any:
-        """Parse LIMIT clause. Accepts integer literals, parameter references ($name), or expressions."""
+        """Parse LIMIT clause: an integer literal, a parameter, or a constant expression."""
         if self.matches(TokenType.LIMIT):
-            tok = self.peek()
-            if tok.kind == TokenType.PARAMETER:
-                self.eat()
-                return ast.Variable(tok.value or "", is_parameter=True)  # resolved later against params
-            if tok.kind == TokenType.INTEGER_LITERAL:
-                tok = self.expect(TokenType.INTEGER_LITERAL)
-                return int(tok.value) if tok.value is not None else None
-            # Expression (e.g. toInteger(ceil(1.7))) — parse and store as AST node
-            return self.parse_expression()
+            return self._parse_page_value()
         return None
 
     def parse_skip(self) -> Any:
-        """Parse SKIP clause. Accepts integer literals, parameter references ($name), or expressions."""
+        """Parse SKIP clause: an integer literal, a parameter, or a constant expression."""
         if self.matches(TokenType.SKIP):
-            tok = self.peek()
-            if tok.kind == TokenType.PARAMETER:
-                self.eat()
-                return ast.Variable(tok.value or "", is_parameter=True)  # resolved later against params
-            if tok.kind == TokenType.INTEGER_LITERAL:
-                tok = self.expect(TokenType.INTEGER_LITERAL)
-                return int(tok.value) if tok.value is not None else None
-            # Expression (e.g. toInteger(rand()*9)) — parse and store as AST node
-            return self.parse_expression()
+            return self._parse_page_value()
         return None
 
 
@@ -1992,7 +2148,10 @@ def _parse_query_cached(query_str: str) -> ast.CypherQuery:
     """Internal cached parse — returns a pristine AST. Callers must deepcopy before mutating."""
     lexer = Lexer(query_str)
     parser = Parser(lexer)
-    return parser.parse()
+    query = parser.parse()
+    if parser._pattern_param_maps:
+        query.pattern_param_maps = True
+    return query
 
 
 def parse_query(

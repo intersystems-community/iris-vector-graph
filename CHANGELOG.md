@@ -104,6 +104,118 @@ MATCH (c:Entity {uuid: $c})-[:R]-(n:Entity {uuid: i}) RETURN n.uuid` failed with
 - **`WHERE $p IS NULL OR k.p = $p` with `$p = null` no longer fails with SQLCODE -1** (nor does any `AND` / `OR` with a
   null operand in a `WHERE`, read or `SET`): the three-valued result was written with a `(1=1)` CASE value IRIS refuses,
   and is now compared with 1 as `x IN [a, null]` is.
+  **Fixed: Cypher syntax**
+
+- **A reserved word is a property key after a dot.** `RETURN n.end`, `n.order`, `n.match`, `SET n.limit = 1`,
+  `REMOVE n.in`, `m {.order}`, `{a: 1}.end` and `properties(n).end` raised "Expected IDENTIFIER, got END" (or the
+  word); 44 words the lexer turns into keyword tokens failed after a dot. openCypher's property key is a schema name,
+  which is a symbolic name or a reserved word, so any word is a key there (`MATCH (n) RETURN n.end` is a property
+  read). The parser now takes an identifier or any keyword token as the key after a dot, in a read, a `SET` target, a
+  `REMOVE` target, a map projection's `.key` and after a function call; the key keeps its spelling (`n.Order` is
+  stored under `Order`). A dot followed by a number, a string, a parameter or nothing is the same error as before, and
+  a reserved word is still not a variable name (`MATCH (order)` raises as before). The same fix repairs a name the
+  lexer read as a token kind: `n.eof` ended the query, `n.parameter` became a parameter, and a variable called `eof`
+  or `with_kw` did not parse. `WHERE n.ends WITH n RETURN n` reads `ends` as a key and `WITH` as a clause, not as
+  `ENDS WITH`.
+
+- **Map projections take `.*`, `key: value` and a variable.** `RETURN n {.*}`, `n {.a, b: 1}` and `n {x}` raised
+  "Expected }, got :" or "Expected EOF, got {"; only `.property` selectors parsed, and a bare name was read as a
+  property, not as the variable. All four openCypher elements now work, mixed in one projection and on a node or a
+  relationship: `.k` (the property), `.*` (every property, as `properties(n)` reads them), `k: expr` (any word is a
+  key; the value is spelled as a map literal's is) and `x` (the key `x` with the variable's value). A later entry
+  overrides an earlier key. `n {x}` now answers the value of the variable `x` (it read a property named `x`); a
+  malformed element (`n {1}`, `n {a:}`) is still a syntax error.
+
+- **`CREATE (n:L $props)` takes a parameter as the property map.** It raised "Expected ), got PARAMETER" (and
+  "Expected ], got PARAMETER" on a relationship). A parameter may be the whole property map of a `CREATE` pattern,
+  on a node or on a relationship (`CREATE (a:A $pa)-[:T $pr]->(b:B $pb)`); the translator reads the parameter's
+  entries as the keys of a map literal, so the statements are those the literal map gives, and each call binds its
+  own map (the parsed query is cached). A parameter that is missing, null or not a map raises ("MissingParameter" or
+  "InvalidArgumentType: $props ... must be a map") and writes nothing. In `MATCH` and `MERGE` a parameter map is still
+  refused, as the openCypher TCK requires (Match1 [6], Match2 [8], Merge1 [16], Merge5 [27]), and the error now says
+  "InvalidParameterUse" where it said "Expected )". The row-planners that batch a `CREATE` after an `UNWIND` read the
+  parsed tree directly; they decline a query with a parameter map, so it takes the translator's statements.
+
+- **`WITH *, expr AS name` parses and carries the variables.** `MATCH (n) WITH *, n.a AS a RETURN a` raised "Expected
+  EOF, got ,"; the star was accepted only alone. The star beside more items is now every variable in scope, in the
+  order they were bound, followed by the items; `WHERE`, `ORDER BY`, `SKIP`, `LIMIT` and an aggregate item (it groups
+  by the carried variables) follow as in any `WITH`. The translator writes the names out before it translates, so the
+  statements are those of the explicit list (`WITH n, r, m, n.a AS a`). An item named like a variable in scope is
+  refused ("VariableAlreadyBound"), as is a star with nothing in scope ("NoVariablesInScope"); a `WITH *` alone is
+  as it was. Not covered: `WITH *, expr` after `CALL ... YIELD *` (the yielded names are not known before translation:
+  name them), and `RETURN *, expr`, which is a separate defect (the star is read as a text column).
+
+- **A doubled backtick inside a delimited name is one backtick, and a parameter name in backticks parses.**
+  A label, a type or a property key that held a backtick could not be written: the lexer ended the delimited name at
+  the first of the two backticks and read the second as the start of another, so the query raised "Expected )". A
+  doubled backtick inside backticks is now one backtick of the name, in a label, a relationship type, a property key, a
+  variable and a parameter; an unterminated name raises as before. A parameter name in backticks (a dollar sign, then
+  a delimited name) raised "Expected EOF, got ..."; it is now one parameter token. It then meets the 4.6.0 refusal of
+  any variable, alias or parameter name that is not letters, digits and the underscore (R311), so a delimited
+  parameter name such as one with a space in it raises "UnsupportedName" at translation (not fixed, on purpose: those
+  names reach SQL identifiers at many sites, and the refusal is pinned by tests); a delimited name that is an
+  identifier is the plain parameter.
+
+- **`CREATE p = (a)-[:T]->(b)` binds the path.** It raised "Expected ... got =" on the path name; `MERGE p = (...)` has
+  taken one since 4.x. A name and `=` before a pattern of a `CREATE` now bind the path, and `RETURN p`, `length(p)`,
+  `nodes(p)`, `relationships(p)` and `WITH p` read what the `CREATE` made, as they read a merged path (the translation
+  of the read is the same text). Several named paths and unnamed patterns mix in one `CREATE`; a path name that is
+  already a node is a "VariableTypeConflict". The batch planners that read the parsed tree decline a `CREATE` with a
+  named path, so it takes the translator's statements. Checked by translation only here; the live check is
+  `tests/e2e/test_480_parse_e2e.py`.
+
+- **`SKIP` and `LIMIT` take a constant expression, with functions.** `LIMIT 1 + 1`, `SKIP 10 / 5`, `LIMIT (2)`,
+  `SKIP -0`, `LIMIT 0x1F`, `SKIP toInteger(1.9)`, `LIMIT abs(-2)`, `SKIP head([1, 2])`, `LIMIT range(1, 3)[0]` and
+  `LIMIT $a + 1` raised a parse error or "NonConstantExpression"; only a literal or a lone parameter was read. The
+  page value is now parsed as an expression and folded to a whole number before the statement is built (arithmetic,
+  parentheses, hex and octal, a parameter bound at the call, and the functions that need no row: `toInteger`, `abs`,
+  `size`, `head`, `last`, `range`, `coalesce`, a subscript of a constant list). A value that reads a row (`LIMIT n.k`,
+  `SKIP count(*)`) is a "NonConstantExpression", a non-integer is an "InvalidArgumentType", a negative number is a
+  "NegativeIntegerArgument", as the TCK expects. Checked by translation here; the live check is
+  `tests/e2e/test_480_parse_e2e.py`.
+
+- **A unary plus parses.** `RETURN +1`, `1 - +2`, `+n.a`, `WHERE +n.a > 0` and `SET n.a = +$x` raised "Unexpected
+  token in expression: PLUS". A plus before a number is the number; before anything else it takes the type check of
+  unary minus (the operand is negated twice), so `+n.a` is the value for a number, null for null and an error for a
+  string, as `-n.a` is. `SET n += {...}` is unchanged.
+
+- **A list literal may start with a parenthesis.** `RETURN [(1), 2]`, `[(s), 1]`, `[(n).a]` and
+  `WHERE n.a IN [(1), 2]` raised a parse error, and `[(s)]` returned a pattern comprehension over one node instead of a
+  list holding `s`: a `[` followed by `(` was always read as a pattern comprehension. It is one only when the
+  parenthesis closes on a node and a relationship follows (`[(a)-->(b) | b.x]`, `[(a)<-[:T]-(b) WHERE ... | ...]`);
+  anything else is a list whose first item is a parenthesised expression.
+
+- **`NOT EXISTS { MATCH ... RETURN ... }` parses, and `EXISTS { p1, p2 }` takes several patterns.**
+  `NOT EXISTS { MATCH (n)-[:T]->(k) RETURN k }` raised "Expected }, got RETURN" (only the positive form read a
+  `RETURN`), and `EXISTS { (n)-->(), (n)<--() }` raised "Expected }, got ,". The negated form now reads the same body as the
+  positive one (an optional `MATCH`, the patterns, `WHERE`, `WITH`, `RETURN`), and the `RETURN` is parsed as items, so
+  a map in it no longer ends the subquery early. Several comma-separated patterns are one subquery in which a
+  variable that two patterns name is one row and no two relationship rows are the same edge, so a self-loop does not
+  answer both `(n)-->()` and `(n)<--()`. Refused by name rather than read wrong: a variable-length relationship, a
+  property map on a node or a relationship, or a `WITH` in a subquery of several patterns (use `WHERE`, or an `EXISTS`
+  of its own). Not changed: a property map on a node in a one-pattern `EXISTS` (`(n)-->(:Y {k: 1})`) is still not
+  applied to the match; write it as `WHERE`.
+
+- **A query that opens with `CALL p() YIELD ...` goes on to a writing clause, `UNWIND`, a second `CALL`, or
+  `UNION`.** `CALL ivg.neighbors('a') YIELD neighbor SET neighbor.seen = true` raised "Expected EOF, got SET" (only
+  `MATCH`, `WITH` and `OPTIONAL MATCH` were read after the call, and `UNION` never). `SET`, `REMOVE`, `DELETE`,
+  `DETACH DELETE`, `CREATE`, `MERGE`, `UNWIND`, `FOREACH` and `CALL {...}` now follow a `YIELD`, and a `UNION` joins
+  two calls or a call and a `MATCH`. The clause reads every name the call yields (the alias of a renamed one) and
+  nothing else; it is parsed as `YIELD x WITH x <clause>`, so the statements are those of that query (a `YIELD *` is
+  `WITH *`, and a `YIELD ... WHERE` filters first). Not covered: the same clauses after a call that follows a `MATCH`
+  (`MATCH (n) CALL p() YIELD x SET ...` still raises "Expected EOF, got SET"; the translation of that call and a
+  `WITH` after it joins the call's rows to the match by a path that is wrong, and is left alone), and a second
+  procedure call after the first (it parses, then raises "Undefined variable" for the first call's name).
+
+- **A name may hold a combining mark, and a comprehension variable may be in any script.** `MATCH (n:x́) RETURN n`
+  (an `x` and U+0301) raised "Unexpected character": a name continued only through `isalnum`, which a combining mark,
+  a vowel sign or a connector punctuation is not. A name now continues through any Unicode `ID_Continue` character, so
+  a label, a type, a property key and a map key may hold them; a mark still cannot start a name. A variable, alias or
+  parameter name with one still meets the 4.6.0 refusal ("UnsupportedName", R311: letters, digits and the underscore).
+  `ALL(名前 IN n.xs WHERE 名前 > 0)`, the other quantifiers, `[名前 IN xs | ...]` and `reduce(s = 0, 名前 IN xs | ...)`
+  raised "Invalid characters in identifier": the loop variable was checked against ASCII letters, digits and the
+  underscore, where every other variable is checked against letters of any script. They now take the same names as a
+  `MATCH` variable does. Checked by translation here; the live check is `tests/e2e/test_480_parse_e2e.py`.
 
 **Fixed: the revision ledger**
 

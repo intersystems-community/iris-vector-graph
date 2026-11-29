@@ -6763,6 +6763,14 @@ def _is_identifier(name) -> bool:
     )
 
 
+def _bound_name(name) -> str:
+    """The name of a comprehension, quantifier or reduce variable, for the SQL that reads its column: an identifier
+    (`_is_identifier`: a letter of any script or `_`, then letters, digits and `_`), as every other variable is."""
+    if not _is_identifier(name):
+        raise ValueError(f"Invalid characters in identifier: {name}")
+    return name
+
+
 def _refuse_unsupported_names(names) -> None:
     """Refuse a variable, alias, path or parameter name that is not an identifier, before any SQL is built.
 
@@ -7509,11 +7517,163 @@ def _bind_literal_params(cypher_query, params):
     return dataclasses.replace(cypher_query, query_parts=parts)
 
 
+def _pattern_param_literals(name, params):
+    """The entries of the map parameter `$name` as literals, for `CREATE (n:L $name)` (4.8.0). A parameter that is
+    missing, null or not a map is refused: nothing is written."""
+    if not params or name not in params:
+        raise KeyError(f"MissingParameter: ${name} is not bound")
+    value = params[name]
+    if not isinstance(value, dict):
+        raise TypeError(
+            f"InvalidArgumentType: ${name} is the property map of a pattern and must be a map, got "
+            f"{'null' if value is None else type(value).__name__}"
+        )
+    return {k: ast.Literal(v) for k, v in value.items()}
+
+
+def _bind_pattern_param_maps(cypher_query, params):
+    """The query with each pattern's `$map` (`CREATE (n:L $props)`, `-[r:T $props]->`) replaced by the parameter's
+    entries as literals, so everything after reads a map literal; `cypher_query` itself when no pattern has one (the
+    tree is cached: it is copied, never changed)."""
+    if not getattr(cypher_query, "pattern_param_maps", False):
+        return cypher_query
+
+    def bind(node):
+        cls = type(node)
+        if cls in _WALK_LEAVES:
+            return node
+        if cls in (ast.NodePattern, ast.RelationshipPattern) and node.properties_param is not None:
+            return dataclasses.replace(
+                node, properties=_pattern_param_literals(node.properties_param, params), properties_param=None
+            )
+        names = _dataclass_field_names(cls)
+        if names:
+            changes = {}
+            for name in names:
+                value = getattr(node, name)
+                if type(value) in _WALK_LEAVES:
+                    continue
+                new_value = bind(value)
+                if new_value is not value:
+                    changes[name] = new_value
+            if changes and cls is ast.CypherQuery:
+                changes.update(param_clash=None, param_twin=None)  # notes about the tree that was copied
+            return dataclasses.replace(node, **changes) if changes else node
+        if cls in _WALK_SEQUENCES:
+            items = [bind(item) for item in node]
+            return node if all(new is old for new, old in zip(items, node)) else cls(items)
+        if cls is dict:
+            bound = {key: bind(item) for key, item in node.items()}
+            return node if all(bound[key] is item for key, item in node.items()) else bound
+        return node
+
+    return bind(cypher_query)
+
+
+def _has_star_with_items(q) -> bool:
+    """A `WITH *, expr AS name` anywhere in `q`, its UNION branches, chained queries or `CALL { }` bodies."""
+    for part in q.query_parts:
+        w = part.with_clause
+        if w is not None and w.star and w.items:
+            return True
+        if any(isinstance(c, ast.SubqueryCall) and _has_star_with_items(c.inner_query) for c in part.clauses):
+            return True
+    branches = [b.get("query") if isinstance(b, dict) else b for b in q.union_queries]
+    return any(b is not None and _has_star_with_items(b) for b in branches + list(q.subsequent_queries))
+
+
+def _pattern_variable_names(patterns, named_paths=()):
+    names = []
+    for pattern in patterns:
+        for i, node in enumerate(pattern.nodes):  # in the order written: node, relationship, node ...
+            names.append(node.variable)
+            if i < len(pattern.relationships):
+                names.append(pattern.relationships[i].variable)
+    names.extend(np.variable for np in named_paths)
+    return [n for n in names if n]
+
+
+def _lower_with_star_items(cypher_query):
+    """The query with each `WITH *, expr AS name` written as `WITH <every variable in scope>, expr AS name` (4.8.0).
+
+    The star carries each variable bound so far; the translator's `WITH *` stage knows no items, so the names are
+    listed here, from the clauses before the WITH and in the order they were bound. An item that names a variable in
+    scope is refused (VariableAlreadyBound), as is a star with none in scope. The tree is cached: it is copied, never
+    changed. A query without such a WITH is returned as it is."""
+    if not _has_star_with_items(cypher_query):
+        return cypher_query
+
+    def lower_branch(b):
+        if isinstance(b, dict):
+            return {**b, "query": _lower_with_star_items(b["query"])} if b.get("query") is not None else b
+        return _lower_with_star_items(b)
+
+    scope: list = []
+    unknown = False  # a `CALL ... YIELD *` binds names the translator alone knows
+    head = cypher_query.procedure_call  # `CALL ... YIELD x WITH ...`: the parser keeps the call apart from the parts
+    if head is not None:
+        unknown = head.yield_star
+        scope.extend((y[1] or y[0]) if isinstance(y, tuple) else y for y in head.yield_items)
+    parts = []
+    for part in cypher_query.query_parts:
+        clauses = []
+        for clause in part.clauses:
+            if isinstance(clause, ast.MatchClause):
+                scope.extend(_pattern_variable_names(clause.patterns, clause.named_paths))
+            elif isinstance(clause, ast.CreateClause):
+                scope.extend(_pattern_variable_names(clause.patterns, getattr(clause, "named_paths", ())))
+            elif isinstance(clause, ast.MergeClause):
+                scope.extend(_pattern_variable_names([clause.pattern]) + [clause.path_variable or ""])
+            elif isinstance(clause, ast.UnwindClause):
+                scope.append(clause.alias)
+            elif isinstance(clause, ast.SubqueryCall):
+                clause = dataclasses.replace(clause, inner_query=_lower_with_star_items(clause.inner_query))
+                inner = clause.inner_query.return_clause
+                if inner is not None:
+                    scope.extend(
+                        i.alias or (i.expression.name if isinstance(i.expression, ast.Variable) else "")
+                        for i in inner.items
+                    )
+            clauses.append(clause)
+        call = part.procedure_call
+        if call is not None:
+            unknown = unknown or call.yield_star
+            scope.extend((y[1] or y[0]) if isinstance(y, tuple) else y for y in call.yield_items)
+        scope = list(dict.fromkeys(n for n in scope if n))
+        w = part.with_clause
+        if w is not None and w.star and w.items:
+            if unknown:
+                raise SyntaxError("WITH * with more items after CALL ... YIELD * is not supported: name the yielded columns")
+            taken = [i.alias or (i.expression.name if isinstance(i.expression, ast.Variable) else None) for i in w.items]
+            if not scope:
+                raise SyntaxError("NoVariablesInScope: WITH * is not allowed when there are no variables in scope.")
+            clash = sorted({t for t in taken if t in scope})
+            if clash:
+                raise SyntaxError(f"VariableAlreadyBound: Variable `{clash[0]}` already declared (WITH * carries it)")
+            w = dataclasses.replace(
+                w, star=False, items=[ast.ReturnItem(expression=ast.Variable(n)) for n in scope] + list(w.items)
+            )
+        if w is not None and not w.star:
+            scope = [i.alias or (i.expression.name if isinstance(i.expression, ast.Variable) else "") for i in w.items]
+            scope = [n for n in scope if n]
+        parts.append(dataclasses.replace(part, clauses=clauses, with_clause=w))
+    return dataclasses.replace(
+        cypher_query,
+        query_parts=parts,
+        union_queries=[lower_branch(b) for b in cypher_query.union_queries],
+        subsequent_queries=[lower_branch(b) for b in cypher_query.subsequent_queries],
+        param_clash=None,
+        param_twin=None,
+    )
+
+
 def _translate_to_sql(cypher_query, params, engine, procedures) -> SQLQuery:
     # The graph is stamped on whichever SQLQuery we return, so a caller that never
     # runs the SQL (the variable-length path) can still see it. Set once here rather
     # than at each of the five SQLQuery construction sites, where it would be
     # forgotten by the sixth (spec 227).
+    cypher_query = _bind_pattern_param_maps(cypher_query, params)
+    cypher_query = _lower_with_star_items(cypher_query)
     cypher_query = yield_where_as_with(cypher_query)
     cypher_query, params = _isolate_colliding_parameters(cypher_query, params)
     graph_context = getattr(cypher_query, "graph_context", None)
@@ -8247,75 +8407,140 @@ def _preprocess_order_by_items(query, context, items, alias_to_sql, _proc_prefix
     return items
 
 
-def _eval_pagination_expr(value) -> Optional[float]:
-    """Evaluate a SKIP/LIMIT expression that contains no Variable references.
+class _NotConstant(Exception):
+    """A SKIP/LIMIT expression that reads a row (a variable, a property, an aggregate) or uses what it cannot fold."""
 
-    Returns the float result, or None if the expression contains variables.
-    Supports: integer/float literals, FunctionCall (tointeger, ceil, floor, round,
-    abs, rand, sqrt, log, exp, sin, cos, tan), and binary arithmetic.
-    """
-    if value is None:
-        return None
-    if isinstance(value, (int, float)):
-        return float(value)
+
+def _pagination_constant(value, params, used):
+    """The value of a SKIP/LIMIT expression that holds no row variable: literals, parameters (`params`), arithmetic,
+    and the constant functions below. `used` collects the names of the parameters read. Raises _NotConstant for
+    anything that reads a row or that this does not fold (the caller reports NonConstantExpression)."""
+    import math
+
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
     if isinstance(value, ast.Literal):
         v = value.value
-        if isinstance(v, (int, float)):
-            return float(v)
-        return None
-    if isinstance(value, (ast.Variable, ast.PropertyReference)):
-        return None  # contains variable reference — cannot eval statically
-    if isinstance(value, ast.FunctionCall):
-        fname = value.function_name.lower()
-        import math as _math
+        if isinstance(v, list):
+            return [_pagination_constant(e, params, used) for e in v]
+        if isinstance(v, dict):
+            return {k: _pagination_constant(e, params, used) for k, e in v.items()}
+        return v
+    if isinstance(value, ast.Variable):
+        if not value.is_parameter:
+            raise _NotConstant
+        if value.name not in params:
+            raise ValueError(f"Parameter '${value.name}' used in SKIP/LIMIT but not provided in params dict")
+        used.add(value.name)
+        return params[value.name]
+    if isinstance(value, ast.SubscriptExpression):
+        seq = _pagination_constant(value.expression, params, used)
+        idx = _pagination_constant(value.index, params, used)
+        if seq is None or idx is None:
+            return None
+        if isinstance(seq, list) and isinstance(idx, int) and not isinstance(idx, bool):
+            return seq[idx] if -len(seq) <= idx < len(seq) else None
+        raise _NotConstant
+    if not isinstance(value, ast.FunctionCall):
+        raise _NotConstant  # a property, an aggregate, a comprehension ...: it reads rows
+    fname = value.function_name.lower()
+    if fname == "rand" and not value.arguments:
         import random as _random
 
-        # Arithmetic operators are encoded as __arith_<op> by the parser
-        if fname.startswith("__arith_") and len(value.arguments) == 2:
-            lv = _eval_pagination_expr(value.arguments[0])
-            rv = _eval_pagination_expr(value.arguments[1])
-            if lv is None or rv is None:
+        return _random.random()
+    args = [_pagination_constant(a, params, used) for a in value.arguments]
+    if fname.startswith("__arith_") and len(args) == 2:
+        left, right = args
+        if any(isinstance(x, bool) or not isinstance(x, (int, float)) for x in (left, right)):
+            if left is None or right is None:
                 return None
-            op = fname[len("__arith_") :]
-            if op == "*":
-                return lv * rv
-            if op == "+":
-                return lv + rv
-            if op == "-":
-                return lv - rv
-            if op == "/":
-                return lv / rv if rv != 0 else None
-            if op == "%":
-                return lv % rv if rv != 0 else None
-            if op == "^":
-                return lv**rv
+            raise SyntaxError(
+                f"InvalidArgumentType: SKIP/LIMIT arithmetic takes numbers, got {type(left).__name__} and "
+                f"{type(right).__name__}"
+            )
+        op = fname[len("__arith_"):]
+        both_int = isinstance(left, int) and isinstance(right, int)
+        if op == "+":
+            return left + right
+        if op == "-":
+            return left - right
+        if op == "*":
+            return left * right
+        if op in ("/", "%") and right == 0:
+            raise _NotConstant
+        if op == "/":
+            return int(left / right) if both_int else left / right  # integer division truncates toward zero
+        if op == "%":
+            return int(math.fmod(left, right)) if both_int else math.fmod(left, right)
+        if op == "^":
+            return float(left) ** right
+        raise _NotConstant
+    if fname == "coalesce":
+        return next((a for a in args if a is not None), None)
+    if fname in ("head", "last") and len(args) == 1 and (args[0] is None or isinstance(args[0], list)):
+        return args[0][0 if fname == "head" else -1] if args[0] else None
+    if fname == "range" and len(args) in (2, 3) and all(isinstance(a, int) and not isinstance(a, bool) for a in args):
+        step = args[2] if len(args) == 3 else 1
+        if step == 0:
+            raise _NotConstant
+        return list(range(args[0], args[1] + (1 if step > 0 else -1), step))
+    if fname == "size" and len(args) == 1:
+        a = args[0]
+        if a is None:
             return None
-        args = [_eval_pagination_expr(a) for a in value.arguments]
-        # rand() needs no arguments evaluated
-        if fname == "rand":
-            return _random.random()
-        if any(a is None for a in args):
-            return None  # variable arg — cannot eval statically
-        _fn_map = {
-            "tointeger": lambda a: float(int(a[0])),
-            "tofloat": lambda a: float(a[0]),
-            "ceil": lambda a: float(_math.ceil(a[0])),
-            "floor": lambda a: float(_math.floor(a[0])),
-            "round": lambda a: float(round(a[0])),
-            "abs": lambda a: float(abs(a[0])),
-            "sqrt": lambda a: float(_math.sqrt(a[0])),
-            "log": lambda a: float(_math.log(a[0])),
-            "exp": lambda a: float(_math.exp(a[0])),
-            "sin": lambda a: float(_math.sin(a[0])),
-            "cos": lambda a: float(_math.cos(a[0])),
-            "tan": lambda a: float(_math.tan(a[0])),
-        }
-        if fname in _fn_map:
+        if isinstance(a, (list, str)):
+            return len(a)
+        raise SyntaxError(f"InvalidArgumentType: size() takes a list or a string, got {type(a).__name__}")
+    if len(args) == 1:
+        a = args[0]
+        if a is None:
+            return None
+        if fname in ("tointeger", "tofloat") and isinstance(a, str):
             try:
-                return _fn_map[fname](args)
-            except Exception:
+                a = float(a.strip())
+            except ValueError:
                 return None
+        if isinstance(a, bool) or not isinstance(a, (int, float)):
+            raise _NotConstant
+        folded = {
+            "tointeger": lambda x: int(x),
+            "tofloat": lambda x: float(x),
+            "ceil": lambda x: float(math.ceil(x)),
+            "floor": lambda x: float(math.floor(x)),
+            "round": lambda x: float(round(x)),
+            "abs": lambda x: abs(x),
+            "sqrt": lambda x: math.sqrt(x),
+            "log": lambda x: math.log(x),
+            "exp": lambda x: math.exp(x),
+            "sin": lambda x: math.sin(x),
+            "cos": lambda x: math.cos(x),
+            "tan": lambda x: math.tan(x),
+        }.get(fname)
+        if folded is not None:
+            try:
+                return folded(a)
+            except (ValueError, OverflowError):
+                raise _NotConstant
+    raise _NotConstant
+
+
+def _eval_pagination_expr(value, params=None) -> Optional[float]:
+    """The number a SKIP/LIMIT expression with no row variable comes to, or None when it reads a row (or folds to
+    something that is not a number and uses no parameter). A parameter's value is read from `params`; a result that is
+    null or not a number through a parameter is an InvalidArgumentType."""
+    if value is None:
         return None
+    used: set = set()
+    try:
+        result = _pagination_constant(value, params or {}, used)
+    except _NotConstant:
+        return None
+    if isinstance(result, bool) or not isinstance(result, (int, float)):
+        if used or result is None:
+            what = "null" if result is None else type(result).__name__
+            raise SyntaxError(f"InvalidArgumentType: SKIP/LIMIT requires an integer, got {what}")
+        return None
+    return float(result) if not isinstance(result, int) else result
 
 
 def _resolve_pagination_value(
@@ -8342,7 +8567,7 @@ def _resolve_pagination_value(
         _validate_pagination_int(resolved_int, clause)
         return resolved_int
     # Try to evaluate function/arithmetic expressions with no variable references
-    evaled = _eval_pagination_expr(value)
+    evaled = _eval_pagination_expr(value, getattr(context, "input_params", None))
     if evaled is not None:
         if evaled != int(evaled):
             raise SyntaxError(
@@ -8542,8 +8767,12 @@ def translate_updating_clause(upd, context, metadata):
         _bindings_changed(context)
     if isinstance(upd, ast.CreateClause):
         _start = len(context.dml_statements)
+        if upd.named_paths:
+            upd = _name_create_path_elements(upd)
         translate_create_clause(upd, context, metadata, per_row=True)
         _defer_edge_delete_past_create(context, _start)
+        for named in upd.named_paths:
+            _register_path(named.variable, named.pattern, context)
         return
     pending = getattr(context, "_pending_edge_delete", None)
     context._pending_edge_delete = None
@@ -8594,6 +8823,31 @@ def _literal_list_elem_kinds(elems) -> Optional[frozenset]:
 _MERGE_PATH_PREFIX = "__mp_"
 
 
+def _name_create_path_elements(create):
+    """`CREATE p = (…)`: the elements of each named path get hidden names (as `_name_merge_path_elements` gives a
+    MERGE path's), in the clause's patterns and in the path. A copy: `create` is in parse_query's cached tree."""
+    patterns = list(create.patterns)
+    named = []
+    for path in create.named_paths:
+        pattern = path.pattern
+        if not all(e.variable for e in pattern.nodes + pattern.relationships):
+            pv = path.variable
+            pattern = dataclasses.replace(
+                pattern,
+                nodes=[
+                    n if n.variable else dataclasses.replace(n, variable=f"{_MERGE_PATH_PREFIX}{pv}_n{i}")
+                    for i, n in enumerate(pattern.nodes)
+                ],
+                relationships=[
+                    r if r.variable else dataclasses.replace(r, variable=f"{_MERGE_PATH_PREFIX}{pv}_r{i}")
+                    for i, r in enumerate(pattern.relationships)
+                ],
+            )
+            patterns = [pattern if p is path.pattern else p for p in patterns]
+        named.append(dataclasses.replace(path, pattern=pattern))
+    return dataclasses.replace(create, patterns=patterns, named_paths=named)
+
+
 def _name_merge_path_elements(merge):
     """`MERGE p = (…)` needs an alias for every element of p, and only named ones
     get one — so give the anonymous nodes and relationships hidden names.
@@ -8617,16 +8871,15 @@ def _name_merge_path_elements(merge):
 
 def _register_merge_path(merge, context):
     """Bind `p` of `MERGE p = (…)` exactly as MATCH binds a named path."""
-    pv = merge.path_variable
-    np_ = ast.NamedPath(variable=pv, pattern=merge.pattern)
-    context.named_paths[pv] = np_
+    _register_path(merge.path_variable, merge.pattern, context)
+
+
+def _register_path(pv, pattern, context):
+    """Bind the path variable `pv` of a written pattern (`MERGE p = (…)`, `CREATE p = (…)`) as MATCH binds one."""
+    context.named_paths[pv] = ast.NamedPath(variable=pv, pattern=pattern)
     context.bind_variable_type(pv, "path")
-    context.path_node_aliases[pv] = [
-        context.variable_aliases.get(n.variable) for n in merge.pattern.nodes
-    ]
-    context.path_edge_aliases[pv] = [
-        context.variable_aliases.get(r.variable) for r in merge.pattern.relationships
-    ]
+    context.path_node_aliases[pv] = [context.variable_aliases.get(n.variable) for n in pattern.nodes]
+    context.path_edge_aliases[pv] = [context.variable_aliases.get(r.variable) for r in pattern.relationships]
 
 
 def translate_unwind_clause(unwind, context):
@@ -17962,8 +18215,95 @@ def _bind_exists_rel_variable(rel, edge_alias, child_ctx) -> None:
     child_ctx.bind_variable_type(rel.variable, "relationship", force=True)
 
 
+def _exists_several_patterns(expr, context) -> str:
+    """EXISTS { p1, p2 ... [WHERE c] }: one subquery over every pattern, where a variable two patterns name is one
+    row, and no two relationship rows are the same edge (one match clause: relationship uniqueness holds across its
+    comma-separated patterns, so a self-loop does not answer both `(n)-->()` and `(n)<--()`)."""
+    import dataclasses
+
+    patterns = [expr.pattern, *expr.extra_patterns]
+    if expr.with_clause is not None:
+        raise SyntaxError("EXISTS with several patterns and a WITH is not supported: use one pattern, or two EXISTS")
+    for pat in patterns:
+        for rel in pat.relationships:
+            if rel.variable_length is not None:
+                raise SyntaxError(
+                    "EXISTS with several patterns does not support a variable-length relationship: "
+                    "put it in an EXISTS of its own"
+                )
+            if rel.properties or getattr(rel, "properties_param", None) is not None:
+                raise SyntaxError(
+                    "EXISTS with several patterns does not support a property map on a relationship: use WHERE"
+                )
+        for node in pat.nodes:
+            if node.properties or getattr(node, "properties_param", None) is not None:
+                raise SyntaxError(
+                    "EXISTS with several patterns does not support a property map on a node: use WHERE"
+                )
+
+    child_ctx = TranslationContext()
+    child_ctx.select_params_as_where = True
+    child_ctx.input_params = context.input_params
+    child_ctx._alias_counter = context._alias_counter
+    child_ctx.variable_aliases = dict(context.variable_aliases)
+    sub_froms = []
+    sub_wheres = []
+
+    chains = []
+    for p, pat in enumerate(patterns):
+        named = []
+        for i, node in enumerate(pat.nodes):
+            if not node.variable and (0 < i < len(pat.nodes) - 1 or node.labels):
+                node = dataclasses.replace(node, variable=f"__exists_anon{p}_{i}")
+            named.append(node)
+        chains.append((named, pat.relationships))
+
+    for named, _rels in chains:
+        for node in named:
+            if not node.variable:
+                continue
+            if node.variable in child_ctx.variable_aliases:
+                if node.labels:
+                    ref = _bound_node_id_ref(child_ctx.variable_aliases[node.variable], node.variable)
+                    for lbl in node.labels:
+                        sub_wheres.append(
+                            f"EXISTS (SELECT 1 FROM {_table('rdf_labels')} WHERE s = {ref}"
+                            f" AND label = {child_ctx.add_where_param(lbl)})"
+                        )
+            else:
+                _register_unbound_node(node, child_ctx, sub_froms, sub_wheres)
+
+    edge_aliases = []
+    for named, rels in chains:
+        for i, rel in enumerate(rels):
+            edge_alias = child_ctx.next_alias("ex")
+            sub_froms.append(f"{_table('rdf_edges')} {edge_alias}")
+            sub_wheres.extend(_exists_edge_conds(rel, named[i], named[i + 1], edge_alias, child_ctx))
+            _bind_exists_rel_variable(rel, edge_alias, child_ctx)
+            edge_aliases.append(edge_alias)
+    for i, a in enumerate(edge_aliases):
+        for b in edge_aliases[i + 1 :]:
+            sub_wheres.append(f"{a}.edge_id <> {b}.edge_id")
+
+    if expr.where_condition:
+        where_sql = translate_boolean_expression(expr.where_condition, child_ctx)
+        _absorb_child_joins(child_ctx, context, sub_froms, sub_wheres)
+        sub_wheres.append(where_sql)
+    else:
+        for p in child_ctx.where_params:
+            context.where_params.append(p)
+        for p in child_ctx.join_params:
+            context.join_params.append(p)
+
+    where = " AND ".join(sub_wheres) or "1=1"
+    sub = f"SELECT 1 FROM {', '.join(sub_froms)} WHERE {where}" if sub_froms else f"SELECT 1 WHERE {where}"
+    return f"{'NOT ' if expr.negated else ''}EXISTS ({sub})"
+
+
 def _boolean_expr_exists(expr, context) -> Optional[str]:
     pat = expr.pattern
+    if expr.extra_patterns:
+        return _exists_several_patterns(expr, context)
 
     # Pattern predicates (WHERE (n)-[r]->(a)) require all named variables to be pre-bound.
     # Variables introduced fresh in the predicate are an UndefinedVariable error per openCypher.
@@ -20878,7 +21218,7 @@ def _list_predicate_sql(expr, context, segment):
     if not null_sentinel and _pek_src is None and _list_source_may_hold_empty(expr.source, context):
         jt_source = f"{_fn('CY_LIST_SRC')}({source_sql})"
 
-    var = sanitize_identifier(expr.variable)
+    var = _bound_name(expr.variable)
     alias = context.next_alias("lp")
     # Always use VARCHAR(1000) — IRIS JSON_TABLE BIGINT/DOUBLE columns fail to
     # match bind-param floats/ints due to IRIS internal type precision.
@@ -21165,7 +21505,7 @@ def _expr_list_comprehension(expr, context, segment):
         and expr.source.argument is not None
     ):
         arg_sql = translate_expression(expr.source.argument, context, segment=segment)
-        var = sanitize_identifier(expr.variable)
+        var = _bound_name(expr.variable)
         # Over collect(p) of a named path the variable is p on each aggregated row,
         # so nodes(x) / relationships(x) / length(x) resolve as they would for p.
         _lc_path_saved = None
@@ -21312,7 +21652,7 @@ def _expr_list_comprehension(expr, context, segment):
     _lc_m0 = _param_mark(context)
     source_sql, _pek = _translate_list_source(expr.source, context, "inline")
     _lc_m1 = _param_mark(context)
-    var = sanitize_identifier(expr.variable)
+    var = _bound_name(expr.variable)
     safe_var = _safe_alias(expr.variable)
     alias = context.next_alias("lc")
     # Map the variable to the table alias only (not alias.var) — consistent with
@@ -22220,7 +22560,7 @@ def _json_text_list_agg(text_sql, distinct=False) -> str:
 
 
 def _expr_reduce(expr, context, segment):
-    var = sanitize_identifier(expr.variable)
+    var = _bound_name(expr.variable)
     acc = expr.accumulator
 
     try:
@@ -23681,25 +24021,42 @@ def _expr_property_reference(expr, context, segment):
 def _expr_map_projection(expr, context, segment):
     alias = context.variable_aliases.get(expr.variable, "")
     parts = []
-    if _is_relationship_alias(expr.variable, alias, context):
-        # 4.6.0 R286: a relationship's keys are its properties as `r.k` reads them (CY_REL_PROP), each as JSON text
-        # typed as a list element's is; the node form read rdf_props by `<edge alias>.node_id` (-29)
-        for key_spec, _ in expr.keys:
-            ref = ast.PropertyReference(variable=expr.variable, property_name=key_spec.lstrip("."))
-            val = translate_expression(ref, context, segment=segment)
-            text = _list_element_text(ref, val, context) or _json_scalar_text(val)
-            key = json.dumps(ref.property_name).replace("'", "''")
-            parts.append(f"'{key}:'||{text}")
-        if not parts:
-            return "'{}'"
-        return "('{'||" + "||','||".join(parts) + "||'}')"
-    elem = (
+    stars = []  # the `.*` pieces: the node's or relationship's own properties, each followed by a comma
+    is_rel = _is_relationship_alias(expr.variable, alias, context)
+    elem = None if is_rel else (
         _path_element_column(expr.variable, context, "node")
         or _collected_node_id(expr.variable, context)
         or getattr(context, "_in_place_nodes", {}).get(expr.variable)
     )
-    for key_spec, _ in expr.keys:
+    for key_spec, value in expr.keys:
+        if value is not None:
+            # 4.8.0 `key: expr` and the variable selector `x`: spelled as a map literal's entry is
+            parts.extend(_expr_map_literal(ast.MapLiteral(entries={key_spec: value}), context, segment, parts_only=True))
+            continue
+        if key_spec == ".*":
+            # 4.8.0 `n {.*}`: every property, as properties(n) reads them. Later entries override (JSON's last key wins
+            # where the engine decodes the text)
+            props = translate_expression(
+                ast.FunctionCall("properties", [ast.Variable(expr.variable)]), context, segment=segment
+            )
+            if "?" in props:
+                raise ValueError("A map projection's .* cannot be translated for this variable")
+            inner = (
+                f"CASE WHEN LENGTH({props}) > 2 THEN SUBSTRING({props}, 2, LENGTH({props}) - 2) || ',' ELSE '' END"
+            )
+            parts.append(inner)
+            stars.append(inner)
+            continue
         prop = key_spec.lstrip(".")
+        if is_rel:
+            # 4.6.0 R286: a relationship's keys are its properties as `r.k` reads them (CY_REL_PROP), each as JSON
+            # text typed as a list element's is; the node form read rdf_props by `<edge alias>.node_id` (-29)
+            ref = ast.PropertyReference(variable=expr.variable, property_name=prop)
+            val = translate_expression(ref, context, segment=segment)
+            text = _list_element_text(ref, val, context) or _json_scalar_text(val)
+            key = json.dumps(prop).replace("'", "''")
+            parts.append(f"'{key}:'||{text}")
+            continue
         if elem:
             # An element of nodes(p) or of a collected node list inside a comprehension, or a pattern comprehension's
             # node: read the row in place. A LEFT JOIN on the comprehension's alias lands outside it (R228, R256:
@@ -23718,6 +24075,11 @@ def _expr_map_projection(expr, context, segment):
         parts.append(f"'\"'||'{safe_prop}'||'\":'||{_node_value_json_text(p_alias + '.val')}")
     if not parts:
         return "'{}'"
+    if stars:
+        # the `.*` piece is empty for a variable with no properties, so each piece carries its own trailing comma
+        # and the last one is trimmed (a value's JSON never ends in a comma)
+        body = "||".join(p if any(p is s for s in stars) else f"{p}||','" for p in parts)
+        return f"('{{'||TRIM(TRAILING ',' FROM {body})||'}}')"
     return "('{'||" + "||','||".join(parts) + "||'}')"
 
 
@@ -23906,12 +24268,14 @@ def _mixed_graph_list_sql(items, context, segment):
     return _json_array_sql(sql_items)
 
 
-def _expr_map_literal(expr, context, segment):
+def _expr_map_literal(expr, context, segment, parts_only=False):
+    """A map literal as JSON text. `parts_only` answers the list of `"key":value` fragments instead, for a map
+    projection's `key: expr` and `variable` entries, which are spelled as a map literal's are."""
     if not expr.entries:
         # Typed: a bare '{}' is literal-substituted by the IRIS statement cache
         # and can inherit the column type of an earlier `SELECT 0 AS x`.
-        return "CAST('{}' AS VARCHAR(256))"
-    if _is_fully_literal(expr):
+        return [] if parts_only else "CAST('{}' AS VARCHAR(256))"
+    if not parts_only and _is_fully_literal(expr):
         import json as _json
 
         py_val = _literal_to_python(expr)
@@ -23972,6 +24336,8 @@ def _expr_map_literal(expr, context, segment):
                 # 4.6.0 R307: a stored list or map is the JSON its text is, not a JSON string
                 typed_val = f"COALESCE({_fn('CY_JSON_LISTMAP')}({val_sql}), {typed_val})"
             parts.append(f"'\"'||'{safe_k}'||'\":'||{typed_val}")
+    if parts_only:
+        return parts
     inner = " || ',' || ".join(parts)
     return f"('{{'||{inner}||'}}')"
 

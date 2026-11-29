@@ -64,6 +64,9 @@ class NodePattern:
     properties: Dict[str, Any] = field(default_factory=dict)
     labels_or: bool = False
     has_property_map: bool = False  # True for `(n {})` — an empty map is still a predicate
+    # `CREATE (n $props)`: the name of the parameter that is the whole property map (4.8.0). The translator replaces
+    # it with the parameter's entries, as literals, before anything reads `properties`.
+    properties_param: Optional[str] = None
 
 
 # Relationship type the parser gives a variable-length pattern whose interval is
@@ -108,6 +111,7 @@ class RelationshipPattern:
     variable: Optional[str] = None
     properties: Dict[str, Any] = field(default_factory=dict)
     variable_length: Optional[VariableLength] = None
+    properties_param: Optional[str] = None  # `-[r:T $props]->`, as NodePattern's
 
 
 @dataclass(slots=True)
@@ -323,6 +327,8 @@ class UpdatingClause:
 @dataclass(slots=True)
 class CreateClause(UpdatingClause):
     patterns: List[GraphPattern]
+    # `CREATE p = (a)-[:T]->(b)` (4.8.0): the named paths; each one's pattern is also in `patterns`
+    named_paths: List[NamedPath] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -488,6 +494,7 @@ class ExistsExpression:
     where_condition: Optional[Any] = None
     with_clause: Optional[Any] = None  # WithClause for full exists with aggregation
     is_pattern_predicate: bool = False  # True when parsed as WHERE (n)-[r]->() predicate
+    extra_patterns: List["GraphPattern"] = field(default_factory=list)  # EXISTS { p1, p2 }: the patterns after the first
 
 
 @dataclass(slots=True)
@@ -506,12 +513,21 @@ class CypherQuery:
     param_clash: Optional[frozenset] = field(default=None, compare=False, repr=False)
     # The tree with the clashing parameters renamed (copy-on-write: shares everything else), built once per tree.
     param_twin: Optional["CypherQuery"] = field(default=None, compare=False, repr=False)
+    # True when a pattern anywhere in the text takes a parameter as its property map (`CREATE (n:L $props)`).
+    pattern_param_maps: bool = field(default=False, compare=False, repr=False)
 
     def __post_init__(self):
         if not self.query_parts and not self.procedure_call and not self.return_clause:
             raise ValueError(
                 "Query must have at least one MATCH/WITH stage or CALL clause"
             )
+
+    @property
+    def creates_named_path(self) -> bool:
+        """A `CREATE p = (…)` in the top-level stages: the row planners that read the tree ignore the path."""
+        return any(
+            isinstance(c, CreateClause) and c.named_paths for part in self.query_parts for c in part.clauses
+        )
 
     @property
     def is_mutation(self) -> bool:
