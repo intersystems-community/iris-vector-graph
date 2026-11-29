@@ -846,8 +846,11 @@ class GraphLedger:
 
         One revision of kind ``seal`` computes the record digests and chain hashes of the revisions the ledger already
         holds and records the chain hash of the last of them. Nothing an earlier revision holds is edited. The chain is
-        original from the seal on; ``verify()`` reports which span was sealed after the fact. Idempotent: a ledger that
-        has a chain is left as it is. A first commit (or redaction) on such a ledger seals it too.
+        original from the seal on; ``verify()`` reports which span was sealed after the fact. The seal also replays
+        every record once to build the state the root is kept from, and records the root of the result. Idempotent: a
+        ledger that has a chain and a tree at its head is left as it is. A ledger that has a chain but no tree (sealed by
+        a build that recorded no roots) gets a ``seal`` revision that builds the tree and records the root; its chain is
+        kept as it is. A first commit (or redaction) on such a ledger seals it too.
         """
         self._refuse_in_caller_transaction("ledger.seal()")
         resp = self._call_json("Seal", str(actor), cls=CHAIN_CLASS)

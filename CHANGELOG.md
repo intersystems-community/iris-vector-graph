@@ -17,7 +17,9 @@
   altered chained field, a revision missing, extra or out of order, a broken link) and the value found and the one
   expected. `report.ok` is both. `ledger.anchor()` returns the head's `seq` and chain hash; keep it outside IVG, and
   `ledger.verify(anchor=...)` proves the history was not cut short or rewritten since. Cost: the commit path digests
-  each record and hashes the revision inside the commit transaction (not yet measured against 4.7.2).
+  each record and hashes the revision inside the commit transaction; with the state root below, a commit of 100
+  operations took 8% to 12% longer at the median than on 4.7.2 (75.7 ms to 84.5 ms on a 2,000-node graph, 129.0 ms to
+  139.8 ms on a 10,000-node one; p95 108 ms and 159 ms), one run of each.
 - **`verify()` never reads "could not look" as "found nothing".** It treated a failed statement-identity lookup as
   "no such statement" and swallowed a failure to record its own result, so a ledger it could not read could still come
   back `equal`. Now a lookup that fails, a qualifier it cannot parse and a chain read that fails raise
@@ -36,7 +38,22 @@
   defined value for an item that could not be read) with test vectors and a worked example, precise enough to
   recompute a root without IVG. `ledger.state_root(revision_id)` returns a revision's root, and
   `iris_vector_graph.ledger.state_root.state_root_from_export(path)` computes the same root from a byte-stable export
-  file. Not yet recorded at commit: a revision's root is computed on demand from its reconstruction.
+  file.
+- **Every revision records the state root of the graph after it, and `verify()` checks it.** The root is inside the
+  revision's chain hash and is computed in the commit transaction from the ledger's own records (`RevisionInfo.state_root`);
+  `ledger.enable()` records the root of the graph it adopted, and a revision whose state cannot be trusted records an
+  empty root, never a wrong one. `report.roots` (`ok`, `mismatch` or `none`, with `checked`, `redacted` and
+  `not_recorded`) compares each recorded root with a replay, and `report.ok` needs it to hold.
+- **`ledger.seal()` also builds the state root, once.** A ledger written before 4.8.0 gets its chain and its first root
+  in the one `seal` revision; a ledger sealed by a build that recorded no roots gets a `seal` revision that builds the
+  tree and records the root, and keeps its chain. `Graph.KG.LedgerState` is new and `Graph.KG.Ledger`,
+  `Graph.KG.LedgerChain` and `Graph.KG.LedgerRedact` changed: run `initialize_schema()` once in each namespace.
+- **A redaction names the roots it made unrecomputable.** It rebuilds the replayed state from the records that remain
+  and records, in its own revision, each run of earlier revisions whose recorded root the remaining records no longer
+  reproduce (record kind `revision`, attribute `state_root`); `verify()` reports those as `redacted`, and any other root
+  that does not match as a mismatch.
+- **The replay keeps one statement per relationship tuple.** Reusing a statement id for a different tuple left the old
+  tuple pointing at it, so a replay of the same records could disagree with itself; it now agrees.
 - **"Could not look" is a value in the ledger.** A changeset can say that a node, a label set, a property, a
   relationship or a qualifier could not be read (`mark_node_unreadable`, `mark_labels_unreadable`,
   `mark_property_unreadable`, `mark_relationship_unreadable`, `mark_qualifier_unreadable`; reason `error`, `timeout`,

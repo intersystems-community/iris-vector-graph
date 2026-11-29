@@ -282,7 +282,7 @@ both can be rebuilt from the records, and `verify()` is what notices when they a
   `"S"_value` or `"U"` (unreadable); user text is a subscript only behind a one-character prefix, because an empty
   string is not a subscript and `"10"` sorts before `"9"`. It is what lets a commit re-hash a node whose one property
   changed without reading the whole graph.
-- **The tree** (`"tr"`): per kind (`"n"` nodes, `"r"` relationships), the entity hashes (`"e"`, under the four-digit path
+- **The tree** (`"tr"`): per kind (`"n"` nodes, `"r"` relationships), the entity hashes (`"E"`, under the four-digit path
   and the hex of `H(key)`, with the key's bytes) and the hash of every bucket at depths 1 to 4. The kind roots are
   recomputed from the sixteen depth-1 buckets at the end of each commit; the root is one more hash over the two.
 - `("sr","at")`: the `seq` the two structures reflect. A commit that finds it is not the head records no root and
@@ -301,6 +301,41 @@ reading the entity's own labels and properties; it does not grow with the graph.
 
 The ledger keeps a count of the hash operations and bytes of the last revision (`Graph.KG.LedgerState.LastCost()`), which
 the budget test reads.
+
+### What it costs a commit, measured
+
+`scripts/bench/ledger_state_root_commit.py` commits a changeset of 100 operations (a third `create_node` with a label
+and two properties, a third `set_property` on an existing node, a third `create_relationship` with a qualifier) 60 times
+after 5 unmeasured ones, in a scratch namespace of an enterprise IRIS 2026.3 container, over a graph of `--base` nodes
+and half as many relationships. Latency is the client's wall time for `ledger.commit`, over TCP to the same host. The
+three builds are the 4.7.2 classes (no chain), this checkout with the root switched off (the chain, the digests, the
+same transaction, no tree) and this checkout:
+
+| Graph before the ledger | Build                      | Median (ms) | p95 (ms) | Max (ms) | Median against 4.7.2 |
+| ----------------------- | -------------------------- | ----------: | -------: | -------: | -------------------: |
+| 2,000 nodes             | 4.7.2 (no chain)           |        75.7 |     96.2 |    101.3 |                    - |
+| 2,000 nodes             | chain, no root             |        77.1 |    100.7 |    110.7 |                +1.8% |
+| 2,000 nodes             | chain and root             |        84.5 |    107.9 |    135.2 |               +11.6% |
+| 2,000 nodes             | chain and root, second run |        82.9 |    103.8 |    105.5 |                +9.5% |
+| 10,000 nodes            | 4.7.2 (no chain)           |       129.0 |    152.2 |    154.9 |                    - |
+| 10,000 nodes            | chain and root             |       139.8 |    159.4 |    223.2 |                +8.4% |
+
+The ceilings (SC-005) are 25% on the median and 500 ms at the 95th percentile for a 100-operation changeset: the
+measured overhead is under half of the first and the p95 under a third of the second. The root is not the cost that grows
+with the graph; the tables the commit writes are. One run of each build is what the table holds (the second run of the
+2,000-node case shows the spread: about 2 ms on the median), so read the percentages to the nearest few points.
+
+The genesis builds the replayed state and the tree once: 193 ms for 2,000 nodes and 1,000 relationships (125 ms on 4.7.2)
+and 963 ms for 10,000 nodes and 5,000 relationships (180 ms on 4.7.2). It is linear in the graph, and so is a `seal()`
+over a ledger that has no root. A redaction rebuilds the replayed state from the remaining records in one transaction,
+which is linear in the history, not in the change.
+
+A graph of 1,000 nodes and 5,000 relationships built by commits has the root a second implementation computes from its
+export file, `state_root_from_export` computes the same one, and `verify()` finds all 25 recorded roots intact (SC-003;
+`test_19` in `tests/e2e/test_480_stateroot_e2e.py`, 4 s for the build and the check).
+
+The replayed state is stored beside the live tables and the tree, so a ledger holds roughly the content of the graph a
+second time.
 
 ### The genesis, and a ledger that has no root
 
