@@ -197,3 +197,26 @@ def test_a_dynamic_property_key_is_set_read_and_removed(engs, route):
     _run(e, "MATCH (a:SYN {id: 'p'}) CREATE (a)-[:SYRK {w: 1}]->(:SYN {id: 'q'})")
     _run(e, "MATCH (:SYN {id: 'p'})-[r:SYRK]->() SET r[$k] = $v", {"k": "w", "v": 9})
     assert _run(e, "MATCH (:SYN {id: 'p'})-[r:SYRK]->() RETURN r.w") == [[9]]
+
+
+# --- COUNT { } and COLLECT { } -------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_count_and_collect_subqueries_answer_per_row(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (a:SYA {k: 'a1'})-[:SYR]->(:SYB {k: 'b1', n: 1}), (a)-[:SYR]->(:SYB {k: 'b2', n: 20}), "
+            "(a)-[:SYR]->(:SYB {k: 'b3', n: 30}), (:SYA {k: 'a2'})-[:SYR]->(:SYB {k: 'b4', n: 40}), (:SYA {k: 'a3'})")
+    assert _run(e, "MATCH (a:SYA) RETURN a.k, COUNT { (a)-[:SYR]->() } AS c ORDER BY a.k") == [
+        ["a1", 3], ["a2", 1], ["a3", 0]]
+    assert _run(e, "MATCH (a:SYA) WHERE COUNT { (a)-[:SYR]->() } > 1 RETURN a.k") == [["a1"]]
+    assert _run(e, "MATCH (a:SYA) WHERE COUNT { MATCH (a)-[:SYR]->(b:SYB) WHERE b.n > 10 } = 2 RETURN a.k") == [["a1"]]
+    assert _run(e, "MATCH (a:SYA) WHERE COUNT { (a)-[:SYR]->() } = 0 RETURN a.k") == [["a3"]]
+    assert _run(e, "MATCH (b:SYB {k: 'b4'}) RETURN COUNT { (b)<-[:SYR]-() } AS c") == [[1]]
+    assert _run(e, "MATCH (a:SYA {k: 'a1'}) RETURN COUNT { MATCH (a)-[:SYR]->(b) RETURN b } AS c") == [[3]]
+    rows = _run(e, "MATCH (a:SYA {k: 'a1'}) RETURN COLLECT { MATCH (a)-[:SYR]->(b:SYB) WHERE b.n > 10 RETURN b.k } AS ks")
+    assert len(rows) == 1 and sorted(rows[0][0]) == ["b2", "b3"]
+    rows = _run(e, "MATCH (a:SYA {k: 'a3'}) RETURN COLLECT { MATCH (a)-[:SYR]->(b) RETURN b.k } AS ks")
+    assert rows == [[[]]]
+    # a plain count() over rows is the aggregate it always was
+    assert _run(e, "MATCH (a:SYA) RETURN count(a) AS c") == [[3]]

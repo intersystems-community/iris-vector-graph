@@ -893,6 +893,55 @@ class Parser:
             self._dynamic_names = True
         return target
 
+    def _parse_subquery_value(self, kind: str, tok: Token) -> Any:
+        """`COUNT { [MATCH] pattern [WHERE c] [RETURN ...] }` and `COLLECT { [MATCH] pattern [WHERE c] RETURN x }`, at
+        the opening brace (4.8.0): the comprehension over the pattern, which `size(...)` counts and which is itself
+        the list COLLECT answers. What a comprehension cannot say (several patterns, a WITH, DISTINCT, an ordering, a
+        limit) is refused by name."""
+
+        def refuse(why: str) -> None:
+            raise CypherParseError(f"UnsupportedFeature: {kind} {{ }} {why}", tok.line, tok.column)
+
+        self.expect(TokenType.LBRACE)
+        if self.peek().kind == TokenType.MATCH:
+            self.eat()
+        pattern = self.parse_graph_pattern()
+        if self.peek().kind == TokenType.COMMA:
+            refuse("of several patterns is not supported; use one pattern, or nest the second in a WHERE")
+        if not pattern.relationships:
+            refuse("of a pattern without a relationship is not supported; count the nodes with MATCH ... RETURN count(n)")
+        predicate = None
+        if self.matches(TokenType.WHERE):
+            predicate = self.parse_expression()
+        if self.peek().kind == TokenType.WITH:
+            refuse("with a WITH clause is not supported")
+        projection = None
+        if self.peek().kind == TokenType.RETURN:
+            ret = self.parse_return_clause()
+            if ret.distinct:
+                refuse("with RETURN DISTINCT is not supported: IVG would count duplicates")
+            if any(isinstance(i.expression, ast.AggregationFunction) for i in ret.items):
+                refuse("with an aggregate in its RETURN is not supported")
+            if self.peek().kind == TokenType.ORDER:
+                refuse("with ORDER BY is not supported")
+            if self.peek().kind == TokenType.SKIP:
+                refuse("with SKIP is not supported")
+            if self.peek().kind == TokenType.LIMIT:
+                refuse("with LIMIT is not supported")
+            if kind == "COLLECT":
+                if len(ret.items) != 1:
+                    refuse("returns one value per match: RETURN takes one expression")
+                projection = ret.items[0].expression
+        elif kind == "COLLECT":
+            refuse("needs a RETURN of the value to collect")
+        self.expect(TokenType.RBRACE)
+        if kind == "COUNT":
+            projection = ast.Literal(value=1)
+        comprehension = ast.PatternComprehension(pattern=pattern, predicate=predicate, projection=projection)
+        if kind == "COLLECT":
+            return comprehension
+        return ast.FunctionCall(function_name="size", arguments=[comprehension])
+
     def parse_unwind_clause(self) -> ast.UnwindClause:
         """Parse UNWIND [1,2,3] AS x"""
         self.expect(TokenType.UNWIND)
@@ -2113,6 +2162,9 @@ class Parser:
             if name.lower() == "exists" and self.peek().kind == TokenType.LBRACE:
                 self.eat()
                 return self._parse_exists_body(negated=False)
+
+            if name.lower() in ("count", "collect") and self.peek().kind == TokenType.LBRACE:
+                return self._parse_subquery_value(name.upper(), tok)
 
             if name.lower() in ("shortestpath", "allshortestpaths") and self.peek().kind == TokenType.LPAREN:
                 self.eat()

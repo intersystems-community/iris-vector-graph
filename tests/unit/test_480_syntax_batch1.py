@@ -403,3 +403,64 @@ def test_a_malformed_dynamic_name_is_a_parse_error(q):
 def test_a_dynamic_property_key_is_read_as_the_key_its_parameter_holds():
     assert _sql("MATCH (n:X) RETURN n[$k] AS v", {"k": "a"})
     assert _sql("MATCH (n:X) WHERE n[$k] = 1 RETURN n.id AS i", {"k": "a"})
+
+
+# --- 7. COUNT { ... } and COLLECT { ... } subqueries ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "subquery, plain",
+    [
+        ("MATCH (n:X) WHERE COUNT { (n)-[:R]->() } > 1 RETURN n.id AS i",
+         "MATCH (n:X) WHERE size([(n)-[:R]->() | 1]) > 1 RETURN n.id AS i"),
+        ("MATCH (n:X) WHERE COUNT { MATCH (n)-[:R]->(m) } > 1 RETURN n.id AS i",
+         "MATCH (n:X) WHERE size([(n)-[:R]->(m) | 1]) > 1 RETURN n.id AS i"),
+        ("MATCH (n:X) RETURN COUNT { (n)-[:R]->(m:Y) WHERE m.a > 1 } AS c",
+         "MATCH (n:X) RETURN size([(n)-[:R]->(m:Y) WHERE m.a > 1 | 1]) AS c"),
+        ("MATCH (n:X) RETURN COUNT { MATCH (n)-[:R]->(m) RETURN m } AS c",
+         "MATCH (n:X) RETURN size([(n)-[:R]->(m) | 1]) AS c"),
+        ("MATCH (n:X) RETURN count { (n)<-[:R]-() } AS c", "MATCH (n:X) RETURN size([(n)<-[:R]-() | 1]) AS c"),
+        ("MATCH (n:X) RETURN COUNT { (n)-[:R]->()-[:S]->() } AS c",
+         "MATCH (n:X) RETURN size([(n)-[:R]->()-[:S]->() | 1]) AS c"),
+        ("MATCH (n:X) RETURN COLLECT { MATCH (n)-[:R]->(m) RETURN m.name } AS c",
+         "MATCH (n:X) RETURN [(n)-[:R]->(m) | m.name] AS c"),
+        ("MATCH (n:X) RETURN COLLECT { MATCH (n)-[:R]->(m) WHERE m.a > 1 RETURN m.name } AS c",
+         "MATCH (n:X) RETURN [(n)-[:R]->(m) WHERE m.a > 1 | m.name] AS c"),
+        ("MATCH (n:X) RETURN COLLECT { (n)-[:R]->(m) RETURN m.name AS nm } AS c",
+         "MATCH (n:X) RETURN [(n)-[:R]->(m) | m.name] AS c"),
+    ],
+)
+def test_a_count_or_collect_subquery_is_the_comprehension_over_its_pattern(subquery, plain):
+    assert _sql(subquery) == _sql(plain)
+
+
+def test_a_count_subquery_still_reads_as_count_and_a_function_named_count_is_untouched():
+    assert "COUNT(" in _sql("MATCH (n:X) RETURN count(n) AS c")
+    assert "COUNT(" in _sql("MATCH (n:X) RETURN count(*) AS c")
+
+
+@pytest.mark.parametrize("q, message", [
+    ("MATCH (n:X) RETURN COUNT { (n) } AS c", "UnsupportedFeature: COUNT { } of a pattern without a relationship"),
+    ("MATCH (n:X) RETURN COUNT { (n)-[:R]->(m), (n)-[:S]->(o) } AS c", "UnsupportedFeature: COUNT { } of several"),
+    ("MATCH (n:X) RETURN COUNT { MATCH (n)-[:R]->(m) RETURN DISTINCT m } AS c", "UnsupportedFeature: COUNT { } .* DISTINCT"),
+    ("MATCH (n:X) RETURN COUNT { MATCH (n)-[:R]->(m) WITH m RETURN m } AS c", "UnsupportedFeature: COUNT { } .* WITH"),
+    ("MATCH (n:X) RETURN COUNT { MATCH (n)-[:R]->(m) RETURN count(*) } AS c", "UnsupportedFeature: COUNT { } .* aggregat"),
+    ("MATCH (n:X) RETURN COLLECT { MATCH (n)-[:R]->(m) } AS c", "UnsupportedFeature: COLLECT { } needs a RETURN"),
+    ("MATCH (n:X) RETURN COLLECT { MATCH (n)-[:R]->(m) RETURN m.a, m.b } AS c", "UnsupportedFeature: COLLECT { } .* one"),
+    ("MATCH (n:X) RETURN COLLECT { MATCH (n)-[:R]->(m) RETURN DISTINCT m.a } AS c", "UnsupportedFeature: COLLECT { } .* DISTINCT"),
+    ("MATCH (n:X) RETURN COLLECT { MATCH (n)-[:R]->(m) RETURN m.a ORDER BY m.a } AS c",
+     "UnsupportedFeature: COLLECT { } .* ORDER BY"),
+    ("MATCH (n:X) RETURN COLLECT { MATCH (n)-[:R]->(m) RETURN m.a LIMIT 1 } AS c", "UnsupportedFeature: COLLECT { } .* LIMIT"),
+    ("MATCH (n:X) RETURN COLLECT { MATCH (n)-[:R]->(m) RETURN m.a SKIP 1 } AS c", "UnsupportedFeature: COLLECT { } .* SKIP"),
+    ("MATCH (n:X) RETURN COUNT { MATCH (n)-[:R]->(m) RETURN m ORDER BY m.a } AS c", "UnsupportedFeature: COUNT { } .* ORDER BY"),
+])
+def test_a_count_or_collect_subquery_ivg_cannot_answer_is_a_named_error(q, message):
+    with pytest.raises(CypherParseError, match=message):
+        parse_query(q)
+
+
+@pytest.mark.parametrize("q", ["MATCH (n:X) RETURN COUNT { } AS c", "MATCH (n:X) RETURN COUNT { (n)-[:R]->() AS c",
+                               "MATCH (n:X) RETURN COLLECT { } AS c"])
+def test_a_malformed_count_or_collect_subquery_is_a_parse_error(q):
+    with pytest.raises(CypherParseError):
+        parse_query(q)

@@ -90,7 +90,6 @@ TRANSLATE_CASES = [
     # semantics unknown: neither source has a CALL subquery, a FOREACH, COUNT/COLLECT subqueries, dynamic labels,
     # a type predicate, `||`, parameters as pattern properties, a semicolon, OPTIONAL CALL, or exists(pattern)
     ("scoped-call", "MATCH (n:X) CALL (n) { MATCH (n)-[:R]->(m) RETURN m } RETURN n, m", {}),
-    ("count-collect-subquery", "MATCH (n:X) WHERE COUNT { (n)-[:R]->() } > 1 RETURN n", {}),
     ("namespaced-function", "RETURN a.b.c(1) AS v", {}),
     ("param-properties", "MATCH (n:X $p) RETURN n", {"p": {"a": 1}}),
     ("optional-call", "OPTIONAL CALL db.labels() YIELD label RETURN label", {}),
