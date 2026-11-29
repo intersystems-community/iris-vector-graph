@@ -279,7 +279,7 @@ def test_2_a_tombstone_written_with_the_digest_the_record_had_leaves_the_chain_i
 def test_2_a_redacted_record_written_back_is_found_by_the_account(w):
     led = _two_tenants(w)
     # keep the record of tenant B's first node as the commit wrote it
-    got, _ = _lines([f'write "<<REC:",$listtostring(^IVG.Ledger("rec",3,1),"~"),":REC>>",!'])
+    got, _ = _lines(['write "<<REC:",$listtostring(^IVG.Ledger("rec",3,1),"~"),":REC>>",!'])
     original = got["REC"]
     w.engine.delete_nodes_by_prefix(f"{P}tb|")
     led.redact(None, prefix=f"{P}tb")
@@ -480,3 +480,18 @@ def test_9_a_restore_over_a_ledger_with_history_is_refused_before_it_erases_anyt
         w.engine.restore_snapshot(path, merge=True)
     assert _snapshot(w) == before
     assert w.verify().ok
+
+
+def test_9_a_restore_into_a_database_whose_ledger_is_empty_brings_the_archives_history_back_intact(w, tmp_path):
+    revs = _history(w)
+    path = str(tmp_path / "ledger.ivgsnap")
+    w.engine.save_snapshot(path)
+    want = _snapshot(w)
+    w.reset()  # the admin reset: no ledger, no graph
+    assert w.engine.ledger.meta()["state"] == "never-enabled"
+    w.engine.restore_snapshot(path)
+    after = _snapshot(w)
+    assert after["chain"] == want["chain"] and after["digests"] == want["digests"] and after["rows"] == want["rows"]
+    assert w.engine.ledger.head().seq == revs[-1].seq
+    report = w.verify()
+    assert report.ok and report.chain.intact
