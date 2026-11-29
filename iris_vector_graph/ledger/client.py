@@ -785,6 +785,18 @@ class GraphLedger:
         )
         return export_ndjson(state, path)
 
+    def resolve_as_of(self, at):
+        """The revision that serves a read as of ``at`` (spec 265 story 3), as an
+        :class:`~iris_vector_graph.ledger.asof.AsOfServed`. ``at`` is a revision id (``str``), a ``seq`` (``int``), a
+        timezone-aware ``datetime`` or an :class:`~iris_vector_graph.ledger.asof.AsOf` (the form that takes an ISO
+        time as text). A time is served by the revision just before the first revision, in sequence order, committed
+        later than it. A time before the genesis commit raises ``NoGraphYetError``; a revision id or ``seq`` the
+        ledger does not hold raises ``UnknownRevisionError``. Reads only."""
+        from .asof import resolve
+
+        self._refuse_while_redacting()
+        return resolve(self, at)
+
     def unreadable_items(self) -> List[Dict[str, Any]]:
         """What the ledger holds as unreadable now (spec 265): one dict per item, ``kind`` (``node`` or ``rel``), ``id``
         (the node id, or the relationship's tuple as canonical JSON), ``attr`` (``""`` the node or relationship,

@@ -75,6 +75,54 @@ class ReconstructionTooLargeError(LedgerError):
         )
 
 
+class NoGraphYetError(LedgerError):
+    """An as-of read named a time before the genesis revision's commit time: there was no graph yet (spec 265
+    FR-018). It is an error, not an empty answer."""
+
+
+class AsOfWriteRefusedError(LedgerError, PermissionError):
+    """A statement with a write clause was run as of a revision or a time (spec 265 FR-019). Refused before anything
+    was written. A ``PermissionError``, as ``read_only=True``'s refusal is."""
+
+
+class AsOfUnsupportedError(LedgerError):
+    """A statement uses something an as-of read cannot answer from a reconstruction: temporal edges (spec 265
+    FR-022), a variable-length or shortest-path pattern, a procedure call, a vector or full-text search. Refused
+    with the name of the construct; never answered from the live graph."""
+
+
+class AsOfTooLargeError(ReconstructionTooLargeError):
+    """The graph at the revision is larger than the reconstruction bound, so it is not read (spec 265 FR-020). It is
+    never answered from a truncated graph."""
+
+    def __init__(self, bound: int, estimate: int):
+        self.bound = bound
+        self.estimate = estimate
+        LedgerError.__init__(
+            self,
+            f"the graph at that revision holds at least {estimate} entities, over the reconstruction bound of {bound} "
+            "(spec 213 FR-036); an as-of read is never answered from a truncated graph",
+        )
+
+
+class AsOfUnreadableError(LedgerError):
+    """An as-of read whose answer depends on items that were recorded as unreadable (spec 265 story 2, scenario 6).
+
+    ``items`` is a list of ``(kind, id, attr)``: the same triples ``GraphState.unreadable_items()`` and
+    ``ledger.unreadable_items()`` give. Pass ``unreadable="marker"`` to receive the marker in the rows instead.
+    """
+
+    def __init__(self, items, *, total: int = 0, limit: int = 20):
+        self.items = list(items)
+        self.total = total or len(self.items)
+        shown = ", ".join(f"{k} {i!r} {a!r}".rstrip() if a else f"{k} {i!r}" for k, i, a in self.items[:limit])
+        more = f" and {self.total - limit} more" if self.total > limit else ""
+        super().__init__(
+            "the answer depends on items that could not be read when the revision was recorded: "
+            f"{shown}{more}. Pass unreadable='marker' to receive the marker where one would be, or read around them."
+        )
+
+
 class LedgerLockTimeoutError(LedgerError):
     """Could not acquire the head lock within the timeout; retryable (R5)."""
 
@@ -223,6 +271,11 @@ __all__ = [
     "ChangesetTooLargeError",
     "EmptyChangesetError",
     "ReconstructionTooLargeError",
+    "NoGraphYetError",
+    "AsOfWriteRefusedError",
+    "AsOfUnsupportedError",
+    "AsOfTooLargeError",
+    "AsOfUnreadableError",
     "LedgerLockTimeoutError",
     "LedgerTransactionOpenError",
     "LedgerInconsistencyError",
