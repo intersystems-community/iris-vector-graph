@@ -11405,7 +11405,7 @@ def translate_delete_clause(delete, context, metadata):
     targets = _delete_targets(delete, context)
     single_edge = len(targets) == 1 and targets[0][2] and not targets[0][3]
 
-    stage_sql = " ".join(getattr(context, "stages", []))
+    stage_sql = " ".join(list(getattr(context, "stages", [])) + list(getattr(context, "_pinned_stage_text", [])))
 
     def _stage_edge_id(name):
         col = f"__edge_{name}_id"
@@ -13363,11 +13363,16 @@ def _set_value_capture_key(context, target, e) -> str:
                 value_sql = _correlate_graphs_in_reads(context, [value_sql])[0]
             finally:
                 context.join_clauses, context.where_conditions, context.select_items = kept
-        first = getattr(context, "node_id_expr", {}).get(alias, f"{alias}.node_id")
+        # a node a WITH carried is its stage's column named after the variable, not a `node_id` (SQLCODE -29)
+        if alias in {st.split(" AS ")[0].strip() for st in getattr(context, "stages", [])}:
+            first = f"{alias}.{_safe_alias(var)}"
+        else:
+            first = getattr(context, "node_id_expr", {}).get(alias, f"{alias}.node_id")
         graph = None
         if row_graphs:
             m = re.fullmatch(r"(\w+)\.node_id", first)
-            graph = f"{m.group(1)}.graph_id" if m else None
+            stage_col = _stage_graph_cols(context).get((alias, var))
+            graph = f"{m.group(1)}.graph_id" if m else (f"{alias}.{stage_col}" if stage_col else None)
         select = f"SELECT {first}, {value_sql}" + (f", {graph}" if graph else "")
         cte, subquery, subparams = context.build_dml_subquery(select_override=select)
         if value_params:
@@ -13495,8 +13500,26 @@ def _translate_set_value(expr, context, target_prop: str) -> tuple:
                 pair = f"CAST({pair} AS BIGINT)"
             elif kind == "float" or expr.name in context.float_vars:
                 pair = f"CAST({pair} AS DOUBLE)"
+            elif expr.name in context.bool_vars:
+                # the stage holds a boolean as 1 / 0; a Cypher SET stores 'true' / 'false' (it stored the integer 1)
+                pair = f"CASE WHEN {pair} = 1 THEN 'true' WHEN {pair} = 0 THEN 'false' END"
             return (pair, [], True)
         raise SyntaxError(f"UndefinedVariable: Variable `{expr.name}` not defined")
+
+    _tgt = getattr(context, "_set_target", None)
+    if (
+        _tgt is not None
+        and _tgt[1]
+        and any(
+            (isinstance(n, ast.PropertyReference) and _is_with_value(n.variable, context))
+            or (n is not expr and isinstance(n, ast.Variable) and not n.is_parameter and _is_with_value(n.name, context))
+            for n in _walk_expr_nodes(expr)
+        )
+    ):
+        # `row.t` of a map a WITH carried (an UNWIND's row) is a key of that value, which the stage holds as a column;
+        # read as a node's stored property it was null, and the SET wrote nothing, with no error. A value that computes
+        # with a carried name (`WITH 5 AS s SET n.v = s * 2`) is read per row the same way: it was UndefinedVariable
+        return f"__PAIR_{_set_value_capture_key(context, _tgt, expr)}__[{_SET_ROW}]", [], True
 
     def _own(e) -> bool:
         target = getattr(context, "_set_target", None)
@@ -14112,27 +14135,19 @@ def _pin_stage_after_writes(cypher_query, i, context, head, n_stages, n_params, 
     if before["delete"]:
         return
 
-    def _node_var(it):
-        if not isinstance(it.expression, ast.Variable):
-            return True
-        name = it.expression.name
-        return (
-            re.fullmatch(r"n\d+", aliases_before.get(name, "")) is not None
-            and name not in context.rel_variables
-            and name not in context.scalar_variables
-        )
-
     name = f"Stage{i + 1}"
     stage = context.stages[n_stages:]
     stage_params = context.all_stage_params[n_params:]
+    # A carried name of any kind is read back as the column it is: a node's id, a relationship's, an UNWIND's scalar.
+    # Only a node was allowed, so `UNWIND $rows AS row MERGE (m {id: row.id}) SET m.t = row.t WITH m, row ...` refused a
+    # write the SET could not have affected. A `?` inside a SQL string (a regex literal) is text, not a marker.
     if (
         wc.star
         or _meets(before["props"], reads["read_props"])
         or _meets(before["labels"], reads["read_labels"])
-        or not all(_node_var(it) for it in wc.items)
         or len(stage) != 1
         or not stage[0].startswith(f"{name} AS (")
-        or stage[0].count("?") != len(stage_params)
+        or _mask_quoted(stage[0]).count("?") != len(stage_params)
     ):
         context._stale_stage = name
         return
@@ -14142,6 +14157,8 @@ def _pin_stage_after_writes(cypher_query, i, context, head, n_stages, n_params, 
     pending = getattr(context, "_pending_edge_delete", None)
     if pending is not None and pending[0] >= head:
         context._pending_edge_delete = (pending[0] + 1,) + tuple(pending[1:])
+    # the stage's columns stay known (`id(w)` of a relationship it carries looks for its `AS __edge_w_id`)
+    context._pinned_stage_text = list(getattr(context, "_pinned_stage_text", [])) + [context.stages[-1]]
     context.stages[-1] = f"{name} AS (__PINNED_{name}__)"
     del context.all_stage_params[n_params:]
 
@@ -19716,7 +19733,7 @@ def _rel_identity_comparison(op, left_expr, right_expr, context) -> Optional[str
     # A multigraph's parallel relationships share (s, p, o_id) and differ by edge_id: compare it where both sides
     # carry one (a staged relationship does when its stage projected __edge_<var>_id). Outside multigraph mode a
     # triple is one row, so the extra term changes nothing; a row with no edge_id (before spec 227) compares as 0.
-    stage_sql = " ".join(getattr(context, "stages", []))
+    stage_sql = " ".join(list(getattr(context, "stages", [])) + list(getattr(context, "_pinned_stage_text", [])))
 
     def _edge_id(info):
         if info[0] == "stage":
@@ -30336,7 +30353,9 @@ def _expr_fn_node_funcs(fn, args_exprs, args, context):
                 # 4.8.0: a relationship's id is its edge_id (an identity column); rdf_edges has no node_id (-29)
                 if context_alias.startswith("Stage"):
                     col = f"__edge_{var_name}_id"
-                    if f"AS {col}" in " ".join(getattr(context, "stages", [])):
+                    if f"AS {col}" in " ".join(
+                        list(getattr(context, "stages", [])) + list(getattr(context, "_pinned_stage_text", []))
+                    ):
                         context_alias = f"{context_alias}.{col}"
                     else:
                         raise SyntaxError(

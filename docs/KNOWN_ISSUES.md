@@ -98,6 +98,27 @@ r = engine.execute_cypher(
 (x)-[:T {w: x.k}]->(y)`.
 - **Check:** `MATCH (:L)-[r:T]->() RETURN properties(r)` answers the stored properties.
 
+### A relationship's `SET` of a value a `WITH` carried is refused
+
+- **Symptom:** `MATCH (c)-[q:T]->(d) WITH q, c.k AS s SET q.v = s` and `WITH 5 AS s MATCH (c)-[q:T]->(d) SET q.v =
+s * 2` raise `UndefinedVariable: Variable 's' not defined` and write nothing. The same on a node is stored (4.8.0).
+- **Cause:** a relationship's property is written by an UPDATE of its edge row, which reads a node's values per row
+  through a capture of the row's pairs; the capture is built for a node target only.
+- **Versions:** all.
+- **Workaround:** write the value itself, or a parameter: `MATCH (c)-[q:T]->(d) SET q.v = c.k` or `SET q.v = $s * 2`.
+- **Check:** `MATCH ()-[q:T]->() RETURN q.v`.
+
+### `UNWIND ... MERGE ... WITH m, row` fails with SQLCODE -23
+
+- **Symptom:** `UNWIND $rows AS row MERGE (m:L {id: row.id}) WITH m, row SET m.q = row.t` fails with "Label 'U3' is
+  not listed among the applicable tables" and writes nothing: the stage the WITH builds names the UNWIND's alias but
+  does not select from it. `WITH m` alone, and `UNWIND ... MATCH ... WITH m, row`, work.
+- **Cause:** the MERGE's pattern replaces the FROM the UNWIND added.
+- **Versions:** all.
+- **Workaround:** do not carry the unwound value past a MERGE: `UNWIND $rows AS row MERGE (m:L {id: row.id})`, then a
+  second statement `UNWIND $rows AS row MATCH (m:L {id: row.id}) WITH m, row SET m.q = row.t`.
+- **Check:** `MATCH (m:L) RETURN m.q`.
+
 ### `MERGE ... ON CREATE SET n = {...}` and `ON MATCH SET n = {...}` on a node are refused
 
 - **Symptom:** `MERGE (n:L {k: 1}) ON MATCH SET n = {k: 1, z: 2}` raises `SyntaxError` ("MERGE ... SET n = {...} on a

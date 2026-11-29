@@ -39,9 +39,9 @@ ROOT_CAUSES = [
         "UNWIND $empty AS row CREATE (n:L) RETURN n",
     ),
     (
-        "set-computed-from-with-scalar",
+        "set-rel-computed-from-with-scalar",
         "unknown-variable-or-type-conflict",
-        "WITH 5 AS s MATCH (c:L) SET c.v = s * 2",
+        "WITH 5 AS s MATCH (c:L)-[q:T]->(d) SET q.v = s * 2",
     ),
     (
         "call-yield-then-write-after-match",
@@ -122,11 +122,6 @@ ROOT_CAUSES = [
         "with-order-by-parameter",
         "unknown-variable-or-type-conflict",
         "MATCH (c:L) WITH c ORDER BY $pint RETURN c",
-    ),
-    (
-        "write-after-with-guard",
-        "unsupported-feature",
-        "MATCH (n)-[r:T]->(m) WHERE n.a IS NOT NULL AND n:L SET r.a = [1, 2] WITH r AS w MERGE (n:L) ON MATCH SET n.m = 1 RETURN id(w)",
     ),
     (
         "pattern-comprehension-free-start",

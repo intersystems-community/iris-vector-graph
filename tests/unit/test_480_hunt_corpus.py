@@ -70,14 +70,6 @@ TRANSLATE_CASES = [
     ("quantified-path", "MATCH (a:X)-[:R]->+(b:X) RETURN b", {}),
     # grounded: <exists expression> takes a <procedure specification>, and a statement may hold UNION
     ("union-in-braces", "MATCH (p:P) WHERE EXISTS { MATCH (p)-[:R]->(q) UNION MATCH (p)<-[:S]-(q) } RETURN p", {}),
-    # the guard refuses a write after a WITH when an earlier SET changed the rows; here the SET writes `title`, and
-    # the MATCH after the WITH reads neither `title` nor the merge key
-    (
-        "write-after-with-guard",
-        "UNWIND $rows AS row MERGE (m:M {id: row.id}) SET m.title = row.t "
-        "WITH m, row OPTIONAL MATCH (m)-[old:G]->(:Genre) DELETE old",
-        {"rows": [{"id": 1, "t": "a"}]},
-    ),
     # semantics unknown: neither source has a CALL subquery, a FOREACH, COUNT/COLLECT subqueries, dynamic labels,
     # a type predicate, `||`, parameters as pattern properties, a semicolon, OPTIONAL CALL, or exists(pattern)
     ("scoped-call", "MATCH (n:X) CALL (n) { MATCH (n)-[:R]->(m) RETURN m } RETURN n, m", {}),

@@ -382,6 +382,16 @@ datetime()}]->(b)` and the same under MERGE were refused in 4.6.0 to 4.7.x (and 
   property read from a WITH column dropped the constants beside it (`{w: w, n: 3}` kept no `n`); and a text column
   (`datetime()`, a word) was spliced into the qualifiers raw, which left invalid JSON the next read of the
   relationship failed on.
+- **A write after a WITH is refused only when it must be.** After a SET that changed what the MATCH filters on, a MERGE,
+  CREATE, DELETE or SET through a WITH that carried an UNWIND's value or a relationship was refused ("split the query")
+  although the SET could not have affected it; the WITH's carried names are all read ahead of the writes now. A WITH
+  that reads a label the SET changed is still refused, and writes nothing. `id(w)` of a relationship such a WITH carries
+  works (it said the WITH passed it on without its id).
+- **A SET value computed from what a WITH carried is stored.** `WITH 5 AS s MATCH (c:L) SET c.v = s * 2` raised
+  `UndefinedVariable`; with the node carried too (`MATCH (m:L) WITH m, 5 AS s SET m.v = [s, s + 1]`, `... WITH m, p SET
+m.v = relationships(p)`) it failed with SQLCODE -29, and `UNWIND $rows AS row MATCH (m {id: row.id}) WITH m, row SET
+m.q = row.t` wrote nothing and said so to no one (`row.t` was read as a stored property of a node `row`). A boolean a
+  WITH carried (`WITH n, true AS b SET n.p = b`) was stored as the integer 1.
 
 ### v4.7.2 (2026-11-29)
 

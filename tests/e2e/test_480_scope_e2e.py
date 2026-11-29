@@ -216,3 +216,98 @@ def test_set_a_value_read_from_a_map_parameter(engs, route):
     _run(e, "CREATE (:SC {id: 'a1', k: 1})")
     _run(e, "MATCH (c:SC) SET c.v = $map.a, c.w = $map.s", {"map": {"a": 5, "s": "x"}})
     assert _run(e, "MATCH (c:SC) RETURN c.v, c.w") == [[5, "x"]]
+
+
+# --- 8. a SET value computed from what a WITH carried ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_set_a_value_computed_from_carried_names(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (m:SC {id: 'm1', k: 3, name: 'ann'})-[:SCG {w: 7}]->(:SCX {id: 'g1'})")
+    _run(e, "MATCH (m:SC) WITH m, 5 AS s SET m.v1 = s * 2, m.v2 = [s, s + 1], m.v3 = s + m.k")
+    _run(e, "MATCH (m:SC) WITH m, m.name AS nm, m.k AS kk SET m.v4 = toUpper(nm) + '!', m.v5 = [kk, kk * 2, m.k]")
+    _run(e, "MATCH (m:SC) WITH m, {a: 1, b: 2} AS mp SET m.v6 = mp.a + mp.b")
+    _run(e, "MATCH p = (m:SC)-[:SCG]->(:SCX) WITH m, p SET m.v7 = size(relationships(p)), m.v8 = relationships(p), "
+            "m.v9 = length(p)")
+    got = _run(e, "MATCH (m:SC) RETURN m.v1, m.v2, m.v3, m.v4, m.v5, m.v6, m.v7, m.v8, m.v9")
+    assert ns463.typed(got) == ns463.typed([[10, [5, 6], 8, "ANN!", [3, 6, 3], 3, 1, ["SCG"], 1]])
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_set_a_value_computed_from_a_name_a_leading_with_bound(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (:SC {id: 'm1', k: 3}), (:SC {id: 'm2', k: 4})")
+    _run(e, "WITH 5 AS s, [1, 2] AS l MATCH (c:SC) SET c.v = s * 2, c.w = [s, c.k], c.x = s + size(l), c.y = l + [c.k]")
+    got = _run(e, "MATCH (c:SC) RETURN c.id, c.v, c.w, c.x, c.y ORDER BY c.id")
+    assert ns463.typed(got) == ns463.typed([["m1", 10, [5, 3], 7, [1, 2, 3]], ["m2", 10, [5, 4], 7, [1, 2, 4]]])
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_set_a_value_read_from_a_map_a_with_carried(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (:SC {id: 'm1', title: 'old'})")
+    rows = {"rows": [{"id": "m1", "t": "T", "n": 4}]}
+    # `row.t` was read as the stored property `t` of a node `row`: null, and the SET wrote nothing, with no error
+    _run(e, "UNWIND $rows AS row MATCH (m:SC {id: row.id}) WITH m, row SET m.q = row.t, m.n = row.n + 1", rows)
+    _run(e, "UNWIND $rows AS row MATCH (m:SC {id: row.id}) WITH m, row SET m += {a: row.t, b: [row.n, 1]}", rows)
+    got = _run(e, "MATCH (m:SC) RETURN m.q, m.n, m.a, m.b")
+    assert ns463.typed(got) == ns463.typed([["T", 5, "T", [4, 1]]])
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_set_a_boolean_a_with_carried(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (:SC {id: 'm1', k: 1})")
+    _run(e, "MATCH (n:SC {id: 'm1'}) WITH n, true AS b, 1 = 2 AS c SET n.vb = b, n.vc = c")
+    # the stage holds a boolean as 1 / 0: `SET n.p = b` stored the integer 1
+    assert ns463.typed(_run(e, "MATCH (n:SC) RETURN n.vb, n.vc")) == ns463.typed([[True, False]])
+
+
+# --- 7. a write after a WITH, behind a SET of the same rows -----------------------------------------------------------
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_a_write_after_a_with_that_carries_a_scalar_behind_a_set_of_the_matched_key(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (m:SC {id: 'm1', title: 'old'}), (m)-[:SCG]->(:SCX {id: 'g1'}), (m)-[:SCK]->(:SCX {id: 'g2'})")
+    # the SET writes `title`, which the MATCH filters on, so the stage is read ahead of it; the WITH carries a scalar,
+    # and the MATCH after it reads neither `title` nor a label the SET changed
+    _run(e, "MATCH (m:SC {title: 'old'}) SET m.title = 'new' "
+            "WITH m, 5 AS s OPTIONAL MATCH (m)-[old:SCG]->(:SCX) DELETE old")
+    assert _run(e, "MATCH (m:SC {id: 'm1'}) RETURN m.title") == [["new"]]
+    assert _run(e, "MATCH (:SC {id: 'm1'})-[r:SCG]->() RETURN count(r)") == [[0]]
+    assert _run(e, "MATCH (:SC {id: 'm1'})-[r:SCK]->() RETURN count(r)") == [[1]]  # only the relationship asked for
+    assert _run(e, "MATCH (g:SCX) RETURN count(g)") == [[2]]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_a_write_after_a_with_that_carries_values_of_every_kind(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (:SC {id: 'm1', k: 1})")
+    _run(e, "MATCH (n:SC {k: 1}) SET n.k = 2 "
+            "WITH n, 5 AS i, 'x' AS s, [1, 2] AS l, true AS b, 1.5 AS f "
+            "SET n.vi = i, n.vs = s, n.vl = l, n.vb = b, n.vf = f")
+    assert ns463.typed(_run(e, "MATCH (n:SC {id: 'm1'}) RETURN n.k, n.vi, n.vs, n.vl, n.vb, n.vf")) == ns463.typed(
+        [[2, 5, "x", [1, 2], True, 1.5]])
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_a_write_after_a_with_that_carries_a_relationship(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (:SC {id: 'm1'})-[:SCG {a: 0}]->(:SCX {id: 'g1'})")
+    rows = _run(e, "MATCH (n:SC)-[r:SCG]->(m) WHERE n.id IS NOT NULL AND n:SC SET r.a = [1, 2] "
+                   "WITH r AS w MERGE (q:SCY {id: 'q'}) ON MATCH SET q.m = 1 RETURN id(w)")
+    assert len(rows) == 1 and rows[0][0] is not None
+    assert _run(e, "MATCH (:SC)-[r:SCG]->() RETURN r.a") == [[[1, 2]]]
+    assert _run(e, "MATCH (q:SCY) RETURN q.id") == [["q"]]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_a_write_after_a_with_that_reads_a_changed_label_is_refused_and_writes_nothing(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (:SC {id: 'm1'})")
+    with pytest.raises(Exception, match="write after a WITH that reads a property or label"):
+        _run(e, "MATCH (n:SC) SET n:SCX WITH n WHERE n:SCX CREATE (n)-[:SCT]->(:SCY {id: 'y'})")
+    assert _run(e, "MATCH (n:SCX) RETURN count(n)") == [[0]]
+    assert _run(e, "MATCH (n:SCY) RETURN count(n)") == [[0]]

@@ -286,6 +286,96 @@ def test_a_question_mark_inside_a_sql_string_is_not_a_parameter_of_a_set_value(q
     assert tr(query).sql
 
 
+# --- 8. a SET value computed from what a WITH carried -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "MATCH (m:X) WITH m, 5 AS s SET m.v = s * 2",
+        "MATCH (m:X) WITH m, 5 AS s SET m.v = [s, s + 1]",
+        "MATCH (m:X) WITH m, 5 AS s SET m.v = s + m.k",
+        "MATCH (m:X) WITH m, m.name AS nm SET m.v = toUpper(nm) + '!'",
+        "MATCH (m:X) WITH m, m.k AS kk SET m.v = [kk, kk * 2, m.k]",
+        "MATCH (m:X) WITH m, {a: 1, b: 2} AS mp SET m.v = mp.a + mp.b",
+        "MATCH p = (m:X)-[:R]->(:Y) WITH m, p SET m.v = size(relationships(p))",
+        "MATCH p = (m:X)-[:R]->(:Y) WITH m, p SET m.v = relationships(p)",
+        "UNWIND $rows AS row MATCH (m:X {id: row.id}) WITH m, row SET m.q = row.t",
+        "UNWIND $rows AS row MATCH (m:X {id: row.id}) WITH m, row SET m.n = row.n + 1",
+        "WITH 5 AS s MATCH (c:X) SET c.v = s * 2",
+        "WITH 5 AS s, [1, 2] AS l MATCH (c:X) SET c.v = s + size(l), c.w = l + [c.k]",
+    ],
+)
+def test_a_set_value_computed_from_carried_names_reads_the_stage_per_row(query):
+    # the value is read per row through the capture, from the stage's column and keyed by the node the stage carries
+    text = one_sql(query, {"rows": [{"id": 1, "t": "a", "n": 2}]})
+    assert "__capture_pairs__" in text, text
+    assert "Stage1.node_id" not in text, text  # a carried node is the column `m`
+
+
+def test_a_property_of_a_carried_map_is_not_read_as_a_stored_property():
+    # `row.t` of an UNWIND's row was `SELECT val FROM rdf_props WHERE s = <node> AND key = 't'`
+    text = one_sql("UNWIND $rows AS row MATCH (m:X {id: row.id}) WITH m, row SET m.q = row.t", {"rows": [{"id": 1}]})
+    assert "\"key\" = 't'" not in text, text
+
+
+# --- 7. a write after a WITH that carries a scalar or a relationship, behind a SET of the same rows -------------------------
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        # the SET writes `title`; the MATCH after the WITH reads neither it nor the merge key; `row` is a carried scalar
+        "UNWIND $rows AS row MERGE (m:M {id: row.id}) SET m.title = row.t "
+        "WITH m, row OPTIONAL MATCH (m)-[old:G]->(:Genre) DELETE old",
+        "UNWIND $rows AS row MERGE (m:M {id: row.id}) SET m.title = row.t "
+        "WITH m, row MATCH (m)-[old:G]->(:Genre) DELETE old",
+        # a carried relationship
+        "MATCH (n)-[r:T]->(m) WHERE n.a IS NOT NULL AND n:L SET r.a = [1, 2] "
+        "WITH r AS w MERGE (n:L) ON MATCH SET n.m = 1 RETURN id(w)",
+        "MATCH (n:M {k: 1})-[r:T]->(m) SET n.k = 2 WITH n, r, 5 AS s MERGE (n)-[:U {s: s}]->(:X)",
+        # a scalar a WITH computed
+        "MATCH (n:M {k: 1}) SET n.k = 2 WITH n, 5 AS s MERGE (n)-[:U {s: s}]->(:X)",
+    ],
+)
+def test_a_write_after_a_with_carrying_a_scalar_or_a_relationship_is_not_refused(query):
+    tr(query, {"rows": [{"id": 1, "t": "a"}]})
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        # the WITH reads a label the earlier write changed
+        "MATCH (n:M) SET n:Z WITH n WHERE n:Z CREATE (n)-[:T]->(:X)",
+        "MATCH (n:M) REMOVE n:M WITH n WHERE NOT n:M CREATE (n)-[:T]->(:X)",
+        "MATCH (n:M {k: 1}) SET n:Z WITH n, labels(n) AS ls CREATE (n)-[:T]->(:X)",
+    ],
+)
+def test_a_write_after_a_with_that_reads_a_changed_label_is_still_refused(query):
+    with pytest.raises(SyntaxError, match="write after a WITH that reads a property or label"):
+        tr(query)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "MATCH (n:X {id: 'a'}) WITH n, true AS b SET n.v = b",
+        "MATCH (n:X {id: 'a'}) WITH n, 1 = 1 AS b SET n.v = b",
+        "MATCH (n:X {k: 1}) SET n.k = 2 WITH n, false AS b SET n.v = b",
+    ],
+)
+def test_a_boolean_a_with_carried_is_stored_as_true_or_false(query):
+    # the stage column holds 1 / 0: `SET n.v = b` stored the integer 1
+    sql = one_sql(query)
+    assert "THEN 'true'" in sql and "THEN 'false'" in sql, sql
+
+
+def test_the_stage_parameter_count_ignores_a_question_mark_in_a_sql_string():
+    # the stage of `WITH n, [(n)-[x:T]->() | x.w] AS ws` holds a regex literal with a `?`; counting it as a marker made
+    # the pin give up and the write after it be refused
+    tr("MATCH (n:M {k: 1}) SET n.k = 2 WITH n, [(n)-[x:T]->() | x.w] AS ws MERGE (n)-[:U]->(:X)")
+
+
 def test_a_stage_value_is_a_json_leaf_in_the_qualifiers():
     # a text column (an ISO datetime, a word) was spliced in raw: `{"w": 2026-11-29T...}` is not JSON
     text = one_sql("MATCH (a:X), (b:X) CREATE (a)-[:R {at: datetime()}]->(b)")

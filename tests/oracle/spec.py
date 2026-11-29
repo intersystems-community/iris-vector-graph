@@ -104,11 +104,6 @@ CITATIONS = {
         "over a list built from a node property holding NaN or an infinity a Cypher write stored (`any(e IN [n.p] "
         "WHERE ...)`, `all(...)`, `none(...)`, `single(...)`), the query fails with SQLCODE -400 (`Parsing error`).",
     ),
-    "rel_expression_refused": (
-        "docs/KNOWN_ISSUES.md",
-        "So does a list holding such a value (`{l: [a.name, 1]}`) or an expression (`{w: 1 + 2}`). A literal (a list or "
-        "a map too), a parameter and a `WITH`'s column are stored.",
-    ),
     "weight_not_finite": ("CHANGELOG.md", "An omitted weight still stores nothing and costs 1.0; a non-finite one raises `ValueError`."),
     "tostring": (
         "docs/KNOWN_ISSUES.md",
@@ -252,9 +247,6 @@ def write_error(store: str, writer: str, v: Value) -> Optional[Expect]:
             # KNOWN_ISSUES: between matched nodes "A literal (a list or a map too) ... are stored"
             return None
         return Expect("TypeError", OPENCYPHER)
-    if rel_between_matched and v.temporal:
-        # duration('P1D') is an expression, which this writer refuses (KNOWN_ISSUES)
-        return Expect("GraphWriteError", "rel_expression_refused")
     if store == "rel" and writer_class(store, writer) == "api" and isinstance(v.py, float) and not math.isfinite(v.py):
         # create_edge's qualifiers are JSON, which has no NaN or infinity (json.dumps wrote the invalid `NaN`, and one
         # such row failed every relationship read in the namespace); refused as create_edge refuses such a weight

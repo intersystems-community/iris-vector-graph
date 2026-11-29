@@ -70,17 +70,17 @@
   "note": ""
  },
  {
-  "id": "set-computed-from-with-scalar",
+  "id": "set-rel-computed-from-with-scalar",
   "kind": "root-cause",
   "classification": "unknown-variable-or-type-conflict",
   "rank": 3,
   "stage": "TRANS",
-  "message": "UndefinedVariable: Variable `\\w+` not defined|Object of type Variable is not JSON serializable",
-  "query": "\\bWITH\\b.*\\bSET\\b",
+  "message": "UndefinedVariable: Variable `\\w+` not defined",
+  "query": "\\]->\\(d\\) SET q\\b",
   "tier": null,
   "ext": false,
-  "title": "SET n.k = <expression of a scalar a WITH carried>: `WITH 5 AS s MATCH (c:L) SET c.v = s * 2` (a bare `= s` works)",
-  "witness": "WITH 5 AS s MATCH (c:L) SET c.v = s * 2",
+  "title": "SET r.k = <a scalar a WITH carried, bare or in an expression> on a relationship: `WITH 5 AS s MATCH (c:L)-[q:T]->(d) SET q.v = s * 2` (a node's works)",
+  "witness": "WITH 5 AS s MATCH (c:L)-[q:T]->(d) SET q.v = s * 2",
   "note": ""
  },
  {
@@ -263,20 +263,6 @@
   "ext": false,
   "title": "WITH c ORDER BY $p: the parameter read as a variable name",
   "witness": "MATCH (c:L) WITH c ORDER BY $pint RETURN c",
-  "note": ""
- },
- {
-  "id": "write-after-with-guard",
-  "kind": "root-cause",
-  "classification": "unsupported-feature",
-  "rank": 34,
-  "stage": "TRANS",
-  "message": "a write after a WITH that reads a property or label an earlier SET or REMOVE",
-  "query": null,
-  "tier": null,
-  "ext": false,
-  "title": "A write after a WITH that reads what an earlier SET changed (the message asks to split the query)",
-  "witness": "MATCH (n)-[r:T]->(m) WHERE n.a IS NOT NULL AND n:L SET r.a = [1, 2] WITH r AS w MERGE (n:L) ON MATCH SET n.m = 1 RETURN id(w)",
   "note": ""
  },
  {
