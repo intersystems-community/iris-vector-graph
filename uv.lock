@@ -1411,7 +1411,7 @@ wheels = [
 
 [[package]]
 name = "iris-vector-graph"
-version = "4.7.0"
+version = "4.7.2"
 source = { editable = "." }
 dependencies = [
     { name = "intersystems-iris" },
@@ -1463,6 +1463,7 @@ dev = [
     { name = "networkx", version = "3.4.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "networkx", version = "3.6.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "obonet" },
+    { name = "pyshacl" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-playwright" },
@@ -1563,6 +1564,7 @@ requires-dist = [
     { name = "psutil", marker = "extra == 'performance'", specifier = ">=5.9.0" },
     { name = "pydantic", specifier = ">=2.0.0" },
     { name = "pydantic", marker = "extra == 'full'", specifier = ">=2.11.9" },
+    { name = "pyshacl", marker = "extra == 'dev'", specifier = ">=0.25.0" },
     { name = "pyshacl", marker = "extra == 'full'", specifier = ">=0.25.0" },
     { name = "pyshacl", marker = "extra == 'rdf'", specifier = ">=0.25.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=7.4.0" },

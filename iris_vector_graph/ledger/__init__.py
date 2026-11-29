@@ -44,12 +44,18 @@ from .errors import (
     LedgerTransactionOpenError,
     LedgerVerificationReadError,
     NodeNotFoundError,
+    CouldNotValidateError,
     ReconstructionTooLargeError,
     RedactionInProgressError,
     RedactionTargetLiveError,
+    ShapeMalformedError,
+    ShapeViolationError,
     StaleHeadError,
     UnknownRevisionError,
+    UnknownShapeError,
+    ValidatorNotInstalledError,
 )
+from .shapes import Shape, ShapeRegistration, ShapeSet
 
 __all__ = [
     "Changeset",
@@ -88,6 +94,14 @@ __all__ = [
     "LedgerInconsistencyError",
     "LedgerNotSealedError",
     "LedgerVerificationReadError",
+    "Shape",
+    "ShapeSet",
+    "ShapeRegistration",
+    "ShapeViolationError",
+    "CouldNotValidateError",
+    "ValidatorNotInstalledError",
+    "ShapeMalformedError",
+    "UnknownShapeError",
     "AsOf",
     "AsOfServed",
     "AsOfTooLargeError",

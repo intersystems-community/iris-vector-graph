@@ -74,6 +74,24 @@
 - **`ledger.diff_report(from_id, to_id)` reports what changed between two revisions in review terms.** It groups each net change into one of `added`, `changed`, `missing`, `unreadable` (a value or nothing became unreadable) and `resolved` (an unreadable item got a value or was removed), in `diff()`'s order, with the number of redacted records in the range, `inverse()` for the pair the other way, and a byte-stable `to_json()`.
 - **A diff of a node or relationship that could not be read, was created again and was then deleted now says it resolved to absent.** It reported no change; `rel_info` on a diff entry of a relationship that became unreadable, or never seen and could not be read, now names the relationship instead of returning `None`.
 
+**Added: shapes on the ledger**
+
+- **A commit that breaks a registered shape is rejected.** `ledger.register_shape(name, shacl)`, `remove_shape(name)`
+  and `shapes(at=None)` keep SHACL shapes as records of the ledger's own state; a changeset is applied to a projection
+  of the nodes it touches and their neighbours and checked against them before it is recorded, a violation raises
+  `ShapeViolationError` naming every violation, its shape and the operation, and nothing is written.
+- **A check that cannot be made is never "valid".** `CouldNotValidateError` (with a `reason`) is raised when the
+  validator is not installed, a shape does not load, the live tables cannot be read, the scope is over
+  `ledger.shape_scope_limit` or the shapes need an item the ledger recorded as unreadable (naming it, unless the shape
+  was registered with `allow_unreadable=True`).
+- **A commit records the shape set it was checked against.** `ledger.validated_against(revision_id)` returns its
+  digest, written in the commit's own transaction, and the commit is pinned to the head it was checked against, so a
+  writer that loses a race is checked again against the head that won.
+- **An adoption is never rejected by shapes.** `verify(adopt=True)` carries the shapes' findings (or that the check
+  could not be made) in the adoption's `source["shape_check"]`.
+- **New server class `Graph.KG.LedgerShapeLog`** holds the digest log (`^IVG.LedgerShapes`): run `initialize_schema()`
+  once in each namespace. `pyshacl` joins the `dev` extra; the validator itself stays optional (`[rdf]`).
+
 **Added: reading the graph as of a revision or a time**
 
 - **`engine.execute_cypher(query, as_of=...)` reads the graph as it stood at a revision.** `as_of` is a revision id, a

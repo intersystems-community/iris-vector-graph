@@ -1345,6 +1345,11 @@ def verify(
             message=f"adoption of {len(entries)} unrecorded change(s) observed at {head.revision_id}",
         )
         cs.ops = _adoption_items(entries, replayed)
+        # spec 265 story 5 scenario 7: never rejected by shapes; a violation or a check that could not be made is
+        # carried in the adoption's record
+        from .shape_gate import adoption_note
+
+        cs.source = adoption_note(ledger, entries)
         res = ledger.commit(cs, kind="adoption")
         report.adoption_revision = res.revision
     return report
