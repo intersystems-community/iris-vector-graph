@@ -3,6 +3,18 @@ from typing import Optional, List
 import enum
 
 
+def _is_name_start(ch: str) -> bool:
+    """A character that may start a name: a letter of any script, or `_`."""
+    return ch.isalpha() or ch == "_"
+
+
+def _is_name_part(ch: str) -> bool:
+    """A character that may continue a name (Unicode ID_Continue): a letter or digit of any script, `_`, a combining
+    mark (an accent, a vowel sign) and a connector punctuation (`\u203f`). `isidentifier` on `a` + the character is
+    the standard library's ID_Continue test."""
+    return ch.isalnum() or ch == "_" or ("a" + ch).isidentifier()
+
+
 class TokenType(enum.Enum):
     # Keywords
     MATCH = "MATCH"
@@ -235,7 +247,7 @@ class Lexer:
                     self._tokenize_parameter()
                 case c if c.isdigit():
                     self._tokenize_number()
-                case c if c.isalpha() or c == "_":
+                case c if _is_name_start(c):
                     self._tokenize_identifier_or_keyword()
                 case _:
                     raise SyntaxError(
@@ -355,9 +367,7 @@ class Lexer:
             # `$`a b``: a delimited parameter name (any text; a doubled backtick is one)
             value = self._read_backtick_name()
         else:
-            while self.cursor < len(self.source) and (
-                self.source[self.cursor].isalnum() or self.source[self.cursor] == "_"
-            ):
+            while self.cursor < len(self.source) and _is_name_part(self.source[self.cursor]):
                 value += self.source[self.cursor]
                 self.cursor += 1
                 self.column += 1
@@ -484,9 +494,7 @@ class Lexer:
         start_pos = self.cursor
         start_col = self.column
         value = ""
-        while self.cursor < len(self.source) and (
-            self.source[self.cursor].isalnum() or self.source[self.cursor] == "_"
-        ):
+        while self.cursor < len(self.source) and _is_name_part(self.source[self.cursor]):
             value += self.source[self.cursor]
             self.cursor += 1
             self.column += 1

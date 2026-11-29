@@ -6664,6 +6664,14 @@ def _is_identifier(name) -> bool:
     )
 
 
+def _bound_name(name) -> str:
+    """The name of a comprehension, quantifier or reduce variable, for the SQL that reads its column: an identifier
+    (`_is_identifier`: a letter of any script or `_`, then letters, digits and `_`), as every other variable is."""
+    if not _is_identifier(name):
+        raise ValueError(f"Invalid characters in identifier: {name}")
+    return name
+
+
 def _refuse_unsupported_names(names) -> None:
     """Refuse a variable, alias, path or parameter name that is not an identifier, before any SQL is built.
 
@@ -20983,7 +20991,7 @@ def _list_predicate_sql(expr, context, segment):
     if not null_sentinel and _pek_src is None and _list_source_may_hold_empty(expr.source, context):
         jt_source = f"{_fn('CY_LIST_SRC')}({source_sql})"
 
-    var = sanitize_identifier(expr.variable)
+    var = _bound_name(expr.variable)
     alias = context.next_alias("lp")
     # Always use VARCHAR(1000) — IRIS JSON_TABLE BIGINT/DOUBLE columns fail to
     # match bind-param floats/ints due to IRIS internal type precision.
@@ -21254,7 +21262,7 @@ def _expr_list_comprehension(expr, context, segment):
         and expr.source.argument is not None
     ):
         arg_sql = translate_expression(expr.source.argument, context, segment=segment)
-        var = sanitize_identifier(expr.variable)
+        var = _bound_name(expr.variable)
         # Over collect(p) of a named path the variable is p on each aggregated row,
         # so nodes(x) / relationships(x) / length(x) resolve as they would for p.
         _lc_path_saved = None
@@ -21399,7 +21407,7 @@ def _expr_list_comprehension(expr, context, segment):
         return f"CAST('{js.replace(chr(39), chr(39)+chr(39))}' AS VARCHAR({max(len(js)+1, 256)}))"
 
     source_sql, _pek = _translate_list_source(expr.source, context, "inline")
-    var = sanitize_identifier(expr.variable)
+    var = _bound_name(expr.variable)
     safe_var = _safe_alias(expr.variable)
     alias = context.next_alias("lc")
     # Map the variable to the table alias only (not alias.var) — consistent with
@@ -22302,7 +22310,7 @@ def _json_text_list_agg(text_sql, distinct=False) -> str:
 
 
 def _expr_reduce(expr, context, segment):
-    var = sanitize_identifier(expr.variable)
+    var = _bound_name(expr.variable)
     acc = expr.accumulator
 
     try:

@@ -1150,3 +1150,82 @@ def test_union_follows_a_call_query():
     q = parse_query(f"{_HEAD} RETURN neighbor AS v UNION ALL MATCH (m) RETURN m.id AS v")
     assert q.union_queries[0]["all"] is True
     assert _translate(f"{_HEAD} RETURN neighbor AS v UNION ALL MATCH (m) RETURN m.id AS v").sql
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# combining-character-in-name and non-ascii-comprehension-variable: a name is an ID_Start then ID_Continue characters
+# (openCypher), and the letters of any script, with their combining marks, are such characters.
+
+X_ACUTE = "x\u0301"  # no precomposed form: x + COMBINING ACUTE ACCENT
+DEVANAGARI = "\u0915\u093f"  # KA + VOWEL SIGN I (a spacing combining mark)
+UNDERTIE = "x\u203fy"  # a connector punctuation (Pc)
+
+
+@pytest.mark.parametrize("name", [X_ACUTE, "e\u0301", "a" + X_ACUTE + "b", DEVANAGARI, UNDERTIE, "x\u0661", "\u540d\u524d"])
+def test_a_name_with_a_combining_mark_is_one_identifier(name):
+    tokens = [(t.kind, t.value) for t in Lexer(f"MATCH (n:{name}) RETURN n").tokens if t.kind != TokenType.EOF]
+    assert (TokenType.IDENTIFIER, name) in tokens
+
+
+@pytest.mark.parametrize("name", [X_ACUTE, "e\u0301", DEVANAGARI, UNDERTIE])
+def test_a_label_a_type_and_a_key_may_hold_a_combining_mark(name):
+    assert name in _bound(f"MATCH (n:{name}) RETURN n")
+    assert name in _bound(f"MATCH (n)-[r:{name}]->(m) RETURN r")
+    assert name in _bound(f"MATCH (n) RETURN n.{name}")
+    assert name in _bound(f"CREATE (n:L {{{name}: 1}})")
+    assert name in _bound(f"MATCH (n) SET n.{name} = 1")
+    assert name in _bound(f"MATCH (n) WHERE n:{name} RETURN n")
+
+
+def test_a_combining_mark_does_not_end_a_keyword():
+    # `RETURN` then a combining mark is one word, not the keyword and a stray mark
+    tokens = [t for t in Lexer("RETURN\u0301 1").tokens if t.kind != TokenType.EOF]
+    assert tokens[0].kind == TokenType.IDENTIFIER and tokens[0].value == "RETURN\u0301"
+
+
+@pytest.mark.parametrize("query", ["MATCH (n:\u0301x) RETURN n", "MATCH (n) RETURN \u0301", "RETURN 1 \u0301"])
+def test_a_combining_mark_cannot_start_a_name(query):
+    with pytest.raises(Exception, match="(?i)unexpected character"):
+        parse_query(query)
+
+
+def test_a_variable_with_a_combining_mark_parses_and_is_refused_by_name_at_translation():
+    q = f"MATCH ({X_ACUTE}) RETURN {X_ACUTE}"
+    assert parse_query(q).return_clause.items[0].expression.name == X_ACUTE
+    with pytest.raises(ValueError, match="UnsupportedName"):
+        _translate(q)
+
+
+_CJK = "\u540d\u524d"
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        f"MATCH (n:L) RETURN [{_CJK} IN n.xs | {_CJK}] AS v",
+        f"MATCH (n:L) RETURN [{_CJK} IN n.xs WHERE {_CJK} > 1] AS v",
+        f"MATCH (n:L) RETURN [{_CJK} IN n.xs WHERE {_CJK} > 1 | {_CJK} * 2] AS v",
+        f"MATCH (n:L) RETURN ALL({_CJK} IN n.xs WHERE {_CJK} > 0) AS v",
+        f"MATCH (n:L) RETURN ANY({_CJK} IN n.xs WHERE {_CJK} > 0) AS v",
+        f"MATCH (n:L) RETURN NONE({_CJK} IN n.xs WHERE {_CJK} > 0) AS v",
+        f"MATCH (n:L) RETURN SINGLE({_CJK} IN n.xs WHERE {_CJK} > 0) AS v",
+        f"MATCH (n:L) RETURN reduce(s = 0, {_CJK} IN n.xs | s + {_CJK}) AS v",
+        f"MATCH (n:L) RETURN reduce({_CJK} = 0, x IN n.xs | {_CJK} + x) AS v",
+        f"RETURN ALL({_CJK} IN [1] WHERE {_CJK} > 0) AS v",
+        f"MATCH (n:L) WITH collect(n) AS ns RETURN [{_CJK} IN ns | {_CJK}.k] AS v",
+        f"MATCH (n:L) WHERE ANY({_CJK} IN n.xs WHERE {_CJK} = 1) RETURN n",
+    ],
+)
+def test_a_comprehension_quantifier_or_reduce_variable_may_be_non_ascii(query):
+    assert _translate(query).sql
+
+
+def test_a_non_ascii_comprehension_variable_is_the_one_the_body_reads():
+    sql = _sql(f"MATCH (n:L) RETURN ALL({_CJK} IN n.xs WHERE {_CJK} > 0) AS v")
+    assert sql.count(_CJK) >= 2  # the JSON_TABLE column and the predicate over it
+
+
+@pytest.mark.parametrize("name", ["a b", "a-b", "a;b", "a'b", 'a"b'])
+def test_a_comprehension_variable_that_is_not_a_name_is_still_refused(name):
+    with pytest.raises(Exception, match="(?i)unsupportedname|invalid characters|unexpected|expected"):
+        _translate(f"MATCH (n:L) RETURN ALL(`{name}` IN n.xs WHERE true) AS v")

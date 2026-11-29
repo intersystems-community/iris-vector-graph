@@ -450,3 +450,30 @@ def test_unwind_and_union_after_call_yield(engs, route):
     assert sorted(r[0] for r in _run(e, both, {**SRC, "other": ["pf480_b"]})) == ["pf480_b", "pf480_c", "pf480_c"]
     dedup = both.replace("UNION ALL", "UNION")
     assert sorted(r[0] for r in _run(e, dedup, {**SRC, "other": ["pf480_b"]})) == ["pf480_b", "pf480_c"]
+
+
+# --- combining-character-in-name and non-ascii-comprehension-variable ------------------------------------------------
+
+X_ACUTE = "x́"  # x and a combining acute accent: no single character holds both
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_a_label_and_a_key_with_a_combining_mark_are_stored_and_read_back(engs, route):
+    e = engs[route]
+    _run(e, f"CREATE (:PF:{X_ACUTE} {{k: 'a', {X_ACUTE}: 7}}), (:PF {{k: 'b'}})")
+    assert _run(e, f"MATCH (n:{X_ACUTE}) RETURN n.k, n.{X_ACUTE}") == [["a", 7]]
+    assert _run(e, f"MATCH (n:PF) WHERE n:{X_ACUTE} RETURN n.k") == [["a"]]
+    # the plain letter is a different label and a different key
+    assert _run(e, "MATCH (n:x) RETURN count(n)") == [[0]]
+    assert _run(e, "MATCH (n:PF) WHERE n.x IS NOT NULL RETURN count(n)") == [[0]]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_a_non_ascii_comprehension_quantifier_and_reduce_variable(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (:PF {k: 'a', xs: [1, 2, 3]}), (:PF {k: 'b', xs: [-1, 2]})")
+    q = "MATCH (n:PF) RETURN n.k, %s ORDER BY n.k"
+    assert _run(e, q % "[名前 IN n.xs WHERE 名前 > 1 | 名前 * 10]") == [["a", [20, 30]], ["b", [20]]]
+    assert _run(e, q % "ALL(名前 IN n.xs WHERE 名前 > 0)") == [["a", True], ["b", False]]
+    assert _run(e, q % "ANY(名前 IN n.xs WHERE 名前 < 0)") == [["a", False], ["b", True]]
+    assert _run(e, q % "reduce(s = 0, 名前 IN n.xs | s + 名前)") == [["a", 6], ["b", 1]]

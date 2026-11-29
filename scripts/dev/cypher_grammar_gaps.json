@@ -308,34 +308,6 @@
   "note": ""
  },
  {
-  "id": "non-ascii-comprehension-variable",
-  "kind": "root-cause",
-  "classification": "unsupported-feature",
-  "rank": 32,
-  "stage": "TRANS",
-  "message": "Invalid characters in identifier",
-  "query": null,
-  "tier": null,
-  "ext": false,
-  "title": "A non-ASCII name for a comprehension, quantifier or reduce variable",
-  "witness": "RETURN ALL(名前 IN [1] WHERE 名前 > 0) AS v",
-  "note": ""
- },
- {
-  "id": "combining-character-in-name",
-  "kind": "root-cause",
-  "classification": "parse error",
-  "rank": 33,
-  "stage": "PARSE",
-  "message": "Unexpected character",
-  "query": null,
-  "tier": null,
-  "ext": false,
-  "title": "A combining mark (U+0301) in a name",
-  "witness": "MATCH (n:x́) RETURN n",
-  "note": ""
- },
- {
   "id": "write-after-with-guard",
   "kind": "root-cause",
   "classification": "unsupported-feature",

@@ -139,16 +139,6 @@ ROOT_CAUSES = [
         "MATCH (c:L) WITH c ORDER BY $pint RETURN c",
     ),
     (
-        "non-ascii-comprehension-variable",
-        "unsupported-feature",
-        "RETURN ALL(名前 IN [1] WHERE 名前 > 0) AS v",
-    ),
-    (
-        "combining-character-in-name",
-        "parse error",
-        "MATCH (n:x́) RETURN n",
-    ),
-    (
         "write-after-with-guard",
         "unsupported-feature",
         "MATCH (n)-[r:T]->(m) WHERE n.a IS NOT NULL AND n:L SET r.a = [1, 2] WITH r AS w MERGE (n:L) ON MATCH SET n.m = 1 RETURN id(w)",

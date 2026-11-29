@@ -62,14 +62,15 @@ SET n += row.props`, `WITH {a: 1} AS m MATCH (n) SET n += m` and the same on a r
   name them), and `RETURN *, expr`, which is a separate defect (the star is read as a text column).
 
 - **A doubled backtick inside a delimited name is one backtick, and a parameter name in backticks parses.**
-  ``MATCH (n:`a``b`) RETURN n`` raised "Expected )" (the lexer ended the name at the first of the two backticks and
-read the second as the start of another), so a label, a type or a property key holding a backtick could not be
-written. A doubled backtick inside backticks is now one backtick of the name, in a label, a relationship type, a
-property key, a variable and a parameter; an unterminated name raises as before. ``RETURN $`a b` `` raised "Expected
-EOF, got ..."; a parameter name in backticks is now one parameter token. It then meets the 4.6.0 refusal of any
-variable, alias or parameter name that is not letters, digits and `\_`(R311), so ``$`a b` `` raises "UnsupportedName"
-at translation (not fixed, on purpose: those names reach SQL identifiers at many sites, and the refusal is pinned by
-tests); a backtick name that is an identifier (``$`a` ``) is the plain parameter.
+  A label, a type or a property key that held a backtick could not be written: the lexer ended the delimited name at
+  the first of the two backticks and read the second as the start of another, so the query raised "Expected )". A
+  doubled backtick inside backticks is now one backtick of the name, in a label, a relationship type, a property key, a
+  variable and a parameter; an unterminated name raises as before. A parameter name in backticks (a dollar sign, then
+  a delimited name) raised "Expected EOF, got ..."; it is now one parameter token. It then meets the 4.6.0 refusal of
+  any variable, alias or parameter name that is not letters, digits and the underscore (R311), so a delimited
+  parameter name such as one with a space in it raises "UnsupportedName" at translation (not fixed, on purpose: those
+  names reach SQL identifiers at many sites, and the refusal is pinned by tests); a delimited name that is an
+  identifier is the plain parameter.
 
 - **`CREATE p = (a)-[:T]->(b)` binds the path.** It raised "Expected ... got =" on the path name; `MERGE p = (...)` has
   taken one since 4.x. A name and `=` before a pattern of a `CREATE` now bind the path, and `RETURN p`, `length(p)`,
@@ -121,6 +122,16 @@ tests); a backtick name that is an identifier (``$`a` ``) is the plain parameter
   (`MATCH (n) CALL p() YIELD x SET ...` still raises "Expected EOF, got SET"; the translation of that call and a
   `WITH` after it joins the call's rows to the match by a path that is wrong, and is left alone), and a second
   procedure call after the first (it parses, then raises "Undefined variable" for the first call's name).
+
+- **A name may hold a combining mark, and a comprehension variable may be in any script.** `MATCH (n:x́) RETURN n`
+  (an `x` and U+0301) raised "Unexpected character": a name continued only through `isalnum`, which a combining mark,
+  a vowel sign or a connector punctuation is not. A name now continues through any Unicode `ID_Continue` character, so
+  a label, a type, a property key and a map key may hold them; a mark still cannot start a name. A variable, alias or
+  parameter name with one still meets the 4.6.0 refusal ("UnsupportedName", R311: letters, digits and the underscore).
+  `ALL(名前 IN n.xs WHERE 名前 > 0)`, the other quantifiers, `[名前 IN xs | ...]` and `reduce(s = 0, 名前 IN xs | ...)`
+  raised "Invalid characters in identifier": the loop variable was checked against ASCII letters, digits and the
+  underscore, where every other variable is checked against letters of any script. They now take the same names as a
+  `MATCH` variable does. Checked by translation here; the live check is `tests/e2e/test_480_parse_e2e.py`.
 
 **Fixed: the revision ledger**
 
