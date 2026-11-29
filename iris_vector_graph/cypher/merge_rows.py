@@ -287,6 +287,8 @@ def plan_row_create(q: ast.CypherQuery, params: Optional[Dict[str, Any]]) -> Opt
         return None
     if q.order_by_clause is not None or q.skip is not None or q.limit is not None:
         return None
+    if not q.query_parts:
+        return None  # a call and its RETURN: nothing follows it to write
     k = len(q.query_parts) - 1
     part = q.query_parts[k]
     if part.with_clause is not None or part.procedure_call is not None or not part.clauses:

@@ -1426,3 +1426,22 @@ def test_a_union_with_one_with_branch_binds_the_cte_parameters_before_the_select
     # the first branch's CTE (its label and key) binds first, then each select's own markers
     assert flat.index("L") < flat.index("M") and flat.index("xx") < flat.index("yy")
     assert sql.index("Stage1") < sql.index("UNION")
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "CALL ivg.neighbors($src, null, 'out') YIELD neighbor RETURN neighbor",
+        "CALL ivg.neighbors($src, null, 'out') YIELD neighbor",
+        "CALL ivg.neighbors($src, null, 'out') YIELD neighbor WHERE neighbor <> 'b' RETURN neighbor",
+        "CALL ivg.shortestPath.weighted('a', 'b') YIELD path, totalCost RETURN totalCost",
+        "CALL db.labels() YIELD label RETURN label UNION CALL db.labels() YIELD label RETURN label",
+    ],
+)
+def test_a_call_that_writes_nothing_is_no_row_plan(query):
+    # a query with no clause after its CALL has no part to read the CREATE or MERGE from (the planners indexed
+    # query_parts[-1]: IndexError on every plain `CALL ... YIELD`)
+    from iris_vector_graph.cypher.merge_rows import plan_row_create, plan_row_merge
+
+    parsed = parse_query(query)
+    assert plan_row_create(parsed, {"src": ["a"]}) is None and plan_row_merge(parsed, {"src": ["a"]}) is None
