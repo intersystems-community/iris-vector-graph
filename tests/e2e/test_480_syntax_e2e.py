@@ -150,3 +150,50 @@ def test_the_type_predicate_tells_stored_types_apart(engs, route):
     assert _run(e, "RETURN $p IS :: STRING AS s, 1 IS :: INTEGER AS i, [1, 'a'] IS :: LIST<INTEGER> AS l", {"p": "x"}) == [
         [True, True, False]]
     assert _run(e, "MATCH (n:SYT {k: 'int'}) RETURN n IS :: NODE AS a, n IS :: RELATIONSHIP AS b") == [[True, False]]
+
+
+# --- dynamic labels and property keys ------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_a_dynamic_label_names_the_label_its_parameter_holds(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (n:$($l) {k: 1, t: 'dl'})", {"l": "SYD"})
+    _run(e, "CREATE (n:$($ls) {k: 2, t: 'dl'})", {"ls": ["SYD", "SYC"]})
+    assert _run(e, "MATCH (n:$($l) {t: 'dl'}) RETURN n.k ORDER BY n.k", {"l": "SYD"}) == [[1], [2]]
+    assert _run(e, "MATCH (n:$($l) {t: 'dl'}) RETURN n.k ORDER BY n.k", {"l": "SYC"}) == [[2]]
+    assert _run(e, "MATCH (n:$all($ls) {t: 'dl'}) RETURN n.k ORDER BY n.k", {"ls": ["SYD", "SYC"]}) == [[2]]
+    assert _run(e, "MATCH (n:$any($ls) {t: 'dl'}) RETURN n.k ORDER BY n.k", {"ls": ["SYC", "SYA"]}) == [[2]]
+    assert _run(e, "MATCH (n:SYD {k: 1}) SET n:$($l)", {"l": "SYC"}) == []
+    assert _run(e, "MATCH (n:SYC {t: 'dl'}) RETURN n.k ORDER BY n.k") == [[1], [2]]
+    assert _run(e, "MATCH (n:SYD {k: 1}) REMOVE n:$($l)", {"l": "SYC"}) == []
+    assert _run(e, "MATCH (n:SYC {t: 'dl'}) RETURN n.k ORDER BY n.k") == [[2]]
+    assert _run(e, "MATCH (n:SYD {k: 1}) RETURN labels(n)") == [[["SYD"]]]
+    # the other run's name is not left in the cached tree
+    assert _run(e, "MATCH (n:$($l) {t: 'dl'}) RETURN count(n)", {"l": "SYA"}) == [[0]]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_a_dynamic_relationship_type_names_the_type_its_parameter_holds(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (:SYA {k: 1})-[:$($t)]->(:SYB {k: 2})", {"t": "SYRX"})
+    assert _run(e, "MATCH (:SYA)-[r:$($t)]->(b:SYB) RETURN type(r), b.k", {"t": "SYRX"}) == [["SYRX", 2]]
+    assert _run(e, "MATCH (:SYA)-[r:$($t)]->(b:SYB) RETURN b.k", {"t": "SYRY"}) == []
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_a_dynamic_property_key_is_set_read_and_removed(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (:SYN {id: 'p', n: 0})")
+    _run(e, "MATCH (n:SYN {id: 'p'}) SET n[$k] = $v", {"k": "color", "v": "red"})
+    _run(e, "MATCH (n:SYN {id: 'p'}) SET n[$k] = $v, n[$j] = $w", {"k": "size", "v": 7, "j": "ratio", "w": 2.5})
+    assert _run(e, "MATCH (n:SYN {id: 'p'}) RETURN n.color, n.size, n.ratio") == [["red", 7, 2.5]]
+    assert _run(e, "MATCH (n:SYN {id: 'p'}) RETURN n[$k] AS v", {"k": "color"}) == [["red"]]
+    assert _run(e, "MATCH (n:SYN {id: 'p'}) RETURN n[$k] AS v", {"k": "size"}) == [[7]]
+    assert _run(e, "MATCH (n:SYN) WHERE n[$k] = $v RETURN n.id", {"k": "color", "v": "red"}) == [["p"]]
+    assert _run(e, "MATCH (n:SYN) WHERE n[$k] = $v RETURN n.id", {"k": "color", "v": "blue"}) == []
+    _run(e, "MATCH (n:SYN {id: 'p'}) REMOVE n[$k]", {"k": "color"})
+    assert _run(e, "MATCH (n:SYN {id: 'p'}) RETURN n.color, n.size") == [[None, 7]]
+    _run(e, "MATCH (a:SYN {id: 'p'}) CREATE (a)-[:SYRK {w: 1}]->(:SYN {id: 'q'})")
+    _run(e, "MATCH (:SYN {id: 'p'})-[r:SYRK]->() SET r[$k] = $v", {"k": "w", "v": 9})
+    assert _run(e, "MATCH (:SYN {id: 'p'})-[r:SYRK]->() RETURN r.w") == [[9]]

@@ -102,6 +102,7 @@ class Parser:
         #: the conditions the patterns of the MATCH being parsed carry inside their parentheses (`_match_clauses`)
         self._match_inline_preds: List[Any] = []
         self._synthetic_names = 0  # names the parser gives an element that a condition has to refer to
+        self._dynamic_names = False  # a `$(expr)` label or an `n[expr]` SET or REMOVE target was parsed
 
     def peek(self) -> Token:
         return self.lexer.peek()
@@ -852,6 +853,46 @@ class Parser:
             function_name="__is_typed__", arguments=[left, ast.Literal(value=spec), ast.Literal(value=negated)]
         )
 
+    # --- dynamic labels `$(expr)` and dynamic property keys `n[expr]` ----------------------------------------------
+
+    def _at_dynamic_label(self) -> bool:
+        """At `$(`, `$all(` or `$any(` where a label goes."""
+        tok = self.peek()
+        return (
+            tok.kind == TokenType.PARAMETER
+            and (tok.value or "") in ("", "all", "any")
+            and self.lexer.peek_ahead(1).kind == TokenType.LPAREN
+        )
+
+    def _parse_dynamic_label(self) -> ast.DynamicLabel:
+        tok = self.eat()
+        self.expect(TokenType.LPAREN)
+        if self.peek().kind == TokenType.RPAREN:
+            nxt = self.peek()
+            raise CypherParseError("A dynamic label `$(...)` needs an expression", nxt.line, nxt.column)
+        expression = self.parse_expression()
+        self.expect(TokenType.RPAREN)
+        self._dynamic_names = True
+        return ast.DynamicLabel(expression=expression, mode="any" if tok.value == "any" else "all")
+
+    def _label_or_dynamic(self):
+        """A label token, or a `$(expr)` dynamic label."""
+        if self._at_dynamic_label():
+            return self._parse_dynamic_label()
+        return self.expect_label()
+
+    def _dynamic_key_target(self, target: Any) -> Any:
+        """`n[expr]` as a SET or REMOVE target (a node or relationship variable and a key): kept as the subscript,
+        marked for the translator to bind; any other subscript is left for the target check to refuse."""
+        if (
+            isinstance(target, ast.SubscriptExpression)
+            and isinstance(target.expression, ast.Variable)
+            and not target.expression.is_parameter
+            and not isinstance(target.index, ast.SliceExpression)
+        ):
+            self._dynamic_names = True
+        return target
+
     def parse_unwind_clause(self) -> ast.UnwindClause:
         """Parse UNWIND [1,2,3] AS x"""
         self.expect(TokenType.UNWIND)
@@ -1258,7 +1299,8 @@ class Parser:
                     variable=target.expression.name,
                     property_name=target.property_name,
                 )
-            if not isinstance(target, (ast.PropertyReference, ast.Variable)):
+            target = self._dynamic_key_target(target)
+            if not isinstance(target, (ast.PropertyReference, ast.Variable, ast.SubscriptExpression)):
                 raise CypherParseError(
                     "SET target must be property reference or variable"
                 )
@@ -1271,14 +1313,16 @@ class Parser:
                 value = self.parse_expression()
                 items.append(ast.SetItem(expression=target, value=value, merge=True))
             elif self.matches(TokenType.COLON):
+                if isinstance(target, ast.SubscriptExpression):
+                    raise CypherParseError("A label is set on a variable: `SET n:L`, not on `n[...]`")
                 # SET n:Label1:Label2:... — collect all colon-separated labels
                 labels = []
-                label_tok = self.expect_label()
-                labels.append(label_tok.value if label_tok.value else "")
+                label_tok = self._label_or_dynamic()
+                labels.append(label_tok if isinstance(label_tok, ast.DynamicLabel) else (label_tok.value or ""))
                 while self.peek().kind == TokenType.COLON:
                     self.eat()
-                    label_tok = self.expect_label()
-                    labels.append(label_tok.value if label_tok.value else "")
+                    label_tok = self._label_or_dynamic()
+                    labels.append(label_tok if isinstance(label_tok, ast.DynamicLabel) else (label_tok.value or ""))
                 items.append(ast.SetItem(expression=target, value=labels))
             else:
                 raise CypherParseError("Expected '=' or ':' in SET item")
@@ -1301,19 +1345,20 @@ class Parser:
                     variable=target.expression.name,
                     property_name=target.property_name,
                 )
-            if not isinstance(target, (ast.PropertyReference, ast.Variable)):
+            target = self._dynamic_key_target(target)
+            if not isinstance(target, (ast.PropertyReference, ast.Variable, ast.SubscriptExpression)):
                 raise CypherParseError(
                     "REMOVE target must be property reference or variable"
                 )
             if isinstance(target, ast.Variable) and self.peek().kind == TokenType.COLON:
                 self.eat()
-                label_tok = self.expect_label()
+                label_tok = self._label_or_dynamic()
                 # Collect additional colon-separated labels (REMOVE n:Foo:Bar)
-                labels = [label_tok.value or ""]
+                labels = [label_tok if isinstance(label_tok, ast.DynamicLabel) else (label_tok.value or "")]
                 while self.peek().kind == TokenType.COLON:
                     self.eat()
-                    extra_tok = self.expect_label()
-                    labels.append(extra_tok.value or "")
+                    extra_tok = self._label_or_dynamic()
+                    labels.append(extra_tok if isinstance(extra_tok, ast.DynamicLabel) else (extra_tok.value or ""))
                 items.append(ast.RemoveItem(expression=target, label=labels))
             else:
                 items.append(ast.RemoveItem(expression=target))
@@ -1356,6 +1401,9 @@ class Parser:
             if label_tree is not None and var is None:
                 var = self._synthetic_name()
         while self.matches(TokenType.COLON):
+            if self._at_dynamic_label():
+                labels.append(self._parse_dynamic_label())
+                continue
             label_tok = self.expect_label()
             if label_tok.value:
                 labels.append(label_tok.value)
@@ -1495,10 +1543,14 @@ class Parser:
                 if var is None:
                     var = self._synthetic_name()
         elif self.matches(TokenType.COLON):
-            type_tok = self.expect_label()
-            if type_tok.value:
+            if self._at_dynamic_label():
+                types.append(self._parse_dynamic_label())
+                type_tok = None
+            else:
+                type_tok = self.expect_label()
+            if type_tok is not None and type_tok.value:
                 types.append(type_tok.value)
-            while self.matches(TokenType.PIPE):
+            while type_tok is not None and self.matches(TokenType.PIPE):
                 self.matches(TokenType.COLON)  # optional colon after pipe: [:T|:U] or [:T|U]
                 next_type_tok = self.expect_label()
                 if next_type_tok.value:
@@ -2496,6 +2548,8 @@ def _parse_query_cached(query_str: str) -> ast.CypherQuery:
     query = parser.parse()
     if parser._pattern_param_maps:
         query.pattern_param_maps = True
+    if parser._dynamic_names:
+        query.dynamic_names = True
     return query
 
 

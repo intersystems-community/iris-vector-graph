@@ -7670,6 +7670,127 @@ def _bind_pattern_param_maps(cypher_query, params):
     return bind(cypher_query)
 
 
+def _dynamic_name_value(expr, params, what: str):
+    """The value of the expression of a dynamic label or property key, known from the query's text and parameters: a
+    string, a list of strings, a parameter, or `+` of those. Anything that reads a row is refused by name."""
+    if isinstance(expr, ast.Variable) and expr.is_parameter:
+        if not params or expr.name not in params:
+            raise KeyError(f"MissingParameter: ${expr.name} is not bound")
+        return params[expr.name]
+    if isinstance(expr, ast.Literal) or isinstance(expr, ast.MapLiteral):
+        if _is_fully_literal(expr):
+            return _literal_to_python(expr)
+    if isinstance(expr, ast.FunctionCall) and expr.function_name == "__arith_+" and len(expr.arguments) == 2:
+        left = _dynamic_name_value(expr.arguments[0], params, what)
+        right = _dynamic_name_value(expr.arguments[1], params, what)
+        if isinstance(left, str) and isinstance(right, str):
+            return left + right
+        if isinstance(left, list) and isinstance(right, list):
+            return left + right
+    raise SyntaxError(
+        f"UnsupportedFeature: a dynamic {what} must be a string (or a list of strings) known when the query is "
+        "translated: a literal, a parameter, or `+` of those. One that reads a row (a property, a variable) is not "
+        "supported"
+    )
+
+
+def _dynamic_label_names(label, params):
+    """The names a `$(expr)` label stands for, as a list."""
+    value = _dynamic_name_value(label.expression, params, "label")
+    names = value if isinstance(value, list) else [value]
+    if not names and isinstance(value, list):
+        raise TypeError("InvalidArgumentType: a dynamic label is a string or a list of strings, got an empty list")
+    for name in names:
+        if not isinstance(name, str) or name == "":
+            got = "null" if name is None else ("an empty string" if name == "" else type(name).__name__)
+            raise TypeError(f"InvalidArgumentType: a dynamic label is a non-empty string or a list of them, got {got}")
+    return names
+
+
+def _bind_dynamic_names(cypher_query, params):
+    """The query with each dynamic label (`n:$(expr)`, in a pattern, SET or REMOVE) written as the label names its
+    expression holds and each `n[expr]` target of a SET or REMOVE as the property `n.<key>` (4.8.0); `cypher_query`
+    itself when the text has none. The parsed tree is cached: it is copied, never changed."""
+    if not getattr(cypher_query, "dynamic_names", False):
+        return cypher_query
+
+    def names_of(items, node_kind):
+        out, any_mode = [], False
+        for item in items:
+            if isinstance(item, ast.DynamicLabel):
+                names = _dynamic_label_names(item, params)
+                any_mode = any_mode or (item.mode == "any" and len(names) > 1)
+                out.extend(names)
+            else:
+                out.append(item)
+        return out, any_mode
+
+    def key_of(subscript):
+        value = _dynamic_name_value(subscript.index, params, "property key")
+        if not isinstance(value, str):
+            got = "null" if value is None else type(value).__name__
+            raise TypeError(f"InvalidArgumentType: a dynamic property key is a string, got {got}")
+        return ast.PropertyReference(variable=subscript.expression.name, property_name=value)
+
+    def bind(node):
+        cls = type(node)
+        if cls in _WALK_LEAVES:
+            return node
+        if cls is ast.NodePattern and any(isinstance(l, ast.DynamicLabel) for l in node.labels):
+            labels, any_mode = names_of(node.labels, "node")
+            if any_mode and len(node.labels) > 1:
+                raise SyntaxError("UnsupportedFeature: `$any(...)` next to other labels in one pattern")
+            return dataclasses.replace(node, labels=labels, labels_or=node.labels_or or any_mode)
+        if cls is ast.RelationshipPattern and any(isinstance(t, ast.DynamicLabel) for t in node.types):
+            types, _ = names_of(node.types, "relationship")
+            return dataclasses.replace(node, types=types)
+        if cls is ast.SetItem:
+            expression, value = node.expression, node.value
+            if isinstance(expression, ast.SubscriptExpression):
+                expression = key_of(expression)
+            if isinstance(value, list) and any(isinstance(v, ast.DynamicLabel) for v in value):
+                value = names_of(value, "set")[0]
+            elif not isinstance(value, list):
+                value = bind(value)
+            if expression is not node.expression or value is not node.value:
+                return dataclasses.replace(node, expression=expression, value=value)
+            return node
+        if cls is ast.RemoveItem:
+            expression, label = node.expression, node.label
+            if isinstance(expression, ast.SubscriptExpression):
+                expression = key_of(expression)
+            if isinstance(label, list) and any(isinstance(v, ast.DynamicLabel) for v in label):
+                label = names_of(label, "remove")[0]
+            if expression is not node.expression or label is not node.label:
+                return dataclasses.replace(node, expression=expression, label=label)
+            return node
+        names = _dataclass_field_names(cls)
+        if names:
+            changes = {}
+            for name in names:
+                value = getattr(node, name)
+                if type(value) in _WALK_LEAVES:
+                    continue
+                new_value = bind(value)
+                if new_value is not value:
+                    changes[name] = new_value
+            if changes and cls is ast.CypherQuery:
+                changes.update(param_clash=None, param_twin=None)  # notes about the tree that was copied
+            return dataclasses.replace(node, **changes) if changes else node
+        if cls in _WALK_SEQUENCES:
+            items = [bind(item) for item in node]
+            return node if all(new is old for new, old in zip(items, node)) else cls(items)
+        if cls is dict:
+            bound = {key: bind(item) for key, item in node.items()}
+            return node if all(bound[key] is item for key, item in node.items()) else bound
+        return node
+
+    bound = bind(cypher_query)
+    if bound is not cypher_query:
+        bound = dataclasses.replace(bound, dynamic_names=False)
+    return bound
+
+
 def _has_star_with_items(q) -> bool:
     """A `WITH *, expr AS name` anywhere in `q`, its UNION branches, chained queries or `CALL { }` bodies."""
     for part in q.query_parts:
@@ -7773,6 +7894,7 @@ def _translate_to_sql(cypher_query, params, engine, procedures) -> SQLQuery:
     # than at each of the five SQLQuery construction sites, where it would be
     # forgotten by the sixth (spec 227).
     cypher_query = _bind_pattern_param_maps(cypher_query, params)
+    cypher_query = _bind_dynamic_names(cypher_query, params)
     cypher_query = _lower_with_star_items(cypher_query)
     cypher_query = yield_where_as_with(cypher_query)
     cypher_query, params = _isolate_colliding_parameters(cypher_query, params)

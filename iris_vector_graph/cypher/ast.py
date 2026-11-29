@@ -69,6 +69,15 @@ class NodePattern:
     properties_param: Optional[str] = None
 
 
+@dataclass(slots=True)
+class DynamicLabel:
+    """`$(expr)`, `$all(expr)` or `$any(expr)` where a label or relationship type is written (4.8.0): the translator
+    replaces it with the name or names the expression holds, before anything reads the pattern."""
+
+    expression: Any
+    mode: str = "all"  # `any`: a node has one of the names (a list's); `all`: it has every one
+
+
 # Relationship type the parser gives a variable-length pattern whose interval is
 # empty (`*2..1`): no edge carries it, so the pattern matches nothing.
 EMPTY_INTERVAL_TYPE = "__ivg_empty_hop_interval__"
@@ -515,6 +524,8 @@ class CypherQuery:
     param_twin: Optional["CypherQuery"] = field(default=None, compare=False, repr=False)
     # True when a pattern anywhere in the text takes a parameter as its property map (`CREATE (n:L $props)`).
     pattern_param_maps: bool = field(default=False, compare=False, repr=False)
+    # True when the text has a dynamic label `$(expr)` or a dynamic property key `n[expr]` in a SET or REMOVE.
+    dynamic_names: bool = field(default=False, compare=False, repr=False)
 
     def __post_init__(self):
         if not self.query_parts and not self.procedure_call and not self.return_clause:

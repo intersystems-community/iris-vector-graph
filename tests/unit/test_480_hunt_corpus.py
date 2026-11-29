@@ -91,12 +91,10 @@ TRANSLATE_CASES = [
     # a type predicate, `||`, parameters as pattern properties, a semicolon, OPTIONAL CALL, or exists(pattern)
     ("scoped-call", "MATCH (n:X) CALL (n) { MATCH (n)-[:R]->(m) RETURN m } RETURN n, m", {}),
     ("count-collect-subquery", "MATCH (n:X) WHERE COUNT { (n)-[:R]->() } > 1 RETURN n", {}),
-    ("dynamic-label", "MATCH (n:$($label)) RETURN n", {"label": "X"}),
     ("namespaced-function", "RETURN a.b.c(1) AS v", {}),
     ("param-properties", "MATCH (n:X $p) RETURN n", {"p": {"a": 1}}),
     ("optional-call", "OPTIONAL CALL db.labels() YIELD label RETURN label", {}),
     ("foreach-binding", "MATCH (n:X) FOREACH (x IN [1, 2] | SET n.v = x)", {}),
-    ("set-dynamic-property", "MATCH (n:X) SET n[$k] = $v", {"k": "a", "v": 1}),
     ("pattern-expression", "MATCH (p:P) WHERE exists((p)-[:R]->()) RETURN p", {}),
 ]
 

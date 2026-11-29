@@ -332,3 +332,74 @@ def test_an_operand_the_type_predicate_cannot_decide_is_a_named_error():
 def test_a_malformed_type_predicate_is_a_parse_error(q):
     with pytest.raises(CypherParseError):
         parse_query(q)
+
+
+# --- 6. dynamic labels and dynamic property keys ----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "dynamic, params, plain",
+    [
+        ("MATCH (n:$($label)) RETURN n.id AS i", {"label": "X"}, "MATCH (n:X) RETURN n.id AS i"),
+        ("MATCH (n:$($a + $b)) RETURN n.id AS i", {"a": "X", "b": "Y"}, "MATCH (n:XY) RETURN n.id AS i"),
+        ("MATCH (n:$('X')) RETURN n.id AS i", {}, "MATCH (n:X) RETURN n.id AS i"),
+        ("MATCH (n:$($labels)) RETURN n.id AS i", {"labels": ["X", "Y"]}, "MATCH (n:X:Y) RETURN n.id AS i"),
+        ("MATCH (n:$all($labels)) RETURN n.id AS i", {"labels": ["X", "Y"]}, "MATCH (n:X:Y) RETURN n.id AS i"),
+        ("MATCH (n:$any($labels)) RETURN n.id AS i", {"labels": ["X", "Y"]}, "MATCH (n:X|Y) RETURN n.id AS i"),
+        ("MATCH (n:Z:$($label)) RETURN n.id AS i", {"label": "X"}, "MATCH (n:Z:X) RETURN n.id AS i"),
+        ("MATCH (n:$($label) {k: 1}) RETURN n.id AS i", {"label": "X"}, "MATCH (n:X {k: 1}) RETURN n.id AS i"),
+        ("MATCH (a:X)-[r:$($t)]->(b) RETURN b.id AS i", {"t": "R"}, "MATCH (a:X)-[r:R]->(b) RETURN b.id AS i"),
+        ("CREATE (n:$($label) {k: 1})", {"label": "X"}, "CREATE (n:X {k: 1})"),
+        ("CREATE (n:$($labels))", {"labels": ["X", "Y"]}, "CREATE (n:X:Y)"),
+        ("MERGE (n:$($label) {k: 1})", {"label": "X"}, "MERGE (n:X {k: 1})"),
+        ("MATCH (n:X) SET n:$($label)", {"label": "Y"}, "MATCH (n:X) SET n:Y"),
+        ("MATCH (n:X) SET n:$($labels)", {"labels": ["Y", "Z"]}, "MATCH (n:X) SET n:Y:Z"),
+        ("MATCH (n:X) REMOVE n:$($label)", {"label": "Y"}, "MATCH (n:X) REMOVE n:Y"),
+        ("MATCH (n:X) SET n[$k] = $v", {"k": "a", "v": 1}, "MATCH (n:X) SET n.a = $v"),
+        ("MATCH (n:X) SET n['a'] = 1", {}, "MATCH (n:X) SET n.a = 1"),
+        ("MATCH (n:X) SET n[$p + 'z'] = $v, n.b = 2", {"p": "a", "v": 1}, "MATCH (n:X) SET n.az = $v, n.b = 2"),
+        ("MATCH (n:X) REMOVE n[$k]", {"k": "a"}, "MATCH (n:X) REMOVE n.a"),
+    ],
+)
+def test_a_dynamic_name_is_the_name_its_parameter_holds(dynamic, params, plain):
+    assert _sql(dynamic, params) == _sql(plain, params)
+
+
+def test_a_dynamic_name_of_a_second_run_follows_the_second_runs_parameter():
+    """The parsed tree is cached by its text; a name bound for one run must not stay in it."""
+    q = "MATCH (n:$($label)) RETURN n.id AS i"
+    assert _sql(q, {"label": "X"}) == _sql("MATCH (n:X) RETURN n.id AS i")
+    assert _sql(q, {"label": "Y"}) == _sql("MATCH (n:Y) RETURN n.id AS i")
+    assert _sql(q, {"label": "X"}) == _sql("MATCH (n:X) RETURN n.id AS i")
+
+
+@pytest.mark.parametrize("q, params, message", [
+    ("MATCH (n:$($label)) RETURN n", {}, "MissingParameter"),
+    ("MATCH (n:$($label)) RETURN n", {"label": None}, "InvalidArgumentType: a dynamic label"),
+    ("MATCH (n:$($label)) RETURN n", {"label": 7}, "InvalidArgumentType: a dynamic label"),
+    ("MATCH (n:$($label)) RETURN n", {"label": ""}, "InvalidArgumentType: a dynamic label"),
+    ("MATCH (n:$($label)) RETURN n", {"label": ["X", 1]}, "InvalidArgumentType: a dynamic label"),
+    ("MATCH (n:X) SET n[$k] = 1", {"k": None}, "InvalidArgumentType: a dynamic property key"),
+    ("MATCH (n:X) SET n[$k] = 1", {"k": 3}, "InvalidArgumentType: a dynamic property key"),
+    ("MATCH (n:X) SET n[$k] = 1", {}, "MissingParameter"),
+    ("MATCH (n:X) SET n:$($label)", {"label": ["A", ""]}, "InvalidArgumentType: a dynamic label"),
+    ("MATCH (n:X) WITH n.k AS key SET n[key] = 1", {}, "UnsupportedFeature: a dynamic property key"),
+    ("MATCH (n:X) SET n[n.k] = 1", {}, "UnsupportedFeature: a dynamic property key"),
+    ("MATCH (n:X) MATCH (m:$(n.l)) RETURN m", {}, "UnsupportedFeature: a dynamic label"),
+    ("UNWIND $rows AS row CREATE (n:$(row.l))", {"rows": []}, "UnsupportedFeature: a dynamic label"),
+])
+def test_a_dynamic_name_that_is_not_a_string_known_at_translation_is_a_named_error(q, params, message):
+    with pytest.raises((SyntaxError, TypeError, KeyError, ValueError), match=message):
+        _translate(q, params)
+
+
+@pytest.mark.parametrize("q", ["MATCH (n:$) RETURN n", "MATCH (n:$()) RETURN n", "MATCH (n:$($a) RETURN n",
+                               "MATCH (n:X) SET n[] = 1", "MATCH (n:X) SET n[1..2] = 1", "MATCH (n:X) SET n[$k]:L"])
+def test_a_malformed_dynamic_name_is_a_parse_error(q):
+    with pytest.raises(CypherParseError):
+        parse_query(q)
+
+
+def test_a_dynamic_property_key_is_read_as_the_key_its_parameter_holds():
+    assert _sql("MATCH (n:X) RETURN n[$k] AS v", {"k": "a"})
+    assert _sql("MATCH (n:X) WHERE n[$k] = 1 RETURN n.id AS i", {"k": "a"})
