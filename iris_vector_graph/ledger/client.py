@@ -332,7 +332,13 @@ class GraphLedger:
             raise from_commit_error(resp)
 
     def meta(self) -> Dict[str, Any]:
-        return self._call_json("Meta")
+        resp = self._call_json("Meta")
+        if not resp.get("ok", False):
+            # a Meta that was refused is not a ledger that was never enabled (spec 265 FR-014)
+            raise LedgerVerificationReadError(
+                f"could not read the ledger's state (Meta): {resp.get('error')}: {resp.get('reason')}"
+            )
+        return resp
 
     def head(self) -> RevisionInfo:
         resp = self._call_json("Head")
@@ -582,8 +588,15 @@ class GraphLedger:
                 row = tuple(fetched) if fetched is not None else None
             finally:
                 cur.close()
-        except Exception:
-            row = None
+        except Exception as e:
+            # 4.7.2 answered zero counters here: a failed read of the statistics read as a ledger that had done nothing
+            raise LedgerVerificationReadError(
+                f"could not read the ledger's statistics: {type(e).__name__}: {e}"
+            ) from e
+        if row is None and counters.state != "never-enabled":
+            raise LedgerVerificationReadError(
+                f"could not read the ledger's statistics: the ledger is {counters.state} and has no statistics record"
+            )
         if row:
             counters.commits_ok = int(row[0] or 0)
             counters.replays_idem = int(row[1] or 0)
@@ -707,6 +720,11 @@ class GraphLedger:
     def redaction_in_progress(self) -> Optional[Dict[str, Any]]:
         """The marker of an unfinished redaction (``target_sha256``, ``started_ms``), or None."""
         resp = self._call_json("InProgress", cls=REDACT_CLASS)
+        if not resp.get("ok", False):
+            # "no marker" is an answer; a read that was refused is not one (spec 265 FR-014)
+            raise LedgerVerificationReadError(
+                f"could not read the redaction marker (InProgress): {resp.get('error')}: {resp.get('reason')}"
+            )
         return resp if resp.get("in_progress") else None
 
     def _refuse_while_redacting(self) -> None:
@@ -724,7 +742,11 @@ class GraphLedger:
         seq = self._seq_of(revision_id)
         info = fetch_revision_info(self._engine.conn, self._schema(), seq)
         if info is None:
-            raise UnknownRevisionError(f"unknown revision {revision_id}")
+            # the ledger knows the revision's seq, so its row is missing: a failed read, not an unknown revision
+            raise LedgerVerificationReadError(
+                f"could not read the revision row of {revision_id} (seq {seq}): the ledger knows the revision and the "
+                "table has no row for it"
+            )
         records = list(iter_records_sql(self._engine.conn, self._schema(), seq, seq))
         return Revision(info=info, records=records)
 
@@ -762,6 +784,20 @@ class GraphLedger:
             iter_records_sql(self._engine.conn, self._schema(), 1, seq), bound=None, stream=False
         )
         return export_ndjson(state, path)
+
+    def unreadable_items(self) -> List[Dict[str, Any]]:
+        """What the ledger holds as unreadable now (spec 265): one dict per item, ``kind`` (``node`` or ``rel``), ``id``
+        (the node id, or the relationship's tuple as canonical JSON), ``attr`` (``""`` the node or relationship,
+        ``"labels"``, ``"prop:<key>"``, ``"qual:<key>"``), ``seq`` (the revision that marked it) and the ``reason`` and
+        ``detail`` of that mark. The live tables show these items as absent; this is where to look for them."""
+        try:
+            raw = self._call("UnreadableItems")
+            items = json.loads(raw)
+        except Exception as e:
+            raise LedgerVerificationReadError(f"could not read the unreadable items: {type(e).__name__}: {e}") from e
+        if not isinstance(items, list):
+            raise LedgerVerificationReadError(f"could not read the unreadable items: the server answered {raw[:200]!r}")
+        return items
 
     def verify(self, *, adopt: bool = False, actor: str = "system:ledger-verify", anchor=None):
         """Check the history against itself (the hash chain) and the store against the history (the replay).

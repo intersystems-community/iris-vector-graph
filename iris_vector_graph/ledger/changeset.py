@@ -32,6 +32,10 @@ RESERVED_PROPERTIES = frozenset({"id", "__graph"})
 
 ACTOR_TYPES = ("human", "agent", "system", "ingest")
 
+#: Why an item could not be read (spec 265 FR-012): a small closed set. The reason is metadata kept with the record;
+#: it is not part of the state, the diff or the state root, so two reasons for one item are one state.
+UNREADABLE_REASONS = ("error", "timeout", "refused", "unavailable")
+
 
 @dataclass(frozen=True)
 class OpRef:
@@ -285,6 +289,64 @@ class Changeset:
         self._add({"op": "remove_qual", "ref": _rel_ref(ref, stmt_id), "key": str(key)})
         return self
 
+    # -- "could not look" (spec 265 story 2) -----------------------------------
+
+    def _mark(self, item: str, reason: str, detail: Optional[str], **fields: Any) -> "Changeset":
+        idx = self._next_index
+        if reason not in UNREADABLE_REASONS:
+            raise ChangesetOperationError(
+                idx, f"unknown_unreadable_reason: {reason!r}; one of {', '.join(UNREADABLE_REASONS)}"
+            )
+        if detail is not None and not isinstance(detail, str):
+            raise ChangesetOperationError(idx, f"detail must be text, got {type(detail).__name__}")
+        op: Dict[str, Any] = {"op": "mark_unreadable", "item": item, **fields, "reason": reason}
+        if detail is not None:
+            op["detail"] = detail
+        self._add(op)
+        return self
+
+    def mark_node_unreadable(self, node_id: str, reason: str, detail: Optional[str] = None) -> "Changeset":
+        """The node could not be read: not its labels, not its properties, not whether it exists. The live tables
+        then hold no row of it (they hold values only); a node with live relationships is refused."""
+        return self._mark("node", reason, detail, id=str(node_id))
+
+    def mark_labels_unreadable(self, node_id: str, reason: str, detail: Optional[str] = None) -> "Changeset":
+        """The node's label set could not be read. An ``upsert_node`` that names labels resolves it."""
+        return self._mark("labels", reason, detail, id=str(node_id))
+
+    def mark_property_unreadable(
+        self, node_id: str, key: str, reason: str, detail: Optional[str] = None
+    ) -> "Changeset":
+        """The property could not be read: not a value, not the empty string, not absent."""
+        _check_reserved(str(key), self._next_index)
+        return self._mark("prop", reason, detail, id=str(node_id), key=str(key))
+
+    def mark_relationship_unreadable(
+        self,
+        source: str,
+        rel_type: str,
+        target: str,
+        reason: str,
+        detail: Optional[str] = None,
+        graph: Optional[str] = None,
+    ) -> "Changeset":
+        """Whether the relationship exists, and its qualifiers, could not be read. Named by its tuple."""
+        return self._mark("rel", reason, detail, tuple=_tuple_wire((source, rel_type, target, graph)))
+
+    def mark_qualifier_unreadable(
+        self,
+        ref: Optional[RelRefLike] = None,
+        key: str = "",
+        reason: str = "error",
+        detail: Optional[str] = None,
+        *,
+        stmt_id: Optional[str] = None,
+    ) -> "Changeset":
+        """One qualifier of a live relationship could not be read."""
+        if not key:
+            raise ValueError("qualifier key is required")
+        return self._mark("qual", reason, detail, ref=_rel_ref(ref, stmt_id), key=str(key))
+
     # -- validation / serialization -------------------------------------------
 
     def validate(self) -> None:
@@ -390,4 +452,11 @@ def canonical_dumps(obj: Any) -> str:
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
-__all__ = ["Changeset", "OpRef", "RESERVED_PROPERTIES", "ACTOR_TYPES", "canonical_dumps"]
+__all__ = [
+    "Changeset",
+    "OpRef",
+    "RESERVED_PROPERTIES",
+    "ACTOR_TYPES",
+    "UNREADABLE_REASONS",
+    "canonical_dumps",
+]

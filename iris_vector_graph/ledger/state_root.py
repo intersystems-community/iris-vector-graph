@@ -32,7 +32,8 @@ BUCKET_LEVELS = 4
 
 #: The export format this module reads (spec 263).
 EXPORT_FORMAT = "ivg-ledger-export"
-EXPORT_VERSIONS = (1,)
+#: Version 2 is a file that carries items that could not be read (spec 265 FR-015); version 1 is every other file.
+EXPORT_VERSIONS = (1, 2)
 
 
 class _Unreadable:
@@ -305,10 +306,17 @@ def state_root_hex(nodes: Mapping[str, Any], rels: Mapping[RelKey, Any]) -> str:
 
 def _plain_of(state) -> Tuple[Dict[str, Tuple[List[str], Dict[str, str]]], Dict[RelKey, Dict[str, str]]]:
     """A GraphState as the export lists it: one node per id (graphs merged), a relationship per tuple."""
-    nodes = {nid: (sorted(ns.labels), dict(ns.props)) for nid, ns in state.blind_nodes().items()}
-    rels: Dict[RelKey, Dict[str, str]] = {}
+    nodes: Dict[str, Any] = {}
+    for nid, ns in state.blind_nodes().items():
+        if ns.unreadable:
+            nodes[nid] = UNREADABLE
+        else:
+            nodes[nid] = (UNREADABLE if ns.labels_unreadable else sorted(ns.labels), dict(ns.props))
+    rels: Dict[RelKey, Any] = {}
     for st in state.statements.values():
         rels[(st.s, st.p, st.o, st.graph)] = dict(st.quals)
+    for t in state.unreadable_rels:
+        rels[t] = UNREADABLE
     return nodes, rels
 
 
@@ -391,40 +399,33 @@ class StateRootTracker:
             known = self.state.statements.get(record.entity_id)
             if known is not None:
                 self._rels.add(known.tuple)
+            elif record.entity_id.startswith("{"):
+                # a relationship named by its tuple: a mark on one that was not live, or a delete that resolves it
+                self._rels.add(_parse_tuple(record.entity_id))
+            elif record.is_unreadable_mark and record.attr == "" and record.prior:
+                self._rels.add(_parse_tuple(record.prior))
             if record.op == "create_rel":
                 self._rels.add(_parse_tuple(record.new))
         self.state.apply(record)
 
-    def _blind_node(self, nid: str):
-        state = self.state
-        base = state.nodes.get(nid)
-        if nid not in state._named_ids:
-            return base
-        labels = set(base.labels) if base else set()
-        props = dict(base.props) if base else {}
-        found = base is not None
-        for (_g, gid), ns in sorted(state.graph_nodes.items()):
-            if gid == nid:
-                found = True
-                labels |= ns.labels
-                for k, v in ns.props.items():
-                    props.setdefault(k, v)
-        return _Merged(labels, props) if found else None
-
     def _refresh(self) -> None:
         for nid in self._nodes:
-            ns = self._blind_node(nid)
+            ns = self.state.blind_node(nid)
             if ns is None:
                 self.tree.remove_node(nid)
+            elif ns.unreadable:
+                self.tree.set_node_unreadable(nid)
             else:
-                self.tree.set_node(nid, sorted(ns.labels), ns.props)
+                self.tree.set_node(nid, UNREADABLE if ns.labels_unreadable else sorted(ns.labels), ns.props)
         for t in self._rels:
             sid = self.state.stmt_for_tuple(t)
             st = self.state.statements.get(sid) if sid is not None else None
-            if st is None:
-                self.tree.remove_rel(t)
-            else:
+            if st is not None:
                 self.tree.set_rel(t, st.quals)
+            elif t in self.state.unreadable_rels:
+                self.tree.set_rel_unreadable(t)
+            else:
+                self.tree.remove_rel(t)
         self._nodes.clear()
         self._rels.clear()
 
@@ -434,12 +435,6 @@ class StateRootTracker:
 
     def root_hex(self) -> str:
         return self.root().hex()
-
-
-class _Merged:
-    def __init__(self, labels, props):
-        self.labels = labels
-        self.props = props
 
 
 __all__ = [

@@ -166,6 +166,10 @@ ClassMethod Adopt(pItems As %DynamicArray, pSeq As %Integer, pSchema As %String,
         Set tG = ##class(Graph.KG.Ledger).MetaGet(tItem, "graph", "")
         Set tPrior = $Select(tItem.%IsDefined("prior") && (tItem.%GetTypeOf("prior") '= "null"): "S" _ tItem.%Get("prior"), 1: "N")
         Set tNew = $Select(tItem.%IsDefined("new") && (tItem.%GetTypeOf("new") '= "null"): "S" _ tItem.%Get("new"), 1: "N")
+        // spec 265: the difference resolves an item the ledger holds as unreadable (a live value where it says it
+        // could not be read): the record says so, and the item is no longer unreadable
+        Set tResolves = tItem.%IsDefined("prior_unreadable") && tItem.%Get("prior_unreadable")
+        Set tFlags = "adoption" _ $Select(tResolves: ",prior_unreadable", 1: "")
         If tOp = "create_rel" {
             Set tT = {}.%FromJSON($Extract(tNew, 2, *))
             Set tS = ##class(Graph.KG.Ledger).MetaGet(tT, "s", ""), tP = ##class(Graph.KG.Ledger).MetaGet(tT, "p", "")
@@ -173,7 +177,8 @@ ClassMethod Adopt(pItems As %DynamicArray, pSeq As %Integer, pSchema As %String,
             Set tStmt = $Get(^IVG.Ledger("tuple", tS, tP, tO, ##class(Graph.KG.Ledger).GKey(tTG)), "")
             If tStmt = "" Set tStmt = ##class(Graph.KG.LedgerApply).AllocStmt(pSeq, tS, tP, tO, tTG, .pFirst, .pLast)
             Set tStmtByTuple(tS, tP, tO, ##class(Graph.KG.Ledger).GKey(tTG)) = tStmt
-            Do ##class(Graph.KG.LedgerApply).Rec(.pRecords, "create_rel", "rel", tStmt, "", "N", tNew, tTG, "adoption")
+            If tResolves Do ##class(Graph.KG.LedgerApply).KillRelUnread(tS, tP, tO, tTG)
+            Do ##class(Graph.KG.LedgerApply).Rec(.pRecords, "create_rel", "rel", tStmt, "", "N", tNew, tTG, tFlags)
             Continue
         }
         If tOp = "delete_rel" {
@@ -182,7 +187,7 @@ ClassMethod Adopt(pItems As %DynamicArray, pSeq As %Integer, pSchema As %String,
                 Kill ^IVG.Ledger("tuple", $ListGet(tRow, 1), $ListGet(tRow, 2), $ListGet(tRow, 3), ##class(Graph.KG.Ledger).GKey($ListGet(tRow, 4)))
                 Set ^IVG.Ledger("stmt", tId) = $ListBuild($ListGet(tRow, 1), $ListGet(tRow, 2), $ListGet(tRow, 3), $ListGet(tRow, 4), $ListGet(tRow, 5), pSeq)
             }
-            Do ##class(Graph.KG.LedgerApply).Rec(.pRecords, "delete_rel", "rel", tId, "", tPrior, "N", tG, "adoption")
+            Do ##class(Graph.KG.LedgerApply).Rec(.pRecords, "delete_rel", "rel", tId, "", tPrior, "N", tG, tFlags)
             Continue
         }
         If (tKind = "rel") && ((tOp = "set_qual") || (tOp = "remove_qual")) {
@@ -195,7 +200,17 @@ ClassMethod Adopt(pItems As %DynamicArray, pSeq As %Integer, pSchema As %String,
                 If tId = "" Return ##class(Graph.KG.Ledger).Err("failed_op", "adoption qualifier change names an unknown relationship", "", tI)
             }
         }
-        Do ##class(Graph.KG.LedgerApply).Rec(.pRecords, tOp, tKind, tId, tAttr, tPrior, tNew, tG, "adoption")
+        If tResolves {
+            If tKind = "node" {
+                If tOp = "create_node" { Do ##class(Graph.KG.LedgerApply).KillNodeUnread(tId) }
+                ElseIf tOp = "add_label" { Do ##class(Graph.KG.LedgerApply).KillNodeUnread(tId, "labels") }
+                ElseIf tOp = "set_prop" { Do ##class(Graph.KG.LedgerApply).KillNodeUnread(tId, "p:" _ tAttr) }
+            } ElseIf (tKind = "rel") && (tOp = "set_qual") {
+                Set tRow = $Get(^IVG.Ledger("stmt", tId), "")
+                If tRow '= "" Do ##class(Graph.KG.LedgerApply).KillRelUnread($ListGet(tRow, 1), $ListGet(tRow, 2), $ListGet(tRow, 3), $ListGet(tRow, 4), "q:" _ tAttr)
+            }
+        }
+        Do ##class(Graph.KG.LedgerApply).Rec(.pRecords, tOp, tKind, tId, tAttr, tPrior, tNew, tG, tFlags)
     }
     Return ""
 }
