@@ -46,18 +46,12 @@ def _statements(cypher: str, params: dict):
     return list(zip(sqls, plists))
 
 
-# 4.7.1 already binds `> $v` once where the SQL names it three times (the NaN decomposition of a range, repeated by
-# `any` and by a list comprehension over `nodes(p)`), whatever the property: measured on 6768c109 with `m.id > $v` too.
-# Not the number rule's; strict, so the case turns red the day it is fixed.
-PRE_EXISTING = {("path-comprehension", "> $v"), ("path-predicate", "> $v")}
+# `> $v` over `nodes(p)` (the NaN decomposition of a range, repeated by `any` and a list comprehension) bound once where
+# the SQL names it three times at 4.7.1; the 4.8.0 parameter-marker fix (fix-480-params) binds every marker, so no case is
+# an expected failure any more.
 
 
-def _case(shape, flt):
-    marks = [pytest.mark.xfail(strict=True, reason="range over a $parameter binds once for several markers (4.7.1)")]
-    return pytest.param(shape, flt, marks=marks if (shape, flt) in PRE_EXISTING else [])
-
-
-@pytest.mark.parametrize("shape,flt", [_case(s, f) for s in SHAPES for f in FILTERS])
+@pytest.mark.parametrize("shape,flt", [(s, f) for s in SHAPES for f in FILTERS])
 def test_every_marker_has_a_parameter(shape, flt):
     cypher = SHAPES[shape].format(f=flt)
     for sql, params in _statements(cypher, {"v": 42}):
