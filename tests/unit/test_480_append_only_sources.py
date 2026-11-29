@@ -188,3 +188,32 @@ def test_no_sql_procedure_in_the_package_writes_the_ledger():
             if re.search(r'(?:Set|Kill|Merge)\s+\^IVG\.Ledger|%Save\(\)|LedgerRedact|\.Commit\(|Graph\.KG\.Ledger\)\.(?:Commit|Seal)', body):
                 offenders.append((path.name, m.group(1)))
     assert offenders == []
+
+
+# --------------------------------------------------------------------------- #
+# a chain that lost its head's entry is never sealed over
+# --------------------------------------------------------------------------- #
+
+
+def _method_body(path: Path, name: str) -> str:
+    src = path.read_text(encoding="utf-8")
+    m = re.search(rf"^(?:Class)?Method {re.escape(name)}\(.*?^\}}", src, re.S | re.M)
+    assert m, f"{name} not found in {path.name}"
+    return m.group(0)
+
+
+def test_a_ledger_that_has_had_a_chain_is_not_one_that_needs_sealing():
+    body = _method_body(SRC / "Graph" / "KG" / "LedgerChain.cls", "NeedsSeal")
+    assert "..ChainDamaged()" in body, "NeedsSeal must leave a damaged chain alone"
+    damaged = _method_body(SRC / "Graph" / "KG" / "LedgerChain.cls", "ChainDamaged")
+    assert '"meta", "chained"' in damaged and '"chain", tHead' in damaged
+
+
+def test_the_seal_the_commit_and_the_redaction_refuse_a_damaged_chain_before_writing():
+    chain = SRC / "Graph" / "KG" / "LedgerChain.cls"
+    assert "..ChainDamaged()" in _method_body(chain, "SealInLock")
+    assert "..ChainDamaged()" in _method_body(chain, "ChainRevision")
+    redact = _method_body(SRC / "Graph" / "KG" / "LedgerRedact.cls", "Redact")
+    assert redact.index("ChainDamaged()") < redact.index("NeedsSeal()") < redact.index("..Batch("), (
+        "the redaction must refuse before the seal and before any record is tombstoned"
+    )

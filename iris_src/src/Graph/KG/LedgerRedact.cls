@@ -213,6 +213,9 @@ ClassMethod Redact(pGraph As %String = "", pPrefix As %String = "", pSeparator A
 
     // Spec 265: seal a ledger written before 4.8.0 before any record is tombstoned, so its chain is computed over the
     // records as they were committed. Its own transaction (a redaction refuses an open one, above).
+    // A chain that lost its head's entry is not sealed over (it would vouch for whatever the records hold now): refuse
+    // before any record is tombstoned.
+    If ##class(Graph.KG.LedgerChain).ChainDamaged() Return ##class(Graph.KG.LedgerChain).DamagedError()
     If ##class(Graph.KG.LedgerChain).NeedsSeal() {
         Set tSeal = {}.%FromJSON(##class(Graph.KG.LedgerChain).Seal(pActor))
         If 'tSeal.%Get("ok") Return tSeal.%ToJSON()
