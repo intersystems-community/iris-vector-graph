@@ -111,6 +111,17 @@ tests); a backtick name that is an identifier (``$`a` ``) is the plain parameter
   of its own). Not changed: a property map on a node in a one-pattern `EXISTS` (`(n)-->(:Y {k: 1})`) is still not
   applied to the match; write it as `WHERE`.
 
+- **A query that opens with `CALL p() YIELD ...` goes on to a writing clause, `UNWIND`, a second `CALL`, or
+  `UNION`.** `CALL ivg.neighbors('a') YIELD neighbor SET neighbor.seen = true` raised "Expected EOF, got SET" (only
+  `MATCH`, `WITH` and `OPTIONAL MATCH` were read after the call, and `UNION` never). `SET`, `REMOVE`, `DELETE`,
+  `DETACH DELETE`, `CREATE`, `MERGE`, `UNWIND`, `FOREACH` and `CALL {...}` now follow a `YIELD`, and a `UNION` joins
+  two calls or a call and a `MATCH`. The clause reads every name the call yields (the alias of a renamed one) and
+  nothing else; it is parsed as `YIELD x WITH x <clause>`, so the statements are those of that query (a `YIELD *` is
+  `WITH *`, and a `YIELD ... WHERE` filters first). Not covered: the same clauses after a call that follows a `MATCH`
+  (`MATCH (n) CALL p() YIELD x SET ...` still raises "Expected EOF, got SET"; the translation of that call and a
+  `WITH` after it joins the call's rows to the match by a path that is wrong, and is left alone), and a second
+  procedure call after the first (it parses, then raises "Undefined variable" for the first call's name).
+
 **Fixed: the revision ledger**
 
 - **A ledger enabled over edges that `BulkLoader.load_edges` wrote verifies `equal` when nobody has touched it.**

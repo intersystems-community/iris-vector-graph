@@ -389,3 +389,64 @@ def test_several_patterns_join_on_a_shared_variable(engs, route):
     _seed_exists(e)
     # c -> a -> b is two different edges; d's self-loop is one edge and cannot be both hops
     assert _ks(e, "MATCH (n:PF) WHERE EXISTS { (n)-->(m), (m)-->(o) } RETURN n.k") == ["c"]
+
+
+# --- call-yield-then-clause ----------------------------------------------------------------------------------------
+
+CALL_A = "CALL ivg.neighbors($src, null, 'out') YIELD neighbor"
+
+
+def _seed_call(e):
+    """a -> b, a -> c, b -> c; the neighbours of a are b and c, the neighbours of b are c."""
+    for k in "abc":
+        assert e.create_node(f"pf480_{k}", labels=["PF"], properties={"k": k})
+    assert e.create_edge("pf480_a", "PFR", "pf480_b")
+    assert e.create_edge("pf480_a", "PFR", "pf480_c")
+    assert e.create_edge("pf480_b", "PFR", "pf480_c")
+
+
+SRC = {"src": ["pf480_a"]}
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_set_after_call_yield_writes_the_yielded_nodes(engs, route):
+    e = engs[route]
+    _seed_call(e)
+    _run(e, f"{CALL_A} SET neighbor.seen = 1", SRC)
+    assert _run(e, "MATCH (n:PF) WHERE n.seen = 1 RETURN n.k ORDER BY n.k") == [["b"], ["c"]]
+    _run(e, f"{CALL_A} REMOVE neighbor.seen", SRC)
+    assert _run(e, "MATCH (n:PF) WHERE n.seen IS NOT NULL RETURN count(n)") == [[0]]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_create_and_merge_after_call_yield_use_the_yielded_names(engs, route):
+    e = engs[route]
+    _seed_call(e)
+    _run(e, f"{CALL_A} CREATE (:PFX {{k: neighbor}})", SRC)
+    assert _run(e, "MATCH (x:PFX) RETURN x.k ORDER BY x.k") == [["pf480_b"], ["pf480_c"]]
+    _run(e, f"{CALL_A} MERGE (:PFX {{k: neighbor}})", SRC)
+    assert _run(e, "MATCH (x:PFX) RETURN count(x)") == [[2]]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_delete_after_call_yield_deletes_the_yielded_nodes(engs, route):
+    e = engs[route]
+    _seed_call(e)
+    _run(e, f"{CALL_A} DETACH DELETE neighbor", SRC)
+    assert _run(e, "MATCH (n:PF) RETURN n.k") == [["a"]]
+    assert _run(e, "MATCH (:PF)-[r:PFR]->() RETURN count(r)") == [[0]]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_unwind_and_union_after_call_yield(engs, route):
+    e = engs[route]
+    _seed_call(e)
+    rows = _run(e, f"{CALL_A} UNWIND [1, 2] AS x RETURN neighbor, x ORDER BY neighbor, x", SRC)
+    assert rows == [["pf480_b", 1], ["pf480_b", 2], ["pf480_c", 1], ["pf480_c", 2]]
+    both = (
+        f"{CALL_A} RETURN neighbor AS v UNION ALL "
+        "CALL ivg.neighbors($other, null, 'out') YIELD neighbor RETURN neighbor AS v"
+    )
+    assert sorted(r[0] for r in _run(e, both, {**SRC, "other": ["pf480_b"]})) == ["pf480_b", "pf480_c", "pf480_c"]
+    dedup = both.replace("UNION ALL", "UNION")
+    assert sorted(r[0] for r in _run(e, dedup, {**SRC, "other": ["pf480_b"]})) == ["pf480_b", "pf480_c"]

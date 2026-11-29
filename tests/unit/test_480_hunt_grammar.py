@@ -44,9 +44,9 @@ ROOT_CAUSES = [
         "WITH 5 AS s MATCH (c:L) SET c.v = s * 2",
     ),
     (
-        "call-yield-then-clause",
+        "call-yield-then-write-after-match",
         "parse error",
-        "CALL ivg.neighbors('a') YIELD neighbor SET neighbor.seen = true",
+        "MATCH (n) CALL ivg.neighbors('a') YIELD neighbor SET neighbor.seen = true",
     ),
     (
         "relationships-of-carried-path",

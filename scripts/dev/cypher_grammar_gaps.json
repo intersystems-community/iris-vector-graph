@@ -28,20 +28,6 @@
   "note": ""
  },
  {
-  "id": "call-yield-then-clause",
-  "kind": "root-cause",
-  "classification": "parse error",
-  "rank": 4,
-  "stage": "PARSE",
-  "message": "Expected EOF, got (SET|CREATE|MERGE|DELETE|DETACH|REMOVE|UNWIND|CALL|UNION)",
-  "query": "\\bCALL \\S+\\(.*\\bYIELD\\b",
-  "tier": null,
-  "ext": false,
-  "title": "CALL ... YIELD must end the query or go on to MATCH/WITH/RETURN: SET, CREATE, MERGE, DELETE, REMOVE, UNWIND, CALL and UNION after it fail",
-  "witness": "CALL ivg.neighbors('a') YIELD neighbor SET neighbor.seen = true",
-  "note": ""
- },
- {
   "id": "relationships-of-carried-path",
   "kind": "root-cause",
   "classification": "unknown-variable-or-type-conflict",
@@ -109,6 +95,20 @@
   "ext": false,
   "title": "SET n.k = <expression of a scalar a WITH carried>: `WITH 5 AS s MATCH (c:L) SET c.v = s * 2` (a bare `= s` works)",
   "witness": "WITH 5 AS s MATCH (c:L) SET c.v = s * 2",
+  "note": ""
+ },
+ {
+  "id": "call-yield-then-write-after-match",
+  "kind": "root-cause",
+  "classification": "parse error",
+  "rank": 4,
+  "stage": "PARSE",
+  "message": "Expected EOF, got (SET|DELETE|DETACH|REMOVE|FOREACH)",
+  "query": "\\b(MATCH|UNWIND)\\b.*\\bCALL \\S+\\(.*\\bYIELD\\b",
+  "tier": null,
+  "ext": false,
+  "title": "MATCH ... CALL p() YIELD x, then SET, DELETE, DETACH DELETE or REMOVE: only a CALL that opens the query goes on to a writing clause (the in-query call joins its CTE to the rows by a path that is wrong for WITH too)",
+  "witness": "MATCH (n) CALL ivg.neighbors('a') YIELD neighbor SET neighbor.seen = true",
   "note": ""
  },
  {

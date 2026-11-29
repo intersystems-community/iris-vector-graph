@@ -1056,3 +1056,97 @@ def test_a_stray_comma_in_a_subquery_is_a_syntax_error(query):
 def test_what_several_patterns_cannot_yet_say_is_refused_not_ignored(query):
     with pytest.raises(SyntaxError, match="several patterns"):
         _translate(query)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# call-yield-then-clause: `CALL p() YIELD x SET ...` (also CREATE, MERGE, DELETE, DETACH DELETE, REMOVE, UNWIND, FOREACH,
+# CALL, and UNION) is `CALL p() YIELD x WITH x SET ...`: every yielded name is in scope for the clause, nothing else is.
+
+_HEAD = "CALL ivg.neighbors('a') YIELD neighbor"
+
+
+@pytest.mark.parametrize(
+    "clause",
+    [
+        "SET neighbor.seen = true",
+        "SET neighbor.a = 1 SET neighbor.b = 2 RETURN neighbor",
+        "SET neighbor += {a: 1}",
+        "REMOVE neighbor.k",
+        "REMOVE neighbor:Seen",
+        "DELETE neighbor",
+        "DETACH DELETE neighbor",
+        "CREATE (:T {k: neighbor})",
+        "CREATE (:T {k: neighbor})-[:R]->(:U {k: neighbor}) RETURN neighbor",
+        "MERGE (:T {k: neighbor})",
+        "MERGE (t:T {k: neighbor}) SET t.seen = true RETURN t.k AS k",
+        "UNWIND [1, 2] AS x RETURN neighbor, x",
+        "UNWIND [1, 2] AS x CREATE (:T {k: neighbor, i: x})",
+        "FOREACH (x IN [1, 2] | CREATE (:T {k: neighbor, i: x}))",
+    ],
+)
+def test_a_clause_after_call_yield_reads_the_yielded_names(clause):
+    _same_statement(f"{_HEAD} {clause}", {}, f"{_HEAD} WITH neighbor {clause}")
+
+
+@pytest.mark.parametrize(
+    "clause",
+    ["SET n2.seen = true", "DELETE n2", "CREATE (:T {k: n2})", "UNWIND [1] AS x RETURN n2, x"],
+)
+def test_a_clause_after_a_renamed_yield_reads_the_alias(clause):
+    head = "CALL ivg.neighbors('a') YIELD neighbor AS n2"
+    _same_statement(f"{head} {clause}", {}, f"{head} WITH n2 {clause}")
+
+
+@pytest.mark.parametrize("clause", ["SET neighbor.seen = true", "CREATE (:T {k: neighbor})", "DELETE neighbor"])
+def test_a_clause_after_a_filtered_yield_reads_the_filtered_names(clause):
+    where = "neighbor <> 'b'"
+    _same_statement(
+        f"CALL ivg.neighbors('a') YIELD neighbor WHERE {where} {clause}",
+        {},
+        f"CALL ivg.neighbors('a') YIELD neighbor WITH neighbor WHERE {where} {clause}",
+    )
+
+
+def test_a_clause_after_call_yield_star_reads_the_yielded_names():
+    q = parse_query("CALL ivg.neighbors('a') YIELD * SET neighbor.seen = true")
+    assert q.query_parts[0].with_clause.star is True and q.query_parts[0].clauses == []
+
+
+def test_the_clause_after_call_yield_is_the_part_after_a_with_of_the_yielded_names():
+    q = parse_query(f"{_HEAD} SET neighbor.seen = true")
+    assert len(q.query_parts) == 2
+    with_clause = q.query_parts[0].with_clause
+    assert [i.expression.name for i in with_clause.items] == ["neighbor"] and q.query_parts[0].clauses == []
+    assert isinstance(q.query_parts[1].clauses[0], ast.SetClause) or q.query_parts[1].clauses
+
+
+def test_a_match_after_call_yield_is_as_it_was():
+    q = parse_query(f"{_HEAD} MATCH (m {{id: neighbor}}) SET m.seen = true")
+    assert q.query_parts[0].with_clause is None and isinstance(q.query_parts[0].clauses[0], ast.MatchClause)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "CALL ivg.neighbors('a') YIELD neighbor SET",
+        "CALL ivg.neighbors('a') YIELD neighbor SET neighbor.seen",
+        "CALL ivg.neighbors('a') YIELD neighbor CREATE",
+        "CALL ivg.neighbors('a') YIELD neighbor DELETE",
+    ],
+)
+def test_a_bad_clause_after_call_yield_is_still_an_error(query):
+    with pytest.raises((CypherParseError, SyntaxError, ValueError)):
+        _translate(query)
+
+
+def test_a_variable_the_call_did_not_yield_is_not_in_scope_for_the_clause():
+    with pytest.raises((SyntaxError, ValueError), match="(?i)undefined|not defined|unknown"):
+        _translate(f"{_HEAD} CREATE (:T {{k: score}})")
+
+
+def test_union_follows_a_call_query():
+    q = parse_query(f"{_HEAD} RETURN neighbor AS v UNION CALL ivg.neighbors('b') YIELD neighbor RETURN neighbor AS v")
+    assert len(q.union_queries) == 1 and q.union_queries[0]["all"] is False
+    q = parse_query(f"{_HEAD} RETURN neighbor AS v UNION ALL MATCH (m) RETURN m.id AS v")
+    assert q.union_queries[0]["all"] is True
+    assert _translate(f"{_HEAD} RETURN neighbor AS v UNION ALL MATCH (m) RETURN m.id AS v").sql

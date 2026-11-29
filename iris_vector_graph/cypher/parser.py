@@ -38,6 +38,23 @@ class CypherParseError(Exception):
         return msg
 
 
+#: the clauses that may follow `CALL p(...) YIELD ...` at the start of a query
+_CLAUSE_AFTER_CALL_HEAD = frozenset(
+    {
+        TokenType.MATCH, TokenType.WITH, TokenType.UNWIND, TokenType.CREATE, TokenType.MERGE, TokenType.SET,
+        TokenType.DELETE, TokenType.DETACH, TokenType.REMOVE, TokenType.CALL, TokenType.FOREACH,
+    }
+)
+
+
+def _with_of_yielded(proc: ast.CypherProcedureCall) -> ast.WithClause:
+    """`WITH x, y` over the names a `CALL ... YIELD` binds (the alias of a renamed one), or `WITH *` after `YIELD *`."""
+    if proc.yield_star or not proc.yield_items:
+        return ast.WithClause(items=[], star=True)
+    names = [item[1] if isinstance(item, tuple) else item for item in proc.yield_items]
+    return ast.WithClause(items=[ast.ReturnItem(expression=ast.Variable(name)) for name in names])
+
+
 class Parser:
     """Base Recursive-Descent Parser for Cypher"""
 
@@ -268,7 +285,7 @@ class Parser:
             else:
                 proc = self.parse_procedure_call()
 
-                while self.peek().kind in (TokenType.MATCH, TokenType.WITH) or (
+                while self.peek().kind in _CLAUSE_AFTER_CALL_HEAD or (
                     self.peek().kind == TokenType.IDENTIFIER
                     and self.peek().value
                     and self.peek().value.upper() == "OPTIONAL"
@@ -281,6 +298,17 @@ class Parser:
                             query_parts.append(ast.QueryPart(clauses=[]))
                         query_parts[-1].with_clause = with_clause
                         query_parts.append(part)
+                    elif (
+                        not query_parts
+                        and proc.yield_where is None
+                        and self.peek().kind in _CLAUSE_AFTER_CALL_HEAD
+                        and self.peek().kind != TokenType.MATCH
+                    ):
+                        # `CALL p() YIELD x SET ...`: every yielded name is in scope for the clause, as in
+                        # `CALL p() YIELD x WITH x SET ...`, so it is that query (the translator builds the same
+                        # statements for it). A YIELD WHERE becomes the WITH in the translator (yield_where_as_with).
+                        query_parts.append(ast.QueryPart(clauses=[], with_clause=_with_of_yielded(proc)))
+                        query_parts.append(self.parse_query_part())
                     else:
                         query_parts.append(self.parse_query_part())
 
@@ -292,9 +320,15 @@ class Parser:
                 skip = self.parse_skip()
                 limit = self.parse_limit()
 
+                union_queries = []
+                while self.peek().kind == TokenType.UNION:
+                    self.eat()
+                    union_all = self.matches(TokenType.ALL)
+                    union_queries.append({"query": self._parse_union_branch(), "all": union_all})
+
                 self.expect(TokenType.EOF)
 
-                return ast.CypherQuery(
+                call_query = ast.CypherQuery(
                     query_parts=query_parts,
                     return_clause=return_clause,
                     order_by_clause=order_by,
@@ -307,6 +341,8 @@ class Parser:
                     # downstream could notice (spec 227 T071).
                     graph_context=graph_context,
                 )
+                call_query.union_queries = union_queries
+                return call_query
 
         # Parse first QueryPart (MATCH ...)
         query_parts.append(self.parse_query_part())
