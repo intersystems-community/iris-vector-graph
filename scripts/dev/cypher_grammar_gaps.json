@@ -406,34 +406,6 @@
   "note": ""
  },
  {
-  "id": "doubled-backtick-escape",
-  "kind": "root-cause",
-  "classification": "parse error",
-  "rank": 30,
-  "stage": "PARSE",
-  "message": "Expected|Unexpected",
-  "query": "`[^`\\s]*``",
-  "tier": null,
-  "ext": false,
-  "title": "A backtick doubled inside a delimited name: `a``b` as a label, property key, or after SET",
-  "witness": "MATCH (n:`a``b`) RETURN n",
-  "note": ""
- },
- {
-  "id": "delimited-parameter-name",
-  "kind": "root-cause",
-  "classification": "parse error",
-  "rank": 31,
-  "stage": "PARSE",
-  "message": "Expected",
-  "query": "\\$`",
-  "tier": null,
-  "ext": false,
-  "title": "A parameter named with backticks: $`a b`",
-  "witness": "RETURN $`a b`",
-  "note": ""
- },
- {
   "id": "non-ascii-comprehension-variable",
   "kind": "root-cause",
   "classification": "unsupported-feature",
@@ -515,6 +487,20 @@
   "ext": false,
   "title": "size((n)-->()): a pattern argument is not in openCypher 9; the message names the replacement (a pattern comprehension)",
   "witness": "MATCH (n) RETURN size((n)-[:T]->())",
+  "note": ""
+ },
+ {
+  "id": "with-star-redeclares-variable",
+  "kind": "intentional",
+  "classification": "n/a",
+  "rank": 91,
+  "stage": "TRANS",
+  "message": "VariableAlreadyBound: Variable `\\w+` already declared \\(WITH \\* carries it\\)",
+  "query": null,
+  "tier": null,
+  "ext": false,
+  "title": "WITH *, expr AS name where name is already in scope: openCypher refuses it (the grammar alone does not say so)",
+  "witness": "MATCH (n) WITH *, 1 AS n RETURN n",
   "note": ""
  },
  {

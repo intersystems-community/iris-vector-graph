@@ -61,6 +61,16 @@ SET n += row.props`, `WITH {a: 1} AS m MATCH (n) SET n += m` and the same on a r
   as it was. Not covered: `WITH *, expr` after `CALL ... YIELD *` (the yielded names are not known before translation:
   name them), and `RETURN *, expr`, which is a separate defect (the star is read as a text column).
 
+- **A doubled backtick inside a delimited name is one backtick, and a parameter name in backticks parses.**
+  ``MATCH (n:`a``b`) RETURN n`` raised "Expected )" (the lexer ended the name at the first of the two backticks and
+read the second as the start of another), so a label, a type or a property key holding a backtick could not be
+written. A doubled backtick inside backticks is now one backtick of the name, in a label, a relationship type, a
+property key, a variable and a parameter; an unterminated name raises as before. ``RETURN $`a b` `` raised "Expected
+EOF, got ..."; a parameter name in backticks is now one parameter token. It then meets the 4.6.0 refusal of any
+variable, alias or parameter name that is not letters, digits and `\_`(R311), so ``$`a b` `` raises "UnsupportedName"
+at translation (not fixed, on purpose: those names reach SQL identifiers at many sites, and the refusal is pinned by
+tests); a backtick name that is an identifier (``$`a` ``) is the plain parameter.
+
 **Fixed: the revision ledger**
 
 - **A ledger enabled over edges that `BulkLoader.load_edges` wrote verifies `equal` when nobody has touched it.**

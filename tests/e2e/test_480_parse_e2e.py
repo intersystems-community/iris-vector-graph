@@ -203,3 +203,23 @@ def test_with_star_and_an_aggregate_groups_by_the_variables(engs, route):
     _run(e, "CREATE (:PF {k: 'a'}), (:PF {k: 'b'})")
     rows = _run(e, "MATCH (n:PF) UNWIND [1, 2, 3] AS x WITH *, count(*) AS c RETURN n.k, x, c ORDER BY n.k, x")
     assert rows == [["a", 1, 1], ["a", 2, 1], ["a", 3, 1], ["b", 1, 1], ["b", 2, 1], ["b", 3, 1]]
+
+
+# --- doubled-backtick-escape ---------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_a_doubled_backtick_is_one_backtick_in_a_label_a_key_and_a_type(engs, route):
+    """`a``b` names the text a`b, written and read back, as a label, a property key and a relationship type."""
+    e = engs[route]
+    _run(e, "CREATE (:PF:`PFX``q` {k: 'a', `p``q`: 1})-[:`PFR``t` {`w``x`: 2}]->(:PF {k: 'b'})")
+    assert _run(e, "MATCH (n:`PFX``q`) RETURN n.k, n.`p``q`") == [["a", 1]]
+    assert _run(e, "MATCH (n:PF) WHERE n.k = 'a' RETURN labels(n)") == [[["PF", "PFX`q"]]] or _run(
+        e, "MATCH (n:PF) WHERE n.k = 'a' RETURN labels(n)"
+    ) == [[["PFX`q", "PF"]]]
+    assert _run(e, "MATCH (:PF)-[r:`PFR``t`]->(m) RETURN type(r), r.`w``x`, m.k") == [["PFR`t", 2, "b"]]
+    assert _run(e, "MATCH (n:PF) WHERE n.k = 'a' RETURN keys(n)")[0][0].count("p`q") == 1
+    _run(e, "MATCH (n:`PFX``q`) REMOVE n:`PFX``q`")
+    assert _run(e, "MATCH (n:`PFX``q`) RETURN count(n)") == [[0]]
+    _run(e, "MATCH (n:PF) WHERE n.k = 'a' SET n:`PFX``q`")
+    assert _run(e, "MATCH (n:`PFX``q`) RETURN count(n)") == [[1]]

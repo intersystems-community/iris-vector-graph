@@ -174,16 +174,6 @@ ROOT_CAUSES = [
         "MATCH (c:L) WITH c ORDER BY $pint RETURN c",
     ),
     (
-        "doubled-backtick-escape",
-        "parse error",
-        "MATCH (n:`a``b`) RETURN n",
-    ),
-    (
-        "delimited-parameter-name",
-        "parse error",
-        "RETURN $`a b`",
-    ),
-    (
         "non-ascii-comprehension-variable",
         "unsupported-feature",
         "RETURN ALL(名前 IN [1] WHERE 名前 > 0) AS v",

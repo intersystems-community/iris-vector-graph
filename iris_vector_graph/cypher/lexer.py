@@ -265,22 +265,37 @@ class Lexer:
                 self.column += 1
             self.cursor += 1
 
-    def _tokenize_backtick_identifier(self):
-        start_pos = self.cursor
+    def _read_backtick_name(self) -> str:
+        """The text of a `delimited name` the cursor is at the opening backtick of; a doubled backtick is one
+        backtick of the name (``a``b`` is a`b). The cursor ends after the closing backtick."""
         start_col = self.column
         self.cursor += 1
         self.column += 1
         value = ""
-        while self.cursor < len(self.source) and self.source[self.cursor] != '`':
-            value += self.source[self.cursor]
+        while True:
+            if self.cursor >= len(self.source):
+                raise SyntaxError(
+                    f"Unterminated backtick identifier at line {self.line}, col {start_col}"
+                )
+            ch = self.source[self.cursor]
+            if ch == "`":
+                if self.cursor + 1 < len(self.source) and self.source[self.cursor + 1] == "`":
+                    value += "`"
+                    self.cursor += 2
+                    self.column += 2
+                    continue
+                break
+            value += ch
             self.cursor += 1
             self.column += 1
-        if self.cursor >= len(self.source):
-            raise SyntaxError(
-                f"Unterminated backtick identifier at line {self.line}, col {start_col}"
-            )
         self.cursor += 1
         self.column += 1
+        return value
+
+    def _tokenize_backtick_identifier(self):
+        start_pos = self.cursor
+        start_col = self.column
+        value = self._read_backtick_name()
         self.tokens.append(
             Token(TokenType.IDENTIFIER, value, start_pos, self.line, start_col)
         )
@@ -336,12 +351,16 @@ class Lexer:
         self.cursor += 1
         self.column += 1
         value = ""
-        while self.cursor < len(self.source) and (
-            self.source[self.cursor].isalnum() or self.source[self.cursor] == "_"
-        ):
-            value += self.source[self.cursor]
-            self.cursor += 1
-            self.column += 1
+        if self.cursor < len(self.source) and self.source[self.cursor] == "`":
+            # `$`a b``: a delimited parameter name (any text; a doubled backtick is one)
+            value = self._read_backtick_name()
+        else:
+            while self.cursor < len(self.source) and (
+                self.source[self.cursor].isalnum() or self.source[self.cursor] == "_"
+            ):
+                value += self.source[self.cursor]
+                self.cursor += 1
+                self.column += 1
         self.tokens.append(
             Token(TokenType.PARAMETER, value, start_pos, self.line, start_col)
         )

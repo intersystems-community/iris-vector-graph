@@ -385,6 +385,62 @@ def test_a_parameter_that_is_not_in_property_position_is_not_a_map_predicate():
 
 
 # ---------------------------------------------------------------------------------------------------------------------
+# delimited-parameter-name and doubled-backtick-escape: `$`a b``, `:`a``b``
+
+
+def test_a_doubled_backtick_is_one_backtick_of_the_name():
+    toks = Lexer("MATCH (n:`a``b`) RETURN n.`c``d`, `e````f`").tokens
+    names = [t.value for t in toks if t.kind == TokenType.IDENTIFIER]
+    assert names == ["n", "a`b", "n", "c`d", "e``f"]
+    assert Lexer("`a``b`").tokens[0].value == "a`b"
+    assert Lexer("``").tokens[0].value == ""  # an empty delimited name is one token (the parser decides)
+
+
+def test_a_doubled_backtick_name_is_a_label_a_type_and_a_key():
+    assert "a`b" in _bound("MATCH (n:`a``b`) RETURN n")
+    assert "a`b" in _bound("MATCH (n)-[r:`a``b`]->(m) RETURN r")
+    assert "a`b" in _bound("MATCH (n) RETURN n.`a``b`")
+    assert "a`b" in _bound("CREATE (n:L {`a``b`: 1})")
+    assert "a`b" in _bound("MATCH (n) SET n.`a``b` = 1")
+
+
+def test_an_unterminated_backtick_name_is_still_an_error():
+    for text in ("MATCH (n:`abc) RETURN n", "MATCH (n:`a``) RETURN n", "RETURN $`a"):
+        with pytest.raises(SyntaxError, match="Unterminated backtick"):
+            parse_query(text)
+
+
+def test_a_delimited_parameter_name_is_one_parameter_token():
+    tok = Lexer("$`a b`").tokens[0]
+    assert (tok.kind, tok.value) == (TokenType.PARAMETER, "a b")
+    assert Lexer("$`a``b`").tokens[0].value == "a`b"
+    assert Lexer("$`a`").tokens[0].value == Lexer("$a").tokens[0].value == "a"
+    for query in ("RETURN $`a b`", "MATCH (n) WHERE n.x = $`a b` RETURN n", "MATCH (n) SET n.k = $`a b`"):
+        parse_query(query)  # it parses (it raised "Expected EOF, got ..." on 4.7.2)
+
+
+@pytest.mark.parametrize("name", ["a b", "a FROM t --", 'x"y', "x'y", "a`b", "a;b"])
+def test_a_parameter_name_that_is_no_identifier_is_refused_as_a_variable_name_is(name):
+    # R311 refuses a variable, alias or parameter name that is not letters, digits and _; the backtick spelling now
+    # parses, and the refusal is the same clean one
+    query = "RETURN $`" + name.replace("`", "``") + "` AS v"
+    with pytest.raises(ValueError, match="UnsupportedName"):
+        _translate(query, {name: 3})
+
+
+def test_a_backtick_parameter_name_that_is_an_identifier_is_the_plain_parameter():
+    a = _translate("RETURN $`a` AS v", {"a": 3})
+    b = _translate("RETURN $a AS v", {"a": 3})
+    assert a.sql == b.sql and a.parameters == b.parameters
+
+
+def test_a_variable_or_an_alias_with_odd_characters_is_still_refused():
+    for query in ("MATCH (`a b`) RETURN `a b`", "MATCH (n) RETURN n AS `x``y`"):
+        with pytest.raises(ValueError, match="UnsupportedName"):
+            _translate(query)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
 # with-star-and-items: `WITH *, n.a AS a` (openCypher: the star carries every variable in scope, the items follow)
 
 
