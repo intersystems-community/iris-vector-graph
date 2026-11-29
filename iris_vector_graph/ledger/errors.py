@@ -75,6 +75,16 @@ class ReconstructionTooLargeError(LedgerError):
         )
 
 
+class ObservationError(LedgerError, ValueError):
+    """An observation (instance label, connection descriptor, read time) is malformed (spec 265 story 8). Raised
+    before anything is sent: a ValueError too, as the other client-side checks of a changeset are."""
+
+
+class ObservationCredentialError(ObservationError):
+    """A connection descriptor or instance label holds a credential (spec 265 FR-048). It is refused, never stored
+    and never exported; the message names the field and the kind of credential, not the value."""
+
+
 class NoGraphYetError(LedgerError):
     """An as-of read named a time before the genesis revision's commit time: there was no graph yet (spec 265
     FR-018). It is an error, not an empty answer."""
@@ -272,6 +282,8 @@ __all__ = [
     "EmptyChangesetError",
     "ReconstructionTooLargeError",
     "NoGraphYetError",
+    "ObservationError",
+    "ObservationCredentialError",
     "AsOfWriteRefusedError",
     "AsOfUnsupportedError",
     "AsOfTooLargeError",

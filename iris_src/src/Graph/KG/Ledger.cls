@@ -104,6 +104,16 @@ ClassMethod RevisionObj(pSeq As %Integer) As %DynamicObject
     If tRev.CorrelationId = "" { Do tObj.%Set("correlation_id", "", "null") } Else { Do tObj.%Set("correlation_id", tRev.CorrelationId) }
     If tRev.IdempotencyKey = "" { Do tObj.%Set("idempotency_key", "", "null") } Else { Do tObj.%Set("idempotency_key", tRev.IdempotencyKey) }
     Do tObj.%Set("op_count", +tRev.OpCount, "number")
+    // Spec 265 story 8: the observation (null when none was recorded, or a redaction cleared it)
+    If (tRev.ObsInstance = "") && (tRev.ObsConnection = "") && (tRev.ObsReadMs = "") {
+        Do tObj.%Set("observation", "", "null")
+    } Else {
+        Set tObs = {}
+        If tRev.ObsInstance '= "" Do tObs.%Set("instance", tRev.ObsInstance)
+        If tRev.ObsConnection '= "" Do tObs.%Set("connection", {}.%FromJSON(tRev.ObsConnection))
+        If tRev.ObsReadMs '= "" Do tObs.%Set("read_ms", +tRev.ObsReadMs, "number")
+        Do tObj.%Set("observation", tObs)
+    }
     // Spec 265: the revision's chain hash ("" for a revision of a ledger not yet sealed)
     Set tChainHash = $ListGet($Get(^IVG.Ledger("chain", pSeq), ""), 2)
     If tChainHash = "" { Do tObj.%Set("chain_hash", "", "null") } Else { Do tObj.%Set("chain_hash", tChainHash) }
@@ -609,7 +619,14 @@ ClassMethod CommitInTxn(pPayload As %String, pMetaJson As %String, ByRef pBump A
     // 5. revision row, head, bindings, stats
     Set tSource = ""
     If tCs.%IsDefined("source") && (tCs.%GetTypeOf("source") = "object") Set tSource = tCs.%Get("source").%ToJSON()
-    Set tErr = ..WriteRevision(tSeq, tKind, ..MetaGet(tCs, "actor", ""), ..MetaGet(tCs, "actor_type", ""), ..MetaGet(tCs, "message", ""), tSource, ..MetaGet(tCs, "correlation_id", ""), tKey, tHeadId, .tRecords, tFirst, tLast)
+    // Spec 265 story 8: where the state was read from; stored as the caller said it, outside the chain
+    Set tObsInstance = "", tObsConnection = "", tObsReadMs = ""
+    If tCs.%IsDefined("observation") && (tCs.%GetTypeOf("observation") = "object") {
+        Set tObs = tCs.%Get("observation")
+        Set tObsInstance = ..MetaGet(tObs, "instance", ""), tObsReadMs = ..MetaGet(tObs, "read_ms", "")
+        If tObs.%IsDefined("connection") && (tObs.%GetTypeOf("connection") = "object") Set tObsConnection = tObs.%Get("connection").%ToJSON()
+    }
+    Set tErr = ..WriteRevision(tSeq, tKind, ..MetaGet(tCs, "actor", ""), ..MetaGet(tCs, "actor_type", ""), ..MetaGet(tCs, "message", ""), tSource, ..MetaGet(tCs, "correlation_id", ""), tKey, tHeadId, .tRecords, tFirst, tLast, tObsInstance, tObsConnection, tObsReadMs)
     If tErr '= "" Return tErr
     If tKey '= "" Set ^IVG.Ledger("idem", tKey) = $ListBuild(tSeq, tFp)
     Set pOk = 1
@@ -638,7 +655,7 @@ ClassMethod UnchangedResponse(pSeq As %Integer, pSealed As %Boolean) As %String
 
 /// Write mutation records, the LedgerRevision row, head pointer and id maps, and bump
 /// the success counters. Caller holds the lock and the transaction. Returns "" or error JSON.
-ClassMethod WriteRevision(pSeq As %Integer, pKind As %String, pActor As %String, pActorType As %String, pMessage As %String, pSource As %String, pCorrelation As %String, pIdemKey As %String, pParentId As %String, ByRef pRecords, pStmtFirst As %String, pStmtLast As %String) As %String
+ClassMethod WriteRevision(pSeq As %Integer, pKind As %String, pActor As %String, pActorType As %String, pMessage As %String, pSource As %String, pCorrelation As %String, pIdemKey As %String, pParentId As %String, ByRef pRecords, pStmtFirst As %String, pStmtLast As %String, pObsInstance As %String = "", pObsConnection As %String = "", pObsReadMs As %String = "") As %String
 {
     For tI = 1:1:pRecords {
         Set ^IVG.Ledger("rec", pSeq, tI) = pRecords(tI)
@@ -665,6 +682,9 @@ ClassMethod WriteRevision(pSeq As %Integer, pKind As %String, pActor As %String,
     Set tRev.CorrelationId = pCorrelation
     Set tRev.IdempotencyKey = pIdemKey
     Set tRev.OpCount = +pRecords
+    Set tRev.ObsInstance = pObsInstance
+    Set tRev.ObsConnection = pObsConnection
+    If pObsReadMs '= "" Set tRev.ObsReadMs = +pObsReadMs
     If pStmtFirst '= "" Set tRev.StmtFirst = +pStmtFirst
     If pStmtLast '= "" Set tRev.StmtLast = +pStmtLast
     Set tSC = tRev.%Save()

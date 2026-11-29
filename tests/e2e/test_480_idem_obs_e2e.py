@@ -238,3 +238,192 @@ def test_9_an_unchanged_commit_on_a_ledger_not_yet_sealed_leaves_it_unsealed(w):
     real = _commit(w, lambda c: c.set_property(n, "k", "w")).revision
     assert real.seq == first.seq + 2  # the seal, then this
     assert led.verify().ok
+
+
+# --------------------------------------------------------------------------- #
+# story 8: a revision says where its state was read from
+# --------------------------------------------------------------------------- #
+
+CONN = {"kind": "native-api", "endpoint": "plant-a-primary", "namespace": "PROD"}
+READ_A = 1_700_000_000_123
+
+
+def _obs_row(w, seq):
+    """The three observation columns of one revision row, as the table holds them."""
+    [row] = w.sql(f"SELECT obs_instance, obs_connection, obs_read_ms FROM {w.schema}.ledger_revisions WHERE seq = ?", [seq])
+    return row
+
+
+def _inspect(w):
+    return {e["seq"]: e for e in w.engine.ledger._chain_call("Inspect", 1, 1000)["revisions"]}
+
+
+def test_10_a_commit_with_an_observation_reads_back_with_all_three_fields_and_the_columns_hold_them(w):
+    import json
+
+    led = w.engine.ledger
+    led.enable()
+    n = f"{P}n"
+    res = _commit(w, lambda c: c.create_node(n, ["L"], {"k": "v"}),
+                  observation={"instance": "plant-a", "connection": CONN, "read_ms": READ_A})
+    rev = res.revision
+    for info in (rev, led.get_revision(rev.revision_id).info, led.history(after_seq=rev.seq - 1, limit=1).revisions[0]):
+        assert info.observation is not None
+        assert (info.observation.instance, info.observation.connection, info.observation.read_ms) == (
+            "plant-a", CONN, READ_A)
+    inst, conn, read_ms = _obs_row(w, rev.seq)
+    assert inst == "plant-a" and json.loads(conn) == CONN and int(read_ms) == READ_A
+    # the read time is the caller's; the commit time is the system's and is not it
+    assert rev.committed_ms != READ_A and rev.committed_ms > 1_700_000_000_000 + 10**9
+
+
+def test_11_a_revision_without_an_observation_has_none_and_nothing_is_defaulted_from_the_connection(w):
+    led = w.engine.ledger
+    led.enable()
+    rev = _commit(w, lambda c: c.create_node(f"{P}n")).revision
+    assert rev.observation is None and led.get_revision(rev.revision_id).info.observation is None
+    assert led.head().observation is None
+    assert _obs_row(w, rev.seq) == (None, None, None)
+    assert led.get_revision(rev.revision_id).info.conn_user == "_SYSTEM"  # the committing connection says its own thing
+
+
+def test_12_history_filters_by_instance_in_the_query_in_sequence_order(w):
+    led = w.engine.ledger
+    led.enable()
+    n = f"{P}n"
+    seqs = {}
+    for i, inst in enumerate(["plant-a", "plant-b", None, "plant-a", "plant-b", "plant-a"]):
+        obs = None if inst is None else {"instance": inst, "read_ms": 10_000 - i}  # read times run backwards
+        seqs[i] = _commit(w, lambda c, i=i: c.set_property(n, "k", str(i)) if i else c.create_node(n, None, {"k": "0"}),
+                          observation=obs).revision.seq
+    a = [seqs[0], seqs[3], seqs[5]]
+    got = [r.seq for r in led.history(instance="plant-a").revisions]
+    assert got == a  # by seq, not by the read time the caller gave
+    assert [r.seq for r in led.history(instance="plant-b").revisions] == [seqs[1], seqs[4]]
+    assert led.history(instance="nobody").revisions == []
+    # the filter is applied before the page is cut: a page of one is the first match, not the first revision
+    page = led.history(instance="plant-a", limit=1)
+    assert [r.seq for r in page.revisions] == [a[0]] and page.next_after_seq == a[0]
+    page2 = led.history(instance="plant-a", limit=1, after_seq=page.next_after_seq)
+    assert [r.seq for r in page2.revisions] == [a[1]]
+    assert [r.seq for r in led.history(instance="plant-a", descending=True).revisions] == a[::-1]
+    # with the filter alone the unfiltered history also holds the others
+    assert len(led.history(limit=100).revisions) == 1 + 6  # genesis and six
+
+
+def test_13_observation_is_metadata_the_diff_the_state_and_the_chain_do_not_see_it(w):
+    from iris_vector_graph.ledger.chain import chain_hash
+
+    led = w.engine.ledger
+    led.enable()
+    n = f"{P}n"
+    r1 = _commit(w, lambda c: c.create_node(n, None, {"k": "v"}),
+                 observation={"instance": "plant-a", "connection": CONN, "read_ms": 1}).revision
+    _commit(w, lambda c: c.set_property(n, "k", "w"), observation={"instance": "plant-b", "read_ms": 2})
+    r3 = _commit(w, lambda c: c.set_property(n, "k", "v"), observation={"instance": "plant-c", "read_ms": 3}).revision
+    # the same state at two revisions that differ only in where it was read from: the diff is empty, the roots equal
+    assert led.diff(r1.revision_id, r3.revision_id).entries == []
+    assert led.state_root(r1.revision_id) == led.state_root(r3.revision_id)
+    assert led.verify().ok
+    # the chain hash is a function of the chained facts alone: recompute it without any observation field
+    stored = _inspect(w)
+    for r in (r1, r3):
+        e = stored[r.seq]
+        link = e["chain"]
+        want = chain_hash(link["prev"], r.seq, e["kind"], e["committed_ms"], e["actor"], e["actor_type"], e["conn_user"],
+                          e["op_count"], link["state_root"], link["records_digest"])
+        assert link["hash"] == want
+
+
+def test_14_a_redaction_clears_the_observation_with_the_free_text_and_no_chain_hash_moves(w):
+    led = w.engine.ledger
+    led.enable()
+    keep, gone = f"{P}keep|a", f"{P}gone|a"
+    obs = lambda inst: {"instance": inst, "connection": CONN, "read_ms": READ_A}  # noqa: E731
+    _commit(w, lambda c: c.create_node(keep, None, {"k": "v"}), observation=obs("tenant-keep"), message="kept")
+    r_gone = _commit(w, lambda c: c.create_node(gone, None, {"k": "v"}), observation=obs("tenant-gone"),
+                     message="erased", correlation_id="corr-gone").revision
+    r_mixed = _commit(w, lambda c: (c.set_property(keep, "j", "1"), c.set_property(gone, "j", "2")),
+                      observation=obs("tenant-mixed")).revision
+    before = {s: e["chain"]["hash"] for s, e in _inspect(w).items()}
+    assert _obs_row(w, r_gone.seq)[0] == "tenant-gone"
+
+    w.engine.delete_nodes_by_prefix(f"{P}gone|")
+    receipt = led.redact(None, prefix=f"{P}gone")
+    assert receipt.complete
+
+    for rev in (r_gone, r_mixed):  # each has a tombstone: its free text and its observation are gone
+        info = led.get_revision(rev.revision_id).info
+        assert info.observation is None and info.message is None and info.correlation_id is None
+        assert _obs_row(w, rev.seq) == (None, None, None)
+    assert [r.seq for r in led.history(instance="tenant-gone").revisions] == []
+    assert [r.seq for r in led.history(instance="tenant-mixed").revisions] == []
+    kept = [r for r in led.history().revisions if r.observation and r.observation.instance == "tenant-keep"]
+    assert len(kept) == 1 and kept[0].message == "kept" and kept[0].observation.connection == CONN
+    after = {s: e["chain"]["hash"] for s, e in _inspect(w).items()}
+    for seq, h in before.items():
+        assert after[seq] == h
+    assert led.verify().ok
+
+
+CREDENTIAL_SHAPES = [
+    {"kind": "jdbc", "password": "hunter2-v472"},
+    {"dsn": "Server=db;Uid=admin;Pwd=hunter2-v472"},
+    {"endpoint": "jdbc:iris://admin:hunter2-v472@db.example.org:1972/USER"},
+    {"endpoint": "https://db.example.org/api?access_token=hunter2-v472"},
+    {"clientSecret": "hunter2-v472"},
+    {"header": "Bearer hunter2-v472-hunter2"},
+    {"id": "AKIAIOSFODNN7EXAMPLE"},
+    {"note": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"},
+    {"pem": "-----BEGIN RSA PRIVATE KEY-----MIIEow"},
+    {"id": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"},
+    {"endpoint": "admin:hunter2-v472@db.example.org"},
+]
+
+
+def test_15_a_descriptor_holding_a_credential_is_refused_and_no_credential_shape_reaches_the_ledger(w):
+    from iris_vector_graph.ledger.errors import ObservationCredentialError
+
+    led = w.engine.ledger
+    led.enable()
+    n = f"{P}n"
+    head = _commit(w, lambda c: c.create_node(n, None, {"k": "v"}), observation={"instance": "plant-a", "connection": CONN})
+    rows_before = _rows(w)
+    for shape in CREDENTIAL_SHAPES:
+        with pytest.raises(ObservationCredentialError):
+            _commit(w, lambda c: c.set_property(n, "k", "x"), observation={"instance": "plant-a", "connection": shape})
+    assert len(CREDENTIAL_SHAPES) >= 10
+    assert _rows(w) == rows_before and led.head().revision_id == head.revision.revision_id
+    # nothing the refused changesets carried is in the revision table, in any column
+    dump = " ".join(str(v) for row in w.sql(f"SELECT * FROM {w.schema}.ledger_revisions") for v in row)
+    for secret in ("hunter2", "AKIAIOSFODNN7", "eyJhbGci", "PRIVATE KEY", "wJalrXUtnFEMI"):
+        assert secret not in dump
+
+
+def test_16_an_unchanged_commit_stores_no_observation_and_a_replay_keeps_the_first_one(w):
+    led = w.engine.ledger
+    led.enable()
+    n = f"{P}n"
+    first = _commit(w, lambda c: c.create_node(n, None, {"k": "v"}), idempotency_key="obs-1",
+                    observation={"instance": "plant-a", "read_ms": 5}).revision
+    rows_before = _rows(w)
+    res = _commit(w, lambda c: c.set_property(n, "k", "v"), observation={"instance": "plant-z", "read_ms": 9})
+    assert res.unchanged is True and res.revision.revision_id == first.revision_id
+    assert res.revision.observation.instance == "plant-a"  # the head's own, not the discarded call's
+    assert _rows(w) == rows_before and led.history(instance="plant-z").revisions == []
+    # the same request again, read at another time: a replay, and the revision keeps what it was committed with
+    again = _commit(w, lambda c: c.create_node(n, None, {"k": "v"}), idempotency_key="obs-1",
+                    observation={"instance": "plant-z", "read_ms": 9})
+    assert again.replayed is True and again.revision.observation.instance == "plant-a"
+    assert _obs_row(w, first.seq)[0] == "plant-a"
+
+
+def test_17_a_non_ascii_instance_label_and_descriptor_round_trip_and_filter(w):
+    led = w.engine.ledger
+    led.enable()
+    label = "Werk Zürich – Ost ✓"
+    conn = {"kind": "native-api", "endpoint": "zürich-primär"}
+    rev = _commit(w, lambda c: c.create_node(f"{P}n"), observation={"instance": label, "connection": conn}).revision
+    got = led.history(instance=label).revisions
+    assert [r.seq for r in got] == [rev.seq]
+    assert got[0].observation.instance == label and got[0].observation.connection == conn

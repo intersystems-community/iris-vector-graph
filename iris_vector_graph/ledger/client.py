@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .changeset import Changeset
+from .observation import Observation, from_columns
 from .errors import (
     LedgerError,
     LedgerNotSealedError,
@@ -61,6 +62,9 @@ class RevisionInfo:
     #: Spec 265 FR-009: the state root recorded with the revision (docs/ledger-state-root.md); None when none was
     #: recorded, and for a revision read through SQL, which does not carry it.
     state_root: Optional[str] = None
+    #: Spec 265 story 8: where the recorded state was read from; None when none was recorded (never defaulted from
+    #: the committing connection) and after a redaction cleared the revision's metadata.
+    observation: Optional[Observation] = None
 
     @classmethod
     def from_wire(cls, d: Dict[str, Any]) -> "RevisionInfo":
@@ -86,7 +90,16 @@ class RevisionInfo:
             op_count=int(d.get("op_count") or 0),
             chain_hash=(d.get("chain_hash") or None),
             state_root=(d.get("state_root") or None),
+            observation=_observation_of(d),
         )
+
+
+def _observation_of(d: Dict[str, Any]) -> Optional[Observation]:
+    """The observation of a revision as the server (``observation`` object) or SQL (``obs_*`` columns) gave it."""
+    if "observation" in d:
+        wire = d["observation"]
+        return Observation.from_wire(wire) if wire else None
+    return from_columns(d.get("obs_instance"), d.get("obs_connection"), d.get("obs_read_ms"))
 
 
 @dataclass
@@ -649,6 +662,7 @@ class GraphLedger:
         descending: bool = False,
         correlation_id: Optional[str] = None,
         source: Optional[str] = None,
+        instance: Optional[str] = None,
     ) -> HistoryPage:
         """Return a page of ledger revisions, newest or oldest first.
 
@@ -666,6 +680,7 @@ class GraphLedger:
                 Useful for per-tenant history in multi-tenant graphs where
                 correlation_id is set to e.g. "acme-health|iris-acme-health".
             source: Filter to revisions tagged with this source string.
+            instance: Filter to revisions whose observation names this instance label (spec 265 story 8).
         """
         from .replay import fetch_history
 
@@ -681,6 +696,7 @@ class GraphLedger:
             descending=descending,
             correlation_id=correlation_id,
             source=source,
+            instance=instance,
         )
 
     # -- redaction (spec 256, ADR-0013) ----------------------------------------

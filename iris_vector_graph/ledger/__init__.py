@@ -22,6 +22,7 @@ from .client import (
 )
 from .diff_report import GROUPS as DIFF_GROUPS
 from .diff_report import DiffReport
+from .observation import Observation
 from .errors import (
     AsOfTooLargeError,
     AsOfUnreadableError,
@@ -44,6 +45,8 @@ from .errors import (
     LedgerTransactionOpenError,
     LedgerVerificationReadError,
     NodeNotFoundError,
+    ObservationCredentialError,
+    ObservationError,
     ReconstructionTooLargeError,
     RedactionInProgressError,
     RedactionTargetLiveError,
@@ -95,4 +98,7 @@ __all__ = [
     "AsOfUnsupportedError",
     "AsOfWriteRefusedError",
     "NoGraphYetError",
+    "Observation",
+    "ObservationError",
+    "ObservationCredentialError",
 ]
