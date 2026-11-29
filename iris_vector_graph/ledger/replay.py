@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
-from .errors import ReconstructionTooLargeError
+from .errors import LedgerVerificationReadError, ReconstructionTooLargeError
 
 RESERVED_PROPERTIES = frozenset({"id", "__graph"})
 RECORD_PAGE = 5_000
@@ -22,6 +22,7 @@ RECORD_PAGE = 5_000
 REDACTED_OP = "redacted"
 REVISION_KIND = "revision"
 REDACTION_IN_PROGRESS = "redaction_in_progress"
+COULD_NOT_VERIFY = "could_not_verify"
 
 
 def contributes(r: "MutationRecord") -> bool:
@@ -641,16 +642,30 @@ def reconstruct(records: Iterable[MutationRecord], bound: Optional[int], stream:
 
 @dataclass
 class VerificationReport:
+    """What ``verify()`` found, as two findings (spec 265 FR-005).
+
+    ``result`` is the store against the replay: ``equal`` or ``diverges``; ``redaction_in_progress`` (spec 256) and
+    ``could_not_verify`` (a read the check needed failed: ``unread`` names it) are neither. ``chain`` is the history
+    against itself (:class:`~iris_vector_graph.ledger.chain.ChainReport`; None while a redaction runs). ``ok`` is both:
+    a store that equals its replay under a history that was edited is not a pass.
+    """
+
     verified_head: str
     verified_seq: int
-    result: str  # "equal" | "diverges" | "redaction_in_progress" (spec 256)
+    result: str  # "equal" | "diverges" | "redaction_in_progress" (spec 256) | "could_not_verify" (spec 265)
     differences: List[DiffEntry] = field(default_factory=list)
     classification: Optional[str] = None  # "unrecorded_writes" | "ledger_inconsistency"
     adoption_revision: Any = None
+    chain: Any = None
+    unread: List[str] = field(default_factory=list)
 
     @property
     def equal(self) -> bool:
         return self.result == "equal"
+
+    @property
+    def ok(self) -> bool:
+        return self.equal and self.chain is not None and self.chain.intact
 
 
 class _TableValue(str):
@@ -789,8 +804,10 @@ def read_canonical(
                         if v is None:
                             continue
                         q[str(k)] = _qualifier_text(v)
-                except Exception:
-                    q = {}
+                except (ValueError, TypeError) as e:
+                    raise LedgerVerificationReadError(
+                        f"could not read the qualifiers of the relationship {s} {p} {o} (graph {g}): {e}"
+                    ) from e
             t = (s, p, o, g)
             sid = tuple_stmt_lookup(t) if tuple_stmt_lookup else None
             if not sid:
@@ -983,8 +1000,17 @@ def _drop_temporal_marked(replayed: GraphState) -> None:
             del replayed._stmt_by_tuple[st.tuple]
 
 
+def _record_verify(ledger, result: str) -> Optional[str]:
+    """Record the outcome in the ledger's statistics. None, or what could not be done (FR-014: not swallowed)."""
+    try:
+        ledger._call("RecordVerify", result)
+    except Exception as e:
+        return f"the verification result ({result}) could not be recorded: {type(e).__name__}: {e}"
+    return None
+
+
 def verify(
-    ledger, *, adopt: bool = False, actor: str = "system:ledger-verify"
+    ledger, *, adopt: bool = False, actor: str = "system:ledger-verify", anchor=None
 ) -> VerificationReport:
     from .changeset import Changeset
 
@@ -993,13 +1019,13 @@ def verify(
         # Spec 256 Decision 3: half the target is tombstoned, so replay and store disagree by
         # construction. Neither "equal" nor "diverges" is true, and adopting the difference
         # would write the erased content back.
-        try:
-            ledger._call("RecordVerify", REDACTION_IN_PROGRESS)
-        except Exception:
-            pass
-        return VerificationReport(
+        report = VerificationReport(
             verified_head=head.revision_id, verified_seq=head.seq, result=REDACTION_IN_PROGRESS
         )
+        failed = _record_verify(ledger, REDACTION_IN_PROGRESS)
+        if failed:
+            report.result, report.unread = COULD_NOT_VERIFY, [failed]
+        return report
     conn = ledger._engine.conn
     schema = ledger._schema()
     replayed = reconstruct(iter_records_sql(conn, schema, 1, head.seq), bound=None, stream=False)
@@ -1008,25 +1034,31 @@ def verify(
         s, p, o, g = t
         try:
             v = ledger._iris().classMethodValue("Graph.KG.Ledger", "StmtForTuple", s, p, o, g or "")
-            return str(v) if str(v) else None
-        except Exception:
-            return None
+        except Exception as e:
+            # 4.7.2 answered "no statement" here, and a relationship whose identity could not be read then looked
+            # unrecorded. A failed read is not an absent answer.
+            raise LedgerVerificationReadError(
+                f"could not read the statement identity of ({s}, {p}, {o}, graph {g}): {type(e).__name__}: {e}"
+            ) from e
+        return str(v) if str(v) else None
 
     canonical = read_canonical(conn, schema, lookup)
     _drop_temporal_marked(replayed)
     entries, classification = compare(replayed, canonical)
     result = "equal" if not entries else "diverges"
-    try:
-        ledger._call("RecordVerify", result)
-    except Exception:
-        pass
+    chain = ledger.verify_chain(anchor=anchor)
     report = VerificationReport(
         verified_head=head.revision_id,
         verified_seq=head.seq,
         result=result,
         differences=entries,
         classification=classification,
+        chain=chain,
     )
+    failed = _record_verify(ledger, "chain_broken" if chain.status == "broken" else result)
+    if failed:
+        report.result, report.unread = COULD_NOT_VERIFY, [failed]
+        return report
     if adopt and entries:
         cs = Changeset(
             actor=actor,

@@ -17,7 +17,9 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from .changeset import Changeset
 from .errors import (
     LedgerError,
+    LedgerNotSealedError,
     LedgerTransactionOpenError,
+    LedgerVerificationReadError,
     RedactionInProgressError,
     UnknownRevisionError,
     from_commit_error,
@@ -27,6 +29,8 @@ logger = logging.getLogger("iris_vector_graph.ledger")
 
 LEDGER_CLASS = "Graph.KG.Ledger"
 REDACT_CLASS = "Graph.KG.LedgerRedact"
+CHAIN_CLASS = "Graph.KG.LedgerChain"
+CHAIN_PAGE = 200
 CHUNK_CHARS = 1_000_000
 RECORD_PAGE = 5_000
 
@@ -51,6 +55,9 @@ class RevisionInfo:
     correlation_id: Optional[str] = None
     idempotency_key: Optional[str] = None
     op_count: int = 0
+    #: Spec 265: the revision's hash in the chain; None for a revision of a ledger not yet sealed, and for a revision
+    #: read through SQL (history, get_revision), which does not carry it. ``ledger.anchor()`` and ``verify()`` read it.
+    chain_hash: Optional[str] = None
 
     @classmethod
     def from_wire(cls, d: Dict[str, Any]) -> "RevisionInfo":
@@ -74,7 +81,23 @@ class RevisionInfo:
             correlation_id=d.get("correlation_id") or None,
             idempotency_key=d.get("idempotency_key") or None,
             op_count=int(d.get("op_count") or 0),
+            chain_hash=(d.get("chain_hash") or None),
         )
+
+
+@dataclass
+class SealResult:
+    """What :meth:`GraphLedger.seal` did (spec 265 FR-006).
+
+    ``created`` is False when the ledger needed no seal: it was enabled on 4.8.0 or later, or was sealed before.
+    ``sealed_through`` is the last revision whose hash was computed after the fact; the chain is original from
+    ``seal_seq`` on. Both are None for a ledger that never needed one.
+    """
+
+    created: bool
+    sealed_through: Optional[int]
+    seal_seq: Optional[int]
+    revision: Optional[RevisionInfo]
 
 
 @dataclass
@@ -740,15 +763,101 @@ class GraphLedger:
         )
         return export_ndjson(state, path)
 
-    def verify(self, *, adopt: bool = False, actor: str = "system:ledger-verify"):
+    def verify(self, *, adopt: bool = False, actor: str = "system:ledger-verify", anchor=None):
+        """Check the history against itself (the hash chain) and the store against the history (the replay).
+
+        The two are separate findings on the report: ``report.chain`` (intact, broken or unsealed, with each failure
+        naming its revision and, for a record, its ordinal) and ``report.result`` (``equal`` or ``diverges``).
+        ``report.ok`` is both. ``anchor`` (an :class:`~iris_vector_graph.ledger.chain.Anchor` taken earlier with
+        :meth:`anchor`) also proves the history was not cut short or rewritten since. A read that fails raises
+        :class:`LedgerVerificationReadError`; it never reads as ``equal``.
+        """
         from .replay import verify as _verify
 
-        return _verify(self, adopt=adopt, actor=actor)
+        return _verify(self, adopt=adopt, actor=actor, anchor=anchor)
+
+    # -- the hash chain (spec 265) ----------------------------------------------
+
+    def _chain_call(self, method: str, *args) -> Dict[str, Any]:
+        """A ``Graph.KG.LedgerChain`` read. A failure is a failure to read, not an empty answer (FR-014)."""
+        try:
+            resp = self._call_json(method, *args, cls=CHAIN_CLASS)
+        except Exception as e:
+            raise LedgerVerificationReadError(f"could not read the chain ({method}): {e}") from e
+        if not resp.get("ok", False):
+            raise LedgerVerificationReadError(
+                f"could not read the chain ({method}): {resp.get('error')}: {resp.get('reason')}"
+            )
+        return resp
+
+    def seal(self, *, actor: str = "system:ledger-seal") -> SealResult:
+        """Give a ledger written before 4.8.0 its hash chain, once.
+
+        One revision of kind ``seal`` computes the record digests and chain hashes of the revisions the ledger already
+        holds and records the chain hash of the last of them. Nothing an earlier revision holds is edited. The chain is
+        original from the seal on; ``verify()`` reports which span was sealed after the fact. Idempotent: a ledger that
+        has a chain is left as it is. A first commit (or redaction) on such a ledger seals it too.
+        """
+        self._refuse_in_caller_transaction("ledger.seal()")
+        resp = self._call_json("Seal", str(actor), cls=CHAIN_CLASS)
+        if not resp.get("ok", False):
+            raise from_commit_error(resp)
+        rev = resp.get("revision")
+        return SealResult(
+            created=bool(resp.get("created")),
+            sealed_through=None if resp.get("sealed_through") is None else int(resp["sealed_through"]),
+            seal_seq=None if resp.get("seal_seq") is None else int(resp["seal_seq"]),
+            revision=RevisionInfo.from_wire(rev) if rev else None,
+        )
+
+    def anchor(self):
+        """The head's ``seq`` and chain hash. Keep it outside IVG: ``verify(anchor=...)`` later proves the history
+        was not rewritten or cut short."""
+        from .chain import Anchor
+
+        resp = self._chain_call("Anchor")
+        if not resp.get("hash"):
+            raise LedgerNotSealedError(
+                "the ledger has no hash chain yet (it was written before 4.8.0): call ledger.seal() first"
+            )
+        return Anchor(seq=int(resp["seq"]), hash=str(resp["hash"]))
+
+    def verify_chain(self, *, anchor=None):
+        """Only the chain half of :meth:`verify`: a :class:`~iris_vector_graph.ledger.chain.ChainReport`."""
+        from .chain import check_chain
+
+        summary = self._chain_call("Summary")
+
+        def revisions():
+            start = 1
+            while start:
+                resp = self._chain_call("Inspect", start, CHAIN_PAGE)
+                page = resp.get("revisions") or []
+                nxt = resp.get("next")
+                if nxt is not None and (not page or int(nxt) <= start):
+                    raise LedgerVerificationReadError(f"the chain read did not advance past revision {start}")
+                yield from page
+                start = int(nxt) if nxt is not None else 0
+
+        return check_chain(summary, revisions(), anchor=anchor)
+
+    def state_root(self, revision_id: str) -> str:
+        """The state root (docs/ledger-state-root.md) of the graph as it stood after ``revision_id``, computed from its
+        reconstruction. After a redaction it is the root of what remains, not of the state as first committed."""
+        from .replay import iter_records_sql, reconstruct
+        from .state_root import state_root_of
+
+        self._refuse_while_redacting()
+        seq = self._seq_of(revision_id)
+        state = reconstruct(iter_records_sql(self._engine.conn, self._schema(), 1, seq), bound=None, stream=False)
+        return state_root_of(state)
 
 
 __all__ = [
     "GraphLedger",
     "RevisionInfo",
+    "SealResult",
+    "CHAIN_CLASS",
     "CommitResult",
     "HistoryPage",
     "Revision",

@@ -31,8 +31,10 @@ from .errors import (
     LedgerInconsistencyError,
     LedgerLockTimeoutError,
     LedgerNotEnabledError,
+    LedgerNotSealedError,
     LedgerStrictModeError,
     LedgerTransactionOpenError,
+    LedgerVerificationReadError,
     NodeNotFoundError,
     ReconstructionTooLargeError,
     RedactionInProgressError,
@@ -73,4 +75,6 @@ __all__ = [
     "LedgerLockTimeoutError",
     "LedgerTransactionOpenError",
     "LedgerInconsistencyError",
+    "LedgerNotSealedError",
+    "LedgerVerificationReadError",
 ]
