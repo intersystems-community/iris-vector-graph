@@ -63,3 +63,24 @@ def test_a_pipe_still_closes_a_list_comprehension_and_a_pattern_comprehension():
 def test_a_dangling_or_split_concat_is_a_parse_error(q):
     with pytest.raises(CypherParseError):
         parse_query(q)
+
+
+# --- 2. a trailing semicolon ---------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("q", ["MATCH (n:X) RETURN n;", "MATCH (n:X) RETURN n ;  ", "MATCH (n:X) RETURN n; // done",
+                               "RETURN 1 AS x;", "MATCH (n:X) SET n.a = 1;",
+                               "RETURN 1 AS x UNION RETURN 2 AS x;",
+                               "MATCH (n:X) WITH n RETURN n.a AS a ORDER BY a LIMIT 2;"])
+def test_a_trailing_semicolon_ends_the_statement(q):
+    assert _sql(q) == _sql(q.split(";")[0])
+
+
+def test_a_semicolon_in_a_string_is_text():
+    assert "'a;b'" in _sql("RETURN 'a;b' AS s;")
+
+
+@pytest.mark.parametrize("q", ["RETURN 1; RETURN 2", "MATCH (n) RETURN n;;", "RETURN 1;;", "; RETURN 1"])
+def test_more_than_one_statement_is_a_named_error(q):
+    with pytest.raises(SyntaxError, match="MultipleStatements"):
+        parse_query(q)
