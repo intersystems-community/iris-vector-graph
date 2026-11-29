@@ -1,33 +1,5 @@
 [
  {
-  "id": "skip-limit-expression",
-  "kind": "root-cause",
-  "classification": "parse error",
-  "rank": 1,
-  "stage": "PARSE",
-  "message": "Expected EOF, got [-+*/%]",
-  "query": "\\b(SKIP|LIMIT)\\b",
-  "tier": null,
-  "ext": false,
-  "title": "SKIP and LIMIT take only a literal, a parameter or a parenthesised one: `SKIP $page * $size` fails to parse",
-  "witness": "MATCH (n) RETURN n SKIP $pint * $lim LIMIT $lim",
-  "note": ""
- },
- {
-  "id": "skip-limit-function",
-  "kind": "root-cause",
-  "classification": "unsupported-feature",
-  "rank": 1,
-  "stage": "TRANS",
-  "message": "NonConstantExpression: SKIP/LIMIT value must be a constant",
-  "query": null,
-  "tier": null,
-  "ext": false,
-  "title": "SKIP/LIMIT with a function of constants (`LIMIT size([1, 2])`, `toInteger($n)`) is refused as non-constant",
-  "witness": "MATCH (n) RETURN n LIMIT toInteger($pint)",
-  "note": ""
- },
- {
   "id": "set-from-graph-map",
   "kind": "root-cause",
   "classification": "unsupported-feature",

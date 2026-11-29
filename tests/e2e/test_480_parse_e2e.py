@@ -245,3 +245,49 @@ def test_a_created_path_goes_through_with(engs, route):
     e = engs[route]
     rows = _run(e, "CREATE p = (:PF {k: 'a'})-[:PFR]->(:PF {k: 'b'})-[:PFR]->(:PF {k: 'c'}) WITH p RETURN length(p)")
     assert rows == [[2]]
+
+
+# --- skip-limit-expression and skip-limit-function -----------------------------------------------------------------
+
+
+def _seed_five(e):
+    _run(e, "UNWIND range(1, 5) AS i CREATE (:PF {k: i})")
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+@pytest.mark.parametrize(
+    "page, expected",
+    [
+        ("SKIP 1 + 1 LIMIT 2 * 1", [3, 4]),
+        ("SKIP 10 / 5 LIMIT 7 % 4", [3, 4, 5]),
+        ("SKIP -0 LIMIT (2)", [1, 2]),
+        ("SKIP 0x1 LIMIT 0x2", [2, 3]),
+        ("SKIP toInteger(1.9) LIMIT abs(-2)", [2, 3]),
+        ("SKIP head([1, 2]) LIMIT last([1, 2])", [2, 3]),
+        ("SKIP range(1, 3)[0] LIMIT size(range(0, 9, 3))", [2, 3, 4, 5]),
+    ],
+)
+def test_skip_and_limit_take_a_constant_expression(engs, route, page, expected):
+    """The page holds the rows the constant says, in key order."""
+    e = engs[route]
+    _seed_five(e)
+    assert _run(e, f"MATCH (n:PF) RETURN n.k AS k ORDER BY k {page}") == [[v] for v in expected]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_skip_and_limit_take_parameters_in_an_expression(engs, route):
+    e = engs[route]
+    _seed_five(e)
+    rows = _run(e, "MATCH (n:PF) RETURN n.k AS k ORDER BY k SKIP $a + 1 LIMIT $b * 2", {"a": 1, "b": 1})
+    assert rows == [[3], [4]]
+    rows = _run(e, "MATCH (n:PF) RETURN n.k AS k ORDER BY k SKIP coalesce($x, 3)", {"x": None})
+    assert rows == [[4], [5]]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+@pytest.mark.parametrize("page", ["LIMIT n.k", "SKIP count(*)", "LIMIT 1 + 'a'", "LIMIT -1", "SKIP 1.5"])
+def test_a_page_that_is_not_a_constant_whole_number_is_refused(engs, route, page):
+    e = engs[route]
+    _seed_five(e)
+    with pytest.raises(Exception):
+        _run(e, f"MATCH (n:PF) RETURN n.k AS k ORDER BY k {page}")

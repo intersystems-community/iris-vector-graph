@@ -522,6 +522,106 @@ def test_a_misplaced_path_binding_is_still_a_syntax_error(query):
 
 
 # ---------------------------------------------------------------------------------------------------------------------
+# skip-limit-expression and skip-limit-function: openCypher requires that SKIP and LIMIT take an expression with no
+# row variable (a constant expression): `SKIP $page * $size`, `LIMIT toInteger($x)`, `LIMIT size([1, 2])`.
+
+
+def _page(query, params=None):
+    """(skip, limit) the translation resolves from `query`'s top-level SKIP and LIMIT, with `params` bound."""
+    from types import SimpleNamespace
+
+    from iris_vector_graph.cypher.translator import _resolve_pagination_value
+
+    q = parse_query(query)
+    ctx = SimpleNamespace(input_params=dict(params or {}))
+    return _resolve_pagination_value(q.skip, ctx, "SKIP"), _resolve_pagination_value(q.limit, ctx, "LIMIT")
+
+
+@pytest.mark.parametrize(
+    "tail, params, expected",
+    [
+        ("SKIP $a * $b", {"a": 2, "b": 3}, (6, None)),
+        ("SKIP $a * $b LIMIT $b", {"a": 2, "b": 3}, (6, 3)),
+        ("LIMIT $a + $b", {"a": 2, "b": 3}, (None, 5)),
+        ("LIMIT $a - 1", {"a": 4}, (None, 3)),
+        ("LIMIT 2 * $a", {"a": 4}, (None, 8)),
+        ("LIMIT 5 - 2", {}, (None, 3)),
+        ("SKIP 1 + 1 LIMIT 2 * 3", {}, (2, 6)),
+        ("LIMIT 7 / 2", {}, (None, 3)),
+        ("LIMIT 7 % 4", {}, (None, 3)),
+        ("LIMIT 2 ^ 3", {}, (None, 8)),
+        ("LIMIT -1 + 3", {}, (None, 2)),
+        ("LIMIT ($a + 1) * 2", {"a": 1}, (None, 4)),
+        ("LIMIT $a / $b", {"a": 9, "b": 2}, (None, 4)),
+        ("LIMIT toInteger($x)", {"x": 7}, (None, 7)),
+        ("LIMIT toInteger($x)", {"x": "4"}, (None, 4)),
+        ("LIMIT toInteger($x)", {"x": 4.9}, (None, 4)),
+        ("LIMIT toInteger($x) + 1", {"x": "4"}, (None, 5)),
+        ("LIMIT size([1, 2])", {}, (None, 2)),
+        ("LIMIT size($list)", {"list": [1, 2, 3]}, (None, 3)),
+        ("LIMIT size($s)", {"s": "abcd"}, (None, 4)),
+        ("SKIP size($list) LIMIT size($list) * 2", {"list": [1, 2, 3]}, (3, 6)),
+        ("LIMIT ceil($x)", {"x": 1.2}, (None, 2)),
+        ("LIMIT floor($x) + abs(-2)", {"x": 1.9}, (None, 3)),
+        ("LIMIT head([1, 2])", {}, (None, 1)),
+        ("LIMIT last([1, 2]) + head($list)", {"list": [4]}, (None, 6)),
+        ("LIMIT range(1, 3)[0]", {}, (None, 1)),
+        ("LIMIT range(1, 3)[-1]", {}, (None, 3)),
+        ("SKIP size(range(0, 9, 3))", {}, (4, None)),
+        ("LIMIT $list[1]", {"list": [5, 6]}, (None, 6)),
+        ("LIMIT coalesce($x, 5)", {"x": None}, (None, 5)),
+        ("LIMIT coalesce($x, 5)", {"x": 2}, (None, 2)),
+        ("SKIP $page * $size LIMIT $size", {"page": 3, "size": 10}, (30, 10)),
+    ],
+)
+def test_skip_and_limit_take_a_constant_expression(tail, params, expected):
+    assert _page(f"MATCH (n) RETURN n {tail}", params) == expected
+
+
+def test_skip_and_limit_an_integer_literal_and_a_parameter_are_as_they_were():
+    q = parse_query("MATCH (n) RETURN n SKIP 2 LIMIT 3")
+    assert (q.skip, q.limit) == (2, 3) and type(q.skip) is int
+    q = parse_query("MATCH (n) RETURN n SKIP $a LIMIT $b")
+    assert q.skip == ast.Variable("a", is_parameter=True) and q.limit == ast.Variable("b", is_parameter=True)
+    assert _page("MATCH (n) RETURN n SKIP $a LIMIT $b", {"a": 1.0, "b": 2}) == (1, 2)
+
+
+def test_a_pagination_expression_reaches_the_sql_as_its_value():
+    sql = _sql("MATCH (n) RETURN n SKIP $a * $b LIMIT size($l)", {"a": 2, "b": 3, "l": [1, 2, 3, 4]})
+    assert "OFFSET 6" in sql.upper().replace("\n", " ") or "6" in sql
+    assert "4" in sql
+    sql = _sql("MATCH (n) WITH n SKIP $a * $b LIMIT $a + $b RETURN n", {"a": 2, "b": 3})
+    assert "6" in sql and "5" in sql
+
+
+@pytest.mark.parametrize(
+    "tail, params, message",
+    [
+        ("LIMIT n.a + 1", {}, "NonConstantExpression"),
+        ("SKIP count(*) + 1", {}, "NonConstantExpression|NestedAggregation|InvalidAggregation|Aggregat"),
+        ("LIMIT $a - 10", {"a": 4}, "NegativeIntegerArgument"),
+        ("LIMIT $a * 1.5", {"a": 3}, "InvalidArgumentType"),
+        ("LIMIT $a", {"a": 1.5}, "InvalidArgumentType"),
+        ("LIMIT $a + $b", {"a": 1}, "not provided"),
+        ("LIMIT $a * 2", {}, "not provided"),
+        ("LIMIT $a + 1", {"a": "x"}, "InvalidArgumentType"),
+        ("LIMIT toInteger($x)", {"x": "abc"}, "InvalidArgumentType"),
+        ("LIMIT size($x)", {"x": 5}, "InvalidArgumentType"),
+        ("LIMIT size($x) + 1", {"x": None}, "InvalidArgumentType"),
+    ],
+)
+def test_a_pagination_expression_that_is_not_a_valid_count_is_refused_by_name(tail, params, message):
+    with pytest.raises(Exception, match=message):
+        _page(f"MATCH (n) RETURN n {tail}", params)
+
+
+@pytest.mark.parametrize("tail", ["LIMIT", "SKIP", "LIMIT +", "SKIP * 2", "LIMIT (1", "LIMIT 1 +"])
+def test_a_pagination_clause_without_a_value_is_still_a_syntax_error(tail):
+    with pytest.raises(CypherParseError):
+        parse_query(f"MATCH (n) RETURN n {tail}")
+
+
+# ---------------------------------------------------------------------------------------------------------------------
 # with-star-and-items: `WITH *, n.a AS a` (openCypher: the star carries every variable in scope, the items follow)
 
 

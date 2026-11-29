@@ -8276,75 +8276,140 @@ def _preprocess_order_by_items(query, context, items, alias_to_sql, _proc_prefix
     return items
 
 
-def _eval_pagination_expr(value) -> Optional[float]:
-    """Evaluate a SKIP/LIMIT expression that contains no Variable references.
+class _NotConstant(Exception):
+    """A SKIP/LIMIT expression that reads a row (a variable, a property, an aggregate) or uses what it cannot fold."""
 
-    Returns the float result, or None if the expression contains variables.
-    Supports: integer/float literals, FunctionCall (tointeger, ceil, floor, round,
-    abs, rand, sqrt, log, exp, sin, cos, tan), and binary arithmetic.
-    """
-    if value is None:
-        return None
-    if isinstance(value, (int, float)):
-        return float(value)
+
+def _pagination_constant(value, params, used):
+    """The value of a SKIP/LIMIT expression that holds no row variable: literals, parameters (`params`), arithmetic,
+    and the constant functions below. `used` collects the names of the parameters read. Raises _NotConstant for
+    anything that reads a row or that this does not fold (the caller reports NonConstantExpression)."""
+    import math
+
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
     if isinstance(value, ast.Literal):
         v = value.value
-        if isinstance(v, (int, float)):
-            return float(v)
-        return None
-    if isinstance(value, (ast.Variable, ast.PropertyReference)):
-        return None  # contains variable reference — cannot eval statically
-    if isinstance(value, ast.FunctionCall):
-        fname = value.function_name.lower()
-        import math as _math
+        if isinstance(v, list):
+            return [_pagination_constant(e, params, used) for e in v]
+        if isinstance(v, dict):
+            return {k: _pagination_constant(e, params, used) for k, e in v.items()}
+        return v
+    if isinstance(value, ast.Variable):
+        if not value.is_parameter:
+            raise _NotConstant
+        if value.name not in params:
+            raise ValueError(f"Parameter '${value.name}' used in SKIP/LIMIT but not provided in params dict")
+        used.add(value.name)
+        return params[value.name]
+    if isinstance(value, ast.SubscriptExpression):
+        seq = _pagination_constant(value.expression, params, used)
+        idx = _pagination_constant(value.index, params, used)
+        if seq is None or idx is None:
+            return None
+        if isinstance(seq, list) and isinstance(idx, int) and not isinstance(idx, bool):
+            return seq[idx] if -len(seq) <= idx < len(seq) else None
+        raise _NotConstant
+    if not isinstance(value, ast.FunctionCall):
+        raise _NotConstant  # a property, an aggregate, a comprehension ...: it reads rows
+    fname = value.function_name.lower()
+    if fname == "rand" and not value.arguments:
         import random as _random
 
-        # Arithmetic operators are encoded as __arith_<op> by the parser
-        if fname.startswith("__arith_") and len(value.arguments) == 2:
-            lv = _eval_pagination_expr(value.arguments[0])
-            rv = _eval_pagination_expr(value.arguments[1])
-            if lv is None or rv is None:
+        return _random.random()
+    args = [_pagination_constant(a, params, used) for a in value.arguments]
+    if fname.startswith("__arith_") and len(args) == 2:
+        left, right = args
+        if any(isinstance(x, bool) or not isinstance(x, (int, float)) for x in (left, right)):
+            if left is None or right is None:
                 return None
-            op = fname[len("__arith_") :]
-            if op == "*":
-                return lv * rv
-            if op == "+":
-                return lv + rv
-            if op == "-":
-                return lv - rv
-            if op == "/":
-                return lv / rv if rv != 0 else None
-            if op == "%":
-                return lv % rv if rv != 0 else None
-            if op == "^":
-                return lv**rv
+            raise SyntaxError(
+                f"InvalidArgumentType: SKIP/LIMIT arithmetic takes numbers, got {type(left).__name__} and "
+                f"{type(right).__name__}"
+            )
+        op = fname[len("__arith_"):]
+        both_int = isinstance(left, int) and isinstance(right, int)
+        if op == "+":
+            return left + right
+        if op == "-":
+            return left - right
+        if op == "*":
+            return left * right
+        if op in ("/", "%") and right == 0:
+            raise _NotConstant
+        if op == "/":
+            return int(left / right) if both_int else left / right  # integer division truncates toward zero
+        if op == "%":
+            return int(math.fmod(left, right)) if both_int else math.fmod(left, right)
+        if op == "^":
+            return float(left) ** right
+        raise _NotConstant
+    if fname == "coalesce":
+        return next((a for a in args if a is not None), None)
+    if fname in ("head", "last") and len(args) == 1 and (args[0] is None or isinstance(args[0], list)):
+        return args[0][0 if fname == "head" else -1] if args[0] else None
+    if fname == "range" and len(args) in (2, 3) and all(isinstance(a, int) and not isinstance(a, bool) for a in args):
+        step = args[2] if len(args) == 3 else 1
+        if step == 0:
+            raise _NotConstant
+        return list(range(args[0], args[1] + (1 if step > 0 else -1), step))
+    if fname == "size" and len(args) == 1:
+        a = args[0]
+        if a is None:
             return None
-        args = [_eval_pagination_expr(a) for a in value.arguments]
-        # rand() needs no arguments evaluated
-        if fname == "rand":
-            return _random.random()
-        if any(a is None for a in args):
-            return None  # variable arg — cannot eval statically
-        _fn_map = {
-            "tointeger": lambda a: float(int(a[0])),
-            "tofloat": lambda a: float(a[0]),
-            "ceil": lambda a: float(_math.ceil(a[0])),
-            "floor": lambda a: float(_math.floor(a[0])),
-            "round": lambda a: float(round(a[0])),
-            "abs": lambda a: float(abs(a[0])),
-            "sqrt": lambda a: float(_math.sqrt(a[0])),
-            "log": lambda a: float(_math.log(a[0])),
-            "exp": lambda a: float(_math.exp(a[0])),
-            "sin": lambda a: float(_math.sin(a[0])),
-            "cos": lambda a: float(_math.cos(a[0])),
-            "tan": lambda a: float(_math.tan(a[0])),
-        }
-        if fname in _fn_map:
+        if isinstance(a, (list, str)):
+            return len(a)
+        raise SyntaxError(f"InvalidArgumentType: size() takes a list or a string, got {type(a).__name__}")
+    if len(args) == 1:
+        a = args[0]
+        if a is None:
+            return None
+        if fname in ("tointeger", "tofloat") and isinstance(a, str):
             try:
-                return _fn_map[fname](args)
-            except Exception:
+                a = float(a.strip())
+            except ValueError:
                 return None
+        if isinstance(a, bool) or not isinstance(a, (int, float)):
+            raise _NotConstant
+        folded = {
+            "tointeger": lambda x: int(x),
+            "tofloat": lambda x: float(x),
+            "ceil": lambda x: float(math.ceil(x)),
+            "floor": lambda x: float(math.floor(x)),
+            "round": lambda x: float(round(x)),
+            "abs": lambda x: abs(x),
+            "sqrt": lambda x: math.sqrt(x),
+            "log": lambda x: math.log(x),
+            "exp": lambda x: math.exp(x),
+            "sin": lambda x: math.sin(x),
+            "cos": lambda x: math.cos(x),
+            "tan": lambda x: math.tan(x),
+        }.get(fname)
+        if folded is not None:
+            try:
+                return folded(a)
+            except (ValueError, OverflowError):
+                raise _NotConstant
+    raise _NotConstant
+
+
+def _eval_pagination_expr(value, params=None) -> Optional[float]:
+    """The number a SKIP/LIMIT expression with no row variable comes to, or None when it reads a row (or folds to
+    something that is not a number and uses no parameter). A parameter's value is read from `params`; a result that is
+    null or not a number through a parameter is an InvalidArgumentType."""
+    if value is None:
         return None
+    used: set = set()
+    try:
+        result = _pagination_constant(value, params or {}, used)
+    except _NotConstant:
+        return None
+    if isinstance(result, bool) or not isinstance(result, (int, float)):
+        if used or result is None:
+            what = "null" if result is None else type(result).__name__
+            raise SyntaxError(f"InvalidArgumentType: SKIP/LIMIT requires an integer, got {what}")
+        return None
+    return float(result) if not isinstance(result, int) else result
 
 
 def _resolve_pagination_value(
@@ -8371,7 +8436,7 @@ def _resolve_pagination_value(
         _validate_pagination_int(resolved_int, clause)
         return resolved_int
     # Try to evaluate function/arithmetic expressions with no variable references
-    evaled = _eval_pagination_expr(value)
+    evaled = _eval_pagination_expr(value, getattr(context, "input_params", None))
     if evaled is not None:
         if evaled != int(evaled):
             raise SyntaxError(

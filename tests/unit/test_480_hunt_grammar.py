@@ -29,16 +29,6 @@ PARAMS = {
 #: (root cause id, classification, the smallest query that shows it)
 ROOT_CAUSES = [
     (
-        "skip-limit-expression",
-        "parse error",
-        "MATCH (n) RETURN n SKIP $pint * $lim LIMIT $lim",
-    ),
-    (
-        "skip-limit-function",
-        "unsupported-feature",
-        "MATCH (n) RETURN n LIMIT toInteger($pint)",
-    ),
-    (
         "set-from-graph-map",
         "unsupported-feature",
         "MATCH (m:L), (n:L) SET n += properties(m)",

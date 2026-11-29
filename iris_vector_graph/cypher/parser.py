@@ -1984,32 +1984,27 @@ class Parser:
                 break
         return ast.OrderByClause(items=items)
 
+    def _parse_page_value(self) -> Any:
+        """The value after SKIP or LIMIT: an integer literal (as an int), or an expression (a parameter is a
+        Variable). openCypher asks only that it holds no row variable; the translator evaluates it (4.8.0: it took a
+        literal, a parameter or a function, so `SKIP $page * $size` and `LIMIT 5 - 2` did not parse)."""
+        start = self.lexer.token_index
+        tok = self.peek()
+        expr = self.parse_expression()
+        if tok.kind == TokenType.INTEGER_LITERAL and self.lexer.token_index == start + 1 and tok.value is not None:
+            return int(tok.value)
+        return expr
+
     def parse_limit(self) -> Any:
-        """Parse LIMIT clause. Accepts integer literals, parameter references ($name), or expressions."""
+        """Parse LIMIT clause: an integer literal, a parameter, or a constant expression."""
         if self.matches(TokenType.LIMIT):
-            tok = self.peek()
-            if tok.kind == TokenType.PARAMETER:
-                self.eat()
-                return ast.Variable(tok.value or "", is_parameter=True)  # resolved later against params
-            if tok.kind == TokenType.INTEGER_LITERAL:
-                tok = self.expect(TokenType.INTEGER_LITERAL)
-                return int(tok.value) if tok.value is not None else None
-            # Expression (e.g. toInteger(ceil(1.7))) — parse and store as AST node
-            return self.parse_expression()
+            return self._parse_page_value()
         return None
 
     def parse_skip(self) -> Any:
-        """Parse SKIP clause. Accepts integer literals, parameter references ($name), or expressions."""
+        """Parse SKIP clause: an integer literal, a parameter, or a constant expression."""
         if self.matches(TokenType.SKIP):
-            tok = self.peek()
-            if tok.kind == TokenType.PARAMETER:
-                self.eat()
-                return ast.Variable(tok.value or "", is_parameter=True)  # resolved later against params
-            if tok.kind == TokenType.INTEGER_LITERAL:
-                tok = self.expect(TokenType.INTEGER_LITERAL)
-                return int(tok.value) if tok.value is not None else None
-            # Expression (e.g. toInteger(rand()*9)) — parse and store as AST node
-            return self.parse_expression()
+            return self._parse_page_value()
         return None
 
 

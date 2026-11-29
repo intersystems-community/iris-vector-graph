@@ -79,6 +79,16 @@ tests); a backtick name that is an identifier (``$`a` ``) is the plain parameter
   named path, so it takes the translator's statements. Checked by translation only here; the live check is
   `tests/e2e/test_480_parse_e2e.py`.
 
+- **`SKIP` and `LIMIT` take a constant expression, with functions.** `LIMIT 1 + 1`, `SKIP 10 / 5`, `LIMIT (2)`,
+  `SKIP -0`, `LIMIT 0x1F`, `SKIP toInteger(1.9)`, `LIMIT abs(-2)`, `SKIP head([1, 2])`, `LIMIT range(1, 3)[0]` and
+  `LIMIT $a + 1` raised a parse error or "NonConstantExpression"; only a literal or a lone parameter was read. The
+  page value is now parsed as an expression and folded to a whole number before the statement is built (arithmetic,
+  parentheses, hex and octal, a parameter bound at the call, and the functions that need no row: `toInteger`, `abs`,
+  `size`, `head`, `last`, `range`, `coalesce`, a subscript of a constant list). A value that reads a row (`LIMIT n.k`,
+  `SKIP count(*)`) is a "NonConstantExpression", a non-integer is an "InvalidArgumentType", a negative number is a
+  "NegativeIntegerArgument", as the TCK expects. Checked by translation here; the live check is
+  `tests/e2e/test_480_parse_e2e.py`.
+
 **Fixed: the revision ledger**
 
 - **A ledger enabled over edges that `BulkLoader.load_edges` wrote verifies `equal` when nobody has touched it.**
