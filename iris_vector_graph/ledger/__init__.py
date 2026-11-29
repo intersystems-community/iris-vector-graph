@@ -19,6 +19,8 @@ from .client import (
     Revision,
     RevisionInfo,
 )
+from .diff_report import GROUPS as DIFF_GROUPS
+from .diff_report import DiffReport
 from .errors import (
     ChangesetOperationError,
     ChangesetTooLargeError,
@@ -55,6 +57,8 @@ __all__ = [
     "CommitResult",
     "HistoryPage",
     "Revision",
+    "DiffReport",
+    "DIFF_GROUPS",
     "LedgerCounters",
     "RedactionReceipt",
     "IdempotencyRedactedError",

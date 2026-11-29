@@ -615,13 +615,15 @@ class DiffEntry:
         """
         if self.entity_kind != "rel":
             return None
-        src = self.after if self.after is not None else self.before
-        if not isinstance(src, str):  # absent, or an unreadable side with nothing else to read the tuple from
-            return None
-        try:
-            return json.loads(src)
-        except Exception:
-            return None
+        # the tuple is in the side that holds one: ``after`` for a new statement, ``before`` for a deleted one or one
+        # that became unreadable; a statement never seen that could not be read names itself by its tuple
+        for src in (self.after, self.before, self.entity_id):
+            if isinstance(src, str) and src.startswith("{"):
+                try:
+                    return json.loads(src)
+                except ValueError:
+                    return None
+        return None
 
     def to_wire(self) -> Dict[str, Any]:
         wire = {

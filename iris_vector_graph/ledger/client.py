@@ -764,6 +764,17 @@ class GraphLedger:
         )
         return forward if a <= b else forward.inverse()
 
+    def diff_report(self, from_id: str, to_id: str):
+        """What changed between two revisions, in review terms (spec 265 story 4): a
+        :class:`~iris_vector_graph.ledger.diff_report.DiffReport` with the net changes in five groups, ``added``,
+        ``changed``, ``missing``, ``unreadable`` (it could not be read at ``to_id``) and ``resolved`` (it could not be
+        read at ``from_id``), each entry a ``DiffEntry``, in :meth:`diff`'s order. ``report.redacted`` counts the
+        records in the range that a redaction removed. The report for ``(to_id, from_id)`` is ``report.inverse()``.
+        Raises ``UnknownRevisionError`` naming a revision the ledger does not hold."""
+        from .diff_report import DiffReport
+
+        return DiffReport.from_diff(self.diff(from_id, to_id), str(from_id), str(to_id))
+
     def reconstruct(self, revision_id: str, *, stream: bool = False):
         from .replay import iter_records_sql, reconstruct
 
