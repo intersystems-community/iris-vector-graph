@@ -898,7 +898,9 @@ class GraphLedger:
         The two are separate findings on the report: ``report.chain`` (intact, broken or unsealed, with each failure
         naming its revision and, for a record, its ordinal) and ``report.result`` (``equal`` or ``diverges``).
         ``report.ok`` is both. ``anchor`` (an :class:`~iris_vector_graph.ledger.chain.Anchor` taken earlier with
-        :meth:`anchor`) also proves the history was not cut short or rewritten since. A read that fails raises
+        :meth:`anchor`) also proves the history was not cut short or rewritten since. ``report.redactions`` holds each
+        tombstone to the redaction revision that accounts for it (a tombstone no redaction wrote keeps the chain intact
+        and fails here), and ``report.ok`` needs it. A read that fails raises
         :class:`LedgerVerificationReadError`; it never reads as ``equal``.
         """
         from .replay import verify as _verify

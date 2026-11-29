@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple, Union
 
+from .append_only import RedactionAccount
 from .errors import LedgerVerificationReadError, ReconstructionTooLargeError
 from . import state_root as _state_root
 from .state_root import UNREADABLE, _Unreadable
@@ -884,6 +885,9 @@ class VerificationReport:
     #: The recorded state roots against a replay (:class:`~iris_vector_graph.ledger.state_root.RootReport`); None while
     #: a redaction runs.
     roots: Any = None
+    #: The tombstones the history holds against the redaction revisions that account for them
+    #: (:class:`~iris_vector_graph.ledger.append_only.RedactionReport`, spec 265 story 7); None while a redaction runs.
+    redactions: Any = None
     unread: List[str] = field(default_factory=list)
 
     @property
@@ -897,6 +901,7 @@ class VerificationReport:
             and self.chain is not None
             and self.chain.intact
             and (self.roots is None or self.roots.ok)
+            and (self.redactions is None or self.redactions.ok)
         )
 
 
@@ -1297,14 +1302,16 @@ def verify(
     # the chain first: it carries the state roots the replay below is asked to reproduce
     chain = ledger.verify_chain(anchor=anchor)
     recorded_roots = dict(chain.state_roots)
+    # the same pass holds each tombstone to the redaction revision that accounts for it (spec 265 story 7, FR-042)
+    account = RedactionAccount()
+    records = account.observe(iter_records_sql(conn, schema, 1, head.seq))
     if recorded_roots:
         # one pass builds the state and the root after each revision that recorded one (FR-005b)
-        replayed, replayed_roots, redacted_seqs = _state_root.replay_with_roots(
-            iter_records_sql(conn, schema, 1, head.seq), wanted=set(recorded_roots)
-        )
+        replayed, replayed_roots, redacted_seqs = _state_root.replay_with_roots(records, wanted=set(recorded_roots))
     else:
-        replayed = reconstruct(iter_records_sql(conn, schema, 1, head.seq), bound=None, stream=False)
+        replayed = reconstruct(records, bound=None, stream=False)
         replayed_roots, redacted_seqs = {}, set()
+    redactions = account.report()
     roots = _state_root.check_roots(head.seq, recorded_roots, replayed_roots, redacted_seqs)
 
     def lookup(t):
@@ -1331,10 +1338,17 @@ def verify(
         classification=classification,
         chain=chain,
         roots=roots,
+        redactions=redactions,
     )
-    failed = _record_verify(
-        ledger, "chain_broken" if chain.status == "broken" else ("state_root_mismatch" if not roots.ok else result)
-    )
+    if chain.status == "broken":
+        outcome = "chain_broken"
+    elif not roots.ok:
+        outcome = "state_root_mismatch"
+    elif not redactions.ok:
+        outcome = "redaction_unaccounted"
+    else:
+        outcome = result
+    failed = _record_verify(ledger, outcome)
     if failed:
         report.result, report.unread = COULD_NOT_VERIFY, [failed]
         return report

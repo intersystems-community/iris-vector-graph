@@ -136,6 +136,11 @@ class LedgerInconsistencyError(LedgerError):
     """The ledger's own structures disagree with each other."""
 
 
+class LedgerHistoryExistsError(LedgerError):
+    """A restore would lay an archive's ledger over a ledger that already has revisions (spec 265 story 7): the archive's
+    records and head would overwrite the ones there. Nothing was erased or written."""
+
+
 class NodeNotFoundError(ChangesetOperationError):
     """A relationship operation references a node that does not exist (FR-008, spec 217).
 
@@ -330,6 +335,7 @@ __all__ = [
     "LedgerLockTimeoutError",
     "LedgerTransactionOpenError",
     "LedgerInconsistencyError",
+    "LedgerHistoryExistsError",
     "NodeNotFoundError",
     "IdempotencyRedactedError",
     "RedactionTargetLiveError",

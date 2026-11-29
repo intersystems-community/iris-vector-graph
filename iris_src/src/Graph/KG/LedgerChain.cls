@@ -69,6 +69,7 @@ ClassMethod ChainRevision(pSeq As %Integer, pKind As %String, pActor As %String,
 {
     Set tPrev = ..PrevHash(pSeq)
     If tPrev = "" {
+        If ..ChainDamaged() Return ..DamagedError()
         Return ##class(Graph.KG.Ledger).Err("inconsistent", "revision " _ (pSeq - 1) _ " has no chain hash: the ledger was written before 4.8.0 and has not been sealed (ledger.seal())")
     }
     Set tAcc = ..#ZERO, tOrd = ""
@@ -91,12 +92,30 @@ ClassMethod ChainRevision(pSeq As %Integer, pKind As %String, pActor As %String,
 
 /// ---------------------------------------------------------------- sealing a ledger from before 4.8.0
 
-/// 1 when the ledger has revisions and the head has no chain hash.
+/// 1 when the ledger has revisions, has never had a chain, and the head has no chain hash (a ledger written before 4.8.0).
+/// A ledger that has had one and has lost the head's entry is damaged, not unsealed: sealing it would compute a chain over
+/// whatever the records hold now and vouch for it (spec 265 story 7), so it is never sealed (see ChainDamaged).
 ClassMethod NeedsSeal() As %Boolean
 {
     Set tHead = +$Get(^IVG.Ledger("head"), 0)
     If tHead < 1 Return 0
+    If ..ChainDamaged() Return 0
     Return ($Data(^IVG.Ledger("chain", tHead)) = 0)
+}
+
+/// 1 when a chain was written (^IVG.Ledger("meta", "chained")) and the head has lost its entry. verify() names the revision
+/// (missing_chain_hash); a commit, a seal and a redaction refuse until the ledger is repaired from a copy of it.
+ClassMethod ChainDamaged() As %Boolean
+{
+    Set tHead = +$Get(^IVG.Ledger("head"), 0)
+    If tHead < 1 Return 0
+    Return ((+$Get(^IVG.Ledger("meta", "chained"), 0) = 1) && ($Data(^IVG.Ledger("chain", tHead)) = 0))
+}
+
+/// The refusal a commit, a seal or a redaction returns for a damaged chain: error JSON, nothing written.
+ClassMethod DamagedError() As %String
+{
+    Quit ##class(Graph.KG.Ledger).Err("inconsistent", "the chain of revision " _ (+$Get(^IVG.Ledger("head"), 0)) _ " is missing: the ledger's chain was edited outside IVG. Nothing was written, and a seal would only compute a chain over the records as they are now. Run ledger.verify() to see what the chain finds, and restore the ledger from a copy")
 }
 
 /// 1 when the ledger has a chain at its head and the replayed state and the tree do not reflect the head (a ledger sealed
@@ -116,6 +135,7 @@ ClassMethod NeedsRoot() As %Boolean
 ClassMethod SealInLock(pActor As %String, Output pCreated As %Boolean) As %String
 {
     Set pCreated = 0
+    If ..ChainDamaged() Return ..DamagedError()
     Set tChain = ..NeedsSeal()
     If 'tChain && '..NeedsRoot() Return ""
     Set tHead = +$Get(^IVG.Ledger("head"), 0)

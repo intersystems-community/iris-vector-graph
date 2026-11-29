@@ -4,6 +4,7 @@ import numbers
 import re
 from typing import Any, Dict, List, Optional
 
+from iris_vector_graph._dictionary import compiled_class_exists
 from iris_vector_graph._engine._rdf_utils import graph_id_of_iri
 from iris_vector_graph._engine.ledger import ledger_check as _ledger_check
 from iris_vector_graph._widths import KEY_WIDTH, VALUE_WIDTH, check_width
@@ -440,6 +441,11 @@ def kg_export_subscripts() -> List[List[str]]:
 
 #: The ledger export format versions ``import_graph_ndjson`` reads (spec 263; the header line names one).
 LEDGER_EXPORT_VERSIONS = (1,)
+
+
+def _archive_holds_ledger(global_names: List[str], schema: str) -> bool:
+    """Whether an archive's global files include the ledger's (``^IVG.Ledger`` or its two persistent classes' storage)."""
+    return bool({"IVG.Ledger", *ledger_storage_globals(schema), *LEGACY_SNAPSHOT_GLOBALS} & set(global_names))
 
 
 def _check_ledger_export_header(header: Dict[str, Any], path: str) -> None:
@@ -1171,6 +1177,27 @@ class SnapshotMixin:
                 "subscripts mean different things. Restore it into a database of its "
                 "own layout and migrate there."
             )
+
+        # Spec 265 story 7: an archive's ledger is written with plain global sets, which the immutability triggers never
+        # see. Over a ledger that has revisions that rewrites the history (records overwritten, the head moved back), so
+        # it is refused here, before anything is erased or written, in both modes.
+        schema = getattr(self, "_schema_prefix", "Graph_KG")
+        archived = [
+            n.replace("globals/", "").replace(".ndjson", "").replace(".xml", "").replace(".gof", "") for n in global_files
+        ]
+        if _archive_holds_ledger(archived, schema):
+            iris_obj = self._iris_obj()
+            if compiled_class_exists(self.conn, "Graph.KG.Ledger", native=iris_obj):
+                head = int(self.ledger.meta().get("head_seq") or 0)
+                if head > 0:
+                    from iris_vector_graph.ledger.errors import LedgerHistoryExistsError
+
+                    raise LedgerHistoryExistsError(
+                        f"restore_snapshot: this database's ledger holds {head} revision(s), and the archive carries a "
+                        "ledger of its own. Writing it over the history there would rewrite that history, so nothing was "
+                        "erased or written. Restore into a database whose ledger is empty (a new namespace), or take the "
+                        "archive without its ledger"
+                    )
 
         restored_tables: Dict[str, int] = {}
         failed_rows: Dict[str, int] = {}
