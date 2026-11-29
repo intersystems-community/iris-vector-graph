@@ -60,6 +60,23 @@ def unwind_by_index(used: list):
         _unwind_by_index.reset(token)
 
 
+#: Spec 265 (an as-of read): the schema that holds the four data tables (``_GRAPH_SCOPED_TABLES``) for the translation in
+#: progress, or None for the engine's own. The functions stay in the IVG Schema: only where the rows are read changes.
+_translation_data_schema: contextvars.ContextVar = contextvars.ContextVar("ivg_translation_data_schema", default=None)
+
+
+@contextlib.contextmanager
+def data_schema(schema: str):
+    """Translate with ``nodes``, ``rdf_labels``, ``rdf_props`` and ``rdf_edges`` named in ``schema`` (spec 265: the
+    scratch tables an as-of read loads a reconstruction into). Everything else, the functions included, is named as
+    it always is."""
+    token = _translation_data_schema.set(schema)
+    try:
+        yield
+    finally:
+        _translation_data_schema.reset(token)
+
+
 def _current_prefix() -> str:
     """The prefix the translation in progress qualifies names with: its engine's schema, else the module default, else
     ``Graph_KG``.
@@ -376,6 +393,9 @@ def _table(name: str, prefix: Optional[str] = None) -> str:
     """
     validate_table_name(name)
     p = prefix if prefix is not None else _current_prefix()
+    data = _translation_data_schema.get()
+    if data is not None and name in _GRAPH_SCOPED_TABLES and p == _current_prefix():
+        p = data  # an as-of read (spec 265): the same statement over the scratch copy of the four data tables
     if p:
         return f"{p}.{name}"
     return name
