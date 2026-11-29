@@ -20,7 +20,6 @@ accepted, and says nothing about what it should answer.
 
 from __future__ import annotations
 
-import json
 import re
 
 import pytest
@@ -46,7 +45,7 @@ def _arity_gaps(query, params=None):
     """[(statement index, placeholders, bound values)] for each statement whose two counts differ."""
     r = _translate(query, params)
     sql = r.sql if isinstance(r.sql, list) else [r.sql]
-    bound = r.parameters if isinstance(r.sql, list) else [r.parameters]
+    bound = r.parameters if isinstance(r.sql, list) else r.parameters[:1]  # one statement: parameters[0]
     gaps = []
     for i, (s, p) in enumerate(zip(sql, bound)):
         if s.startswith("__"):
@@ -123,57 +122,7 @@ def test_the_query_translates(query, params):
 
 
 # --- arity: the SQL has as many `?` as there are bound values -------------------------------------------------------
-
-ARITY_CASES = [
-    # any/all/none/single and a list comprehension repeat the predicate's SQL, and its parameter is bound once
-    ("arity-quantifier-param", "MATCH (n:X) WHERE any(k IN n.refs WHERE k = $p) RETURN n.id AS id", {"p": "a"}),
-    # XOR over label predicates
-    ("arity-xor", "MATCH (n:L1) WHERE n:A XOR n:B RETURN n.id AS id", {}),
-    # a grouping key that holds a parameter beside an aggregate
-    ("arity-group-key-param", "MATCH (n:Node) RETURN n.value + $x AS v, count(*) AS c", {"x": 1}),
-    # ORDER BY an alias whose expression holds a parameter
-    ("arity-order-alias-param", "MATCH (n:Node) RETURN n.value + $x AS v ORDER BY v", {"x": 1}),
-    # `$p IS NULL OR k.p = $p` in the WHERE of a statement that writes (the same WHERE with a RETURN is fine)
-    ("arity-null-guard-write", "MATCH (k:Keyword) WHERE $p IS NULL OR k.p = $p SET k.x = 1", {"p": "a"}),
-    # a parameter used twice in a CASE inside ON MATCH SET
-    ("arity-merge-case", "MERGE (n:N {k: $k}) ON MATCH SET n.c = CASE WHEN n.c > $c THEN n.c ELSE $c END", {"k": "a", "c": 1}),
-    # an undirected hop whose far node's property map names an UNWIND variable, with a parameter on the near node
-    (
-        "arity-undirected-unwind",
-        "UNWIND $ids AS i MATCH (c:Entity {uuid: $c})-[:R]-(n:Entity {uuid: i}) RETURN n.uuid AS u",
-        {"ids": ["a", "b"], "c": "x"},
-    ),
-    # more values bound than placeholders (ON CREATE SET and ON MATCH SET both write `a`)
-    (
-        "arity-merge-set-extra-param",
-        "MERGE (u:User {email: $email}) ON CREATE SET u.a = $a, u.t = datetime() "
-        "ON MATCH SET u.a = coalesce(u.a, $a), u.t = datetime() RETURN u",
-        {"email": "e", "a": 1},
-    ),
-]
-
-
-@pytest.mark.parametrize(
-    "query, params",
-    [pytest.param(q, p, id=rc, marks=_xfail(rc, AssertionError)) for rc, q, p in ARITY_CASES],
-)
-def test_every_placeholder_has_a_bound_value(query, params):
-    assert _arity_gaps(query, params) == []
-
-
-# --- a parameter that vanishes ---------------------------------------------------------------------------------------
-
-
-@_xfail("rel-param-dropped", AssertionError)
-@pytest.mark.parametrize(
-    "query",
-    [
-        "CREATE (a)-[:R {w: $w}]->(b)",
-        "MERGE (a:A {id: 1})-[:R {w: $w}]->(b:B {id: 2})",
-    ],
-)
-def test_a_parameter_in_a_relationship_property_is_stored(query):
-    """With both ends created by the statement the property's value is not in the SQL or its parameters (between
-    MATCHed nodes it is stored, and a literal is stored in both cases)."""
-    r = _translate(query, {"w": 7321})
-    assert "7321" in json.dumps([r.sql, r.parameters], default=str)
+#
+# Fixed in 4.8.0 (all eight cases and `rel-param-dropped`): tests/unit/test_480_param_arity_invariant.py holds their
+# queries, and every other query of this file that takes a parameter, under the invariant. A new arity case goes in
+# an `ARITY_CASES` list here, `_xfail`-marked, with `_arity_gaps(query, params) == []` as its assertion.

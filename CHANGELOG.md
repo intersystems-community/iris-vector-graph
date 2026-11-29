@@ -20,6 +20,54 @@ SET n += row.props`, `WITH {a: 1} AS m MATCH (n) SET n += m` and the same on a r
   to the same statements as 4.7.2. Not covered: `UNWIND $rows AS row WITH row MATCH ... SET n += row.props` (the
   UNWIND row passed through a WITH) still raises.
 
+**Fixed: Cypher parameters**
+
+Every statement the translator emits now binds as many values as it has `?`, in the order the `?` appear, and each
+`$parameter` is bound where the query uses it. `tests/unit/test_480_param_arity_invariant.py` states this for the hunt
+corpus's parameterised queries and about forty more, and reads where each value landed.
+
+- **`XOR`, `any`/`all`/`none`/`single` and list comprehensions bind their values once for each place they appear in
+  the SQL.** Symptom: `WHERE n:A XOR n:B`, `WHERE any(k IN n.refs WHERE k = $p)` and `[v IN [$id, $src] WHERE v IS NOT
+NULL]` failed with "Incorrect number of parameters" (the engine logged it and returned no rows). Cause: each of
+  these writes one of its operands into the SQL twice (XOR as `(a AND NOT b) OR (NOT a AND b)`, a quantifier as a
+  count over the list and again in the `NULL` test) and bound its values once. Now the values are bound again at each
+  copy, and a comprehension's source list, predicate and projection bind in the order they are written.
+- **`GROUP BY` and `ORDER BY` bind the parameters of the select item they repeat or name.** Symptom: `RETURN n.value
+  - $x AS v, count(*)` and `... AS v ORDER BY v` failed with "Incorrect number of parameters"; in `MATCH (n:X) RETURN
+  n.id AS id ORDER BY n.value * $y` the value of `$y`was bound first, to the`?`of the label (`label = 7002`), and the
+query matched nothing. Cause: a group key and an alias in`ORDER BY`are the select item's SQL, written again, and
+the parameter lists held only the select list's own values; an`ORDER BY`item's own parameters were put at the
+front of the select list's, ahead of the`?`of the`FROM`and`JOIN`. Now
+the group keys, the`HAVING`and each order item keep their own values, and the statement binds select, join,
+where, group and having in the order they are written.`ORDER BY`with`SKIP`on an engine that cannot`FETCH FIRST`binds the sort column's values where the projected`\_\_sort` column is.
+- **A parameter in a `WHERE` guard or a `CASE` binds with its clause.** Symptom: `WHERE $p IS NULL OR k.p = $p SET
+k.x = 1` failed with "Incorrect number of parameters"; `RETURN CASE WHEN n.v > $lo THEN $hi WHEN n.v > $mid THEN
+$mid ELSE $lo END` bound three values (`$hi`, `$mid`, `$lo`) for five `?`. Cause: a boolean test is translated into
+  the where list wherever it is written, so the `WHEN` conditions of a `CASE` in the select list left their values
+  in the where list, which that statement has no `?` for, and `$p IS NULL` in a `WHERE` was filed under the select
+  list. Now a `WHEN` condition's values move to the select list at its place in the text, and `IS NULL` /
+  `IS NOT NULL` on a parameter binds in the where list.
+- **An undirected hop after an `UNWIND` binds the parameters of both of its branches.** Symptom: `UNWIND $ids AS i
+MATCH (c:Entity {uuid: $c})-[:R]-(n:Entity {uuid: i}) RETURN n.uuid` failed with "Incorrect number of parameters".
+  Cause: the hop is written as two statements joined by `UNION ALL`, and each branch's values were cut from the join
+  list at the wrong offsets once the `UNWIND` put its own join first. Now each branch takes the values of its own
+  `FROM`, `JOIN` and `WHERE`.
+- **`MERGE ... ON CREATE SET` / `ON MATCH SET` bind the value of a parameter, and no value that is not theirs.**
+  Symptom: `MERGE (u:User {email: $email}) ON CREATE SET u.a = $a ON MATCH SET u.a = coalesce(u.a, $a) RETURN u` and
+  `ON MATCH SET n.c = CASE WHEN n.c > $c THEN n.c ELSE $c END` failed with "Incorrect number of parameters", and a
+  plain `ON CREATE SET u.a = $a` wrote the parse tree's text (`Variable(name='a', is_parameter=True)`) into the
+  `INSERT`, which the server rejects. Cause:
+  the fallback that writes an expression into an `UPDATE` returned the whole select list, which a later `RETURN` then
+  bound again ahead of its own values, and the plain form never looked the parameter's value up. Now the write binds
+  its own values only, and the parameter's value as `SET` binds it. Not fixed here: an `ON MATCH SET` expression that
+  reads the node's own property (`coalesce(u.a, ...)`, `CASE WHEN n.c > ...`) still writes an alias the `UPDATE` does
+  not define, with literals as with parameters; it fails at the server.
+- **`CREATE (a)-[:R {w: $w}]->(b)` and `MERGE (a:A {id: 1})-[:R {w: $w}]->(b:B {id: 2})` store the parameter.**
+  Symptom: the relationship was created with no `w`, and no error. Cause: when both ends are nodes the statement
+  creates, the relationship takes the fast path, which read a property's value from a literal or a `FOREACH` binding
+  and read a `$parameter` as null, which means "not stored". Now it reads the parameter's value, as every other path
+  does.
+
 **Fixed: the revision ledger**
 
 - **A ledger enabled over edges that `BulkLoader.load_edges` wrote verifies `equal` when nobody has touched it.**
