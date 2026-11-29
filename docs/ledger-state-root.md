@@ -16,7 +16,8 @@ vectors below are checked against both.
 does not reuse this one.
 
 Contents: what is hashed, the hash functions, where an entity goes in the tree, the root, reading an export file, test
-vectors, a worked example, the cost, and the revision chain that sits next to the root.
+vectors, a worked example, the cost, the revision chain that sits next to the root, and how the ledger records the root at
+commit and checks it.
 
 ## What is hashed
 
@@ -245,9 +246,9 @@ chain_hash(k)     = SHA-256-hex( enc("ivg-ledger-chain-v1")  || enc(prev) || enc
 - `prev` is the previous revision's chain hash; for revision 1 it is 64 zeros.
 - `seq`, `committed_ms` and `op_count` are decimal integers with no leading zeros. `kind` is the revision kind
   (`genesis`, `changeset`, `adoption`, `redaction`, `seal`).
-- `state_root` is the revision's recorded state root in hex, or the empty string when none was recorded (this release
-  records none at commit; the chain hash still names the field, so a later release can fill it without changing any
-  existing hash).
+- `state_root` is the revision's recorded state root in hex, or the empty string when none was recorded (a revision
+  of a ledger sealed after the fact, before its seal, has none; see "Recording the root at commit" below). The chain
+  hash names the field either way, so filling it changed no existing hash.
 - The chain covers only what a redaction leaves in place. It does not cover `message`, `source`, `correlation_id`,
   `idempotency_key` (redaction clears them), and it does not cover the random `revision_id`.
 
@@ -257,3 +258,105 @@ chain is original; the sealed span was hashed after the fact, so it proves nothi
 
 A holder of an **anchor** (`seq` and chain hash of the head, `GraphLedger.anchor()`) can later prove the history was not
 rewritten or cut short: `GraphLedger.verify(anchor=...)` reports an anchor the chain no longer contains.
+
+## Recording the root at commit
+
+Every revision of a sealed ledger records the state root of the graph as it stands after the revision (spec 265
+FR-009). The root is the second thing the chain hash names after the record digests, so a recorded root cannot be edited
+without breaking the chain. It is **recorded in the same transaction as the revision, under the head lock**, and it is
+either right or empty; a commit never records a root it did not compute from the ledger's own records.
+
+The root of a revision is a function of the revision's records and the state before them, exactly what a replay of the
+records from revision 1 computes. It is not read from the live tables: the tables hold values only (an unreadable item
+has no row there), and erasure takes rows out without a record. `verify()` compares the recorded root with a replay, so
+the recorded root has to be the replay's, whatever the tables hold.
+
+### What is stored
+
+Two structures live in `^IVG.Ledger`, so `PurgeAll` takes them with the rest. Neither holds anything a record does not;
+both can be rebuilt from the records, and `verify()` is what notices when they are not what the records say.
+
+- **The replayed state** (`"sh"`): the same logical graph `GraphState` keeps in memory: a node per `(graph, id)` with
+  its labels and properties, an index of the named graphs that hold an id, a statement per statement id with its tuple
+  and qualifiers, the live statement of a tuple, and the relationships that could not be read. A value is stored as
+  `"S"_value` or `"U"` (unreadable); user text is a subscript only behind a one-character prefix, because an empty
+  string is not a subscript and `"10"` sorts before `"9"`. It is what lets a commit re-hash a node whose one property
+  changed without reading the whole graph.
+- **The tree** (`"tr"`): per kind (`"n"` nodes, `"r"` relationships), the entity hashes (`"e"`, under the four-digit path
+  and the hex of `H(key)`, with the key's bytes) and the hash of every bucket at depths 1 to 4. The kind roots are
+  recomputed from the sixteen depth-1 buckets at the end of each commit; the root is one more hash over the two.
+- `("sr","at")`: the `seq` the two structures reflect. A commit that finds it is not the head records no root and
+  leaves both alone (the "right or empty" rule). It is set by the genesis and by a seal.
+
+### What a commit touches
+
+The records of the revision are applied to the replayed state in order, with the rules `GraphState.apply` has (an
+operation on a node that is not there is dropped; a default-graph write to a node only a named graph holds makes an
+implicit default-graph node; the same id in two graphs is two nodes; statements are named by id and found by tuple; a
+node, label set, property, relationship or qualifier that could not be read is the unreadable value). Each record names
+the entity it touches. After the last record, each touched entity is hashed **once** from the replayed state, and each
+touched bucket is re-hashed once, bottom up: the entity, its bucket, three buckets above it, the kind root and the root.
+That is the 11 operations and about 2.4 KB the cost table above counts for one changed entity, plus the work of
+reading the entity's own labels and properties; it does not grow with the graph.
+
+The ledger keeps a count of the hash operations and bytes of the last revision (`Graph.KG.LedgerState.LastCost()`), which
+the budget test reads.
+
+### The genesis, and a ledger that has no root
+
+The genesis revision (enable) applies its records to an empty state, so the genesis root is the root of the whole graph
+as the genesis captured it. Building the replayed state and the tree is linear in the size of the graph, once.
+
+A ledger written before 4.8.0 has no chain and no state. **One `seal` revision** gives it both (decided, spec 265 open
+question 3): it computes the chain over the revisions already there, replays every record once to build the replayed
+state and the tree, and records the root of the result as its own. The revisions before the seal have no recorded root
+(`state_root` is the empty string in their chain entry, and their chain hash names it as empty); `verify()` reports how
+many it skipped and does not call it a failure. The chain is original from the seal on (as above), and so is the root.
+`state_root(revision)` still computes the root of any earlier revision on demand from its reconstruction.
+
+A ledger sealed by a build that recorded no roots (a development ledger, never a release) is brought up the same way:
+the next `seal()`, or the next commit, writes a `seal` revision that builds the tree and records the root.
+
+### Redaction
+
+A redaction (ADR-0013) turns the records of a target into tombstones and leaves the chain as it was. The replayed state
+holds the target's content, though, and no replay of the records that remain would. So the last step of a redaction, in
+its own transaction, **rebuilds the replayed state and the tree from the records that remain**, revision by revision:
+
+- the rebuild is the same replay `verify()` runs, so the root of every revision after the redaction recomputes;
+- at each revision that recorded a root, the rebuild compares the replay's root with the recorded one. A revision whose
+  recorded root the remaining records no longer reproduce is one whose state included the target's content: its root
+  can no longer be recomputed. It is **not** rewritten (the chain covers it, and rewriting it would change a chain hash);
+- the redaction revision records those revisions, one record per run of consecutive seqs (`op` `redact`, entity kind
+  `revision`, attribute `state_root`, the first seq in the id, the last in the new value), so the fact is in the
+  history, covered by the chain, and not only in the verifier's output (FR-043). The redaction revision's own root is the
+  root of what remains.
+
+`verify()` reads those records. A recorded root that does not match its replay is `redacted` when a redaction revision
+names its seq, and a **mismatch** (a failure, with the root found and the one expected) when none does. A root that
+matches is `ok` whether or not a redaction touched earlier revisions. The tombstone of a record the replay needs is not
+guessed at: the replay skips it, as it always has.
+
+An erasure with no redaction after it (live rows gone, records intact) changes no replayed state: the records still say
+the content exists, and the roots keep saying so. That is the divergence `verify()` already reports between the store
+and the replay.
+
+### What `verify()` reports
+
+`verify()` has a third finding beside the chain and the store: the **roots**. For each revision with a recorded root it
+replays to that revision and compares:
+
+| Status         | Meaning                                                                                                          |
+| -------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `ok`           | the replay's root is the recorded root                                                                           |
+| `mismatch`     | it is not, and no redaction names the revision: the failure names the `seq`, the root found and the one recorded |
+| `redacted`     | it is not, and a redaction revision names the revision (it is covered by the chain, not recomputable)            |
+| `not_recorded` | the revision has no recorded root (before a seal, or a ledger whose tree was invalid when it committed)          |
+
+`report.ok` needs the chain intact, the store equal and no `mismatch`. A report counts the roots checked, `redacted` and
+`not_recorded` separately, so a reader sees how much of the history the roots cover.
+
+### What the chain does not cover
+
+The root and the chain cover graph content and the facts a redaction leaves in place. A revision's free text (message,
+source, correlation id, idempotency key) is in neither (spec 265 open question 1, decided: no).
