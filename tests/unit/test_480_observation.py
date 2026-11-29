@@ -205,12 +205,38 @@ def test_the_commit_payload_the_server_receives_holds_the_observation_and_no_cre
         assert shape not in payload
 
 
+def _schema_validator(name):
+    from pathlib import Path
+
+    import jsonschema  # in the dev extra
+
+    path = Path(__file__).resolve().parents[2] / "specs/213-graph-revision-ledger/contracts/changeset.schema.json"
+    schema = json.loads(path.read_text())
+    return jsonschema.Draft202012Validator({"$ref": f"#/$defs/{name}", "$defs": schema["$defs"]})
+
+
+def test_the_wire_form_of_a_changeset_with_an_observation_is_in_the_contract():
+    cs = _cs(observation={"instance": "plant-a", "connection": {**GOOD, "port": 1972, "tls": True}, "read_ms": 5})
+    errors = list(_schema_validator("Changeset").iter_errors(cs.to_wire()))
+    assert errors == [], [e.message for e in errors]
+    assert list(_schema_validator("Changeset").iter_errors(_cs().to_wire())) == []  # and none is still valid
+
+
+def test_a_commit_response_that_says_unchanged_and_a_revision_with_an_observation_are_in_the_contract():
+    resp = {"ok": True, "replayed": False, "unchanged": True, "stmt_ids": {}, "revision": {
+        **_BASE, "observation": {"instance": "plant-a", "read_ms": 5}}}
+    errors = list(_schema_validator("CommitResponse").iter_errors(resp))
+    assert errors == [], [e.message for e in errors]
+    resp["revision"]["observation"] = None
+    assert list(_schema_validator("CommitResponse").iter_errors(resp)) == []
+
+
 # --------------------------------------------------------------------------- #
 # reading it back: the wire form and the SQL columns
 # --------------------------------------------------------------------------- #
 
 _BASE = {
-    "seq": 3, "revision_id": "r" * 32, "parent_id": None, "kind": "changeset", "actor": "a", "actor_type": "human",
+    "seq": 3, "revision_id": "a" * 32, "parent_id": None, "kind": "changeset", "actor": "a", "actor_type": "human",
     "conn_user": "_SYSTEM", "committed_ms": 1000, "op_count": 1,
 }
 
