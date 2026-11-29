@@ -1160,6 +1160,43 @@ sorted({c.entity_kind for c in changes.entries})
 # → ['node', 'rel']
 ```
 
+Since 4.8.0 the same difference is also available in the terms a review decides in. `diff_report(from_id, to_id)`
+groups each net change into exactly one of five groups, by what the item was in the first revision and what it is in the
+second:
+
+| Group        | In `from_id`       | In `to_id`                    |
+| ------------ | ------------------ | ----------------------------- |
+| `added`      | absent             | a value (`""` is a value)     |
+| `changed`    | a value            | a different value             |
+| `missing`    | a value            | absent                        |
+| `unreadable` | a value, or absent | could not be read (see below) |
+| `resolved`   | could not be read  | a value, or absent            |
+
+```python
+report = engine.ledger.diff_report(genesis.revision_id, result.revision.revision_id)
+report.counts()                       # {'added': ..., 'changed': ..., 'missing': ..., 'unreadable': ..., 'resolved': ...}
+for entry in report.added:            # a DiffEntry: entity_kind, entity_id, attr, before, after, graph
+    print(entry.entity_kind, entry.entity_id, entry.attr, entry.before, entry.after)
+print(report.to_text())               # one line per entry, for a person
+```
+
+Each entry is the `DiffEntry` that `diff()` returns, unchanged, and each group is in `diff()`'s order (nodes before
+relationships, then entity id, attribute and graph). A relationship entry carries `rel_info` (subject, predicate, object
+and graph), so a reviewer need not parse `before` and `after`. An item that could not be read is
+`iris_vector_graph.ledger.state_root.UNREADABLE` on its side of the entry, and `{"unreadable": true}` on the wire; absent
+is `None` (`null`), and the empty string stays `""`, so the three are never confused. An item that could not be read at
+either end has no net change and is in no group. The lifecycle rule of `diff()` holds: a node deleted and created again
+with the same id between the two revisions is `missing` and `added`, never `changed`.
+
+`report.redacted` is how many records in the range a redaction (ADR-0013) removed. They contribute nothing, so a
+report over a range that holds some may be incomplete by design, and `to_text()` says so. The report for the pair the
+other way round is `report.inverse()` (`added` and `missing` swap, `changed` swaps its sides, `unreadable` and `resolved`
+swap), and `diff_report(b, a)` returns the same. `report.to_wire()` is JSON-ready data and `report.to_json()` is its
+canonical text (sorted keys, no spaces): the same pair of revisions gives the same bytes every time, and a revision
+against itself gives five empty groups. An id the ledger does not hold raises `UnknownRevisionError` naming it; a report
+is refused while a redaction runs (`RedactionInProgressError`). A report compares two revisions: to compare a revision
+with the live tables, use `verify()`.
+
 `engine.ledger.verify()` replays the revisions and compares the result with the current tables; `.result` is
 `'equal'` when they agree. The plain edge a temporal write asserts (section 8) is derived from the temporal store and
 is not governed by the ledger: neither the genesis nor `verify()` counts it (before 4.6.0 the genesis recorded it, and
@@ -1233,7 +1270,7 @@ the ledger head stays locked, so another connection's `commit` waits and then ra
   is refused with `node_unreadable` until it is stated again. `verify()` reports `equal` when the store shows an
   unreadable item as absent, and a divergence when it holds a value there. `mark_unreadable` needs the 4.8.0 classes:
   run `initialize_schema()` once in each namespace. Not covered: redaction of a record that names a relationship that
-  could not be read, and a diff or an as-of read of such an item.
+  could not be read, and an as-of read of such an item.
 - **Reading the past.** `ledger.reconstruct(revision_id)` returns the graph as of a revision, and
   `ledger.export_reconstruction(revision_id, path)` writes it as NDJSON for `import_graph_ndjson`.
 - **Writes outside the ledger.** `create_node`, `create_edge` and the other methods still work with the ledger on.

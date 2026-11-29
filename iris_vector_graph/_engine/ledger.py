@@ -21,7 +21,8 @@ class LedgerMixin:
         also checks the revisions' hash chain (``.chain``, which names the revision and record that fail) and
         ``.ok`` is both; ``seal()`` gives a ledger from before 4.8.0 its chain, ``anchor()`` is what to keep outside
         IVG to prove the history was not cut short, and ``state_root(revision_id)`` is the published state root
-        (docs/ledger-state-root.md).
+        (docs/ledger-state-root.md). ``diff_report(from_id, to_id)`` is ``diff`` in review terms: ``added``,
+        ``changed``, ``missing``, ``unreadable`` and ``resolved``, with the count of redacted records in the range.
 
         Making it reads nothing from the database; its methods (``enable``, ``commit``, ``history``,
         ``verify`` and the rest) call the server.

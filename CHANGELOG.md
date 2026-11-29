@@ -54,6 +54,8 @@
   item; every other export is version 1, byte for byte as before. `state_root_from_export` reads both, and
   `import_graph_ndjson` refuses version 2 before it writes anything. `Graph.KG.LedgerApply`, `Graph.KG.Ledger` and
   `Graph.KG.LedgerGenesis` changed: run `initialize_schema()` once in each namespace.
+- **`ledger.diff_report(from_id, to_id)` reports what changed between two revisions in review terms.** It groups each net change into one of `added`, `changed`, `missing`, `unreadable` (a value or nothing became unreadable) and `resolved` (an unreadable item got a value or was removed), in `diff()`'s order, with the number of redacted records in the range, `inverse()` for the pair the other way, and a byte-stable `to_json()`.
+- **A diff of a node or relationship that could not be read, was created again and was then deleted now says it resolved to absent.** It reported no change; `rel_info` on a diff entry of a relationship that became unreadable, or never seen and could not be read, now names the relationship instead of returning `None`.
 
 **Added: Cypher syntax**
 
