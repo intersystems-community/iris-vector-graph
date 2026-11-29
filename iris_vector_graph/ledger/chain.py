@@ -106,6 +106,8 @@ class ChainReport:
     sealed_through: Optional[int] = None
     revisions_checked: int = 0
     truncated: bool = False
+    #: The state root each revision recorded (spec 265 FR-009), by seq; revisions that recorded none are absent.
+    state_roots: Dict[int, str] = field(default_factory=dict)
 
     @property
     def intact(self) -> bool:
@@ -169,6 +171,8 @@ def check_chain(
             continue
         hash_at[seq] = ch["hash"]
         seqs_of_hash[ch["hash"]] = seq
+        if ch.get("state_root"):
+            report.state_roots[seq] = ch["state_root"]
         recs = e.get("records") or {}
         record_problem = False
         op_count = int(e.get("op_count") or 0)
