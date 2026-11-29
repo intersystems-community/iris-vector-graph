@@ -5,6 +5,8 @@ construct in several positions, and a near miss that must keep failing with the 
 used: parse and translate only; tests/e2e/test_480_parse_e2e.py runs the same constructs against one.
 """
 
+import re
+
 import pytest
 
 from iris_vector_graph.cypher import ast
@@ -230,3 +232,153 @@ def test_a_variable_selector_is_the_variable_not_a_property():
 def test_a_malformed_projection_is_still_a_syntax_error(query):
     with pytest.raises(CypherParseError):
         parse_query(query)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# create-param-properties: `CREATE (n:L $props)`. openCypher takes a parameter as the whole property map of a CREATE
+# pattern; the TCK (Match1 [6], Match2 [8], Merge1 [16], Merge5 [27]) requires InvalidParameterUse for MATCH and MERGE.
+
+
+_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def _plain(value):
+    """`value` with the ids a CREATE generates (a UUID each run) replaced, so two statements compare."""
+    if isinstance(value, str):
+        return _UUID.sub("<id>", value)
+    if isinstance(value, (list, tuple)):
+        return [_plain(v) for v in value]
+    return value
+
+
+def _same_statement(a, a_params, b, b_params=None):
+    ra, rb = _translate(a, a_params), _translate(b, b_params if b_params is not None else a_params)
+    assert _plain(ra.sql) == _plain(rb.sql)
+    assert _plain(ra.parameters) == _plain(rb.parameters)
+    return ra
+
+
+PROPS = {"a": 1, "b": "x", "c": True, "d": [1, 2], "e": 2.5}
+
+
+def test_a_parameter_map_creates_the_node_as_the_literal_map_does():
+    _same_statement(
+        "CREATE (n:L $props) RETURN n.a",
+        {"props": PROPS},
+        "CREATE (n:L {a: 1, b: 'x', c: true, d: [1, 2], e: 2.5}) RETURN n.a",
+    )
+
+
+def test_a_parameter_map_without_a_label_or_a_variable():
+    _same_statement("CREATE ($props)", {"props": {"a": 1}}, "CREATE ({a: 1})")
+    _same_statement("CREATE (:L $props)", {"props": {"a": 1}}, "CREATE (:L {a: 1})")
+
+
+def test_an_empty_parameter_map_creates_a_bare_node():
+    _same_statement("CREATE (n:L $props) RETURN n", {"props": {}}, "CREATE (n:L {}) RETURN n")
+
+
+def test_a_parameter_map_on_each_node_and_on_a_relationship():
+    _same_statement(
+        "CREATE (a:A $pa)-[r:T $pr]->(b:B $pb) RETURN r.w",
+        {"pa": {"x": 1}, "pb": {"y": 2}, "pr": {"w": 3}},
+        "CREATE (a:A {x: 1})-[r:T {w: 3}]->(b:B {y: 2}) RETURN r.w",
+    )
+    _same_statement(
+        "CREATE (a:A $p), (b:B $q)",
+        {"p": {"x": 1}, "q": {"x": 2}},
+        "CREATE (a:A {x: 1}), (b:B {x: 2})",
+    )
+
+
+def test_a_parameter_map_after_unwind_and_with():
+    _same_statement(
+        "UNWIND [1, 2] AS i CREATE (n:L $props) RETURN i",
+        {"props": {"a": 1}},
+        "UNWIND [1, 2] AS i CREATE (n:L {a: 1}) RETURN i",
+    )
+    _same_statement(
+        "MATCH (m:M) WITH m CREATE (m)-[:T $rp]->(n:L $props)",
+        {"props": {"a": 1}, "rp": {"w": 2}},
+        "MATCH (m:M) WITH m CREATE (m)-[:T {w: 2}]->(n:L {a: 1})",
+    )
+
+
+def test_a_parameter_map_keeps_a_null_value_out_as_the_literal_map_does():
+    _same_statement("CREATE (n:L $props)", {"props": {"a": None, "b": 1}}, "CREATE (n:L {a: null, b: 1})")
+
+
+def test_a_parameter_map_is_read_when_the_statement_runs_not_when_it_is_parsed():
+    # parse_query is cached: the same tree answers each call, and each call binds its own map
+    q = "CREATE (n:L $props)"
+    r1 = _translate(q, {"props": {"a": 1}})
+    r2 = _translate(q, {"props": {"a": 2}})
+    assert _plain(r1.parameters) != _plain(r2.parameters)
+    assert _plain(r1.parameters) == _plain(_translate("CREATE (n:L {a: 1})").parameters)
+    assert _plain(r2.parameters) == _plain(_translate("CREATE (n:L {a: 2})").parameters)
+
+
+def test_the_row_planners_that_read_the_raw_tree_leave_a_parameter_map_to_the_translator():
+    # plan_row_create / plan_count_create read `properties` of the parsed tree: with a parameter map there they would
+    # have created a node with no properties
+    from iris_vector_graph.cypher.count_create import plan_count_create
+    from iris_vector_graph.cypher.merge_rows import plan_row_create, plan_row_merge
+
+    params = {"props": {"a": 1}, "n": 2}
+    for query in (
+        "UNWIND range(1, $n) AS i WITH i CREATE (:L $props)",
+        "CREATE (:L $props), (:L $props)",
+        "UNWIND [1, 2] AS i WITH i CREATE (:L $props) WITH i MERGE (:M {i: i})",
+    ):
+        q = parse_query(query)
+        assert q.pattern_param_maps
+        assert plan_row_create(q, params) is None
+        assert plan_count_create(q, params) is None
+        assert plan_row_merge(q, params) is None
+    assert not parse_query("CREATE (:L {a: 1})").pattern_param_maps
+
+
+def test_a_parameter_that_is_not_a_map_is_refused_and_writes_nothing():
+    for bad in (5, "text", [1, 2], True):
+        with pytest.raises(Exception, match=r"InvalidArgumentType.*\$props|\$props.*map"):
+            _translate("CREATE (n:L $props)", {"props": bad})
+
+
+def test_a_missing_parameter_map_is_a_missing_parameter():
+    with pytest.raises(KeyError, match="MissingParameter.*props"):
+        _translate("CREATE (n:L $props)", {})
+    with pytest.raises(KeyError, match="MissingParameter.*props"):
+        _translate("CREATE (n:L $props)", None)
+
+
+def test_a_null_parameter_creates_the_bare_node_no_it_is_refused():
+    # openCypher: a null property map is an error for CREATE ("Property values can only be of primitive types")
+    with pytest.raises(Exception, match=r"\$props"):
+        _translate("CREATE (n:L $props)", {"props": None})
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "MATCH (n $param) RETURN n",
+        "MATCH (n:L $param) RETURN n",
+        "MATCH ()-[r:FOO $param]->() RETURN r",
+        "MERGE (n $param) RETURN n",
+        "MERGE (n:L $param) RETURN n",
+        "MERGE (a) MERGE (b) MERGE (a)-[r:FOO $param]->(b) RETURN r",
+        "MATCH (n) WHERE (n $param)-->() RETURN n",
+        "MATCH (n) RETURN [(n $param)-->(m) | m]",
+        "MATCH (n) WHERE EXISTS { (n $param)-->() } RETURN n",
+        "MATCH (n) CREATE (n)-[:T]->(m) WITH m MATCH (m $param) RETURN m",
+    ],
+)
+def test_a_parameter_map_in_match_and_merge_is_invalid_parameter_use(query):
+    with pytest.raises(CypherParseError, match="InvalidParameterUse"):
+        parse_query(query)
+
+
+def test_a_parameter_that_is_not_in_property_position_is_not_a_map_predicate():
+    # `(n $p)` needs a parameter token; a variable or a literal there is still the old error
+    for query in ("CREATE (n:L p)", "CREATE (n:L 5)", "CREATE (n:L $)"):
+        with pytest.raises(CypherParseError):
+            parse_query(query)

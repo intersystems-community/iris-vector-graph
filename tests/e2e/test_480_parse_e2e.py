@@ -121,3 +121,52 @@ def test_a_map_projection_of_a_relationship(engs, route):
     _run(e, "CREATE (:PF {k: 'a'})-[:PFR {w: 2, kind: 'k'}]->(:PF {k: 'b'})")
     assert _run(e, "MATCH ()-[r:PFR]->() RETURN r {.w, tag: 't'}") == [[{"w": 2, "tag": "t"}]]
     assert _run(e, "MATCH ()-[r:PFR]->() RETURN r {.*}") == [[{"w": 2, "kind": "k"}]]
+
+
+# --- create-param-properties ---------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_create_takes_a_parameter_as_the_property_map(engs, route):
+    e = engs[route]
+    props = {"k": "a", "name": "x", "n": 3, "flag": True, "ratio": 2.5}
+    _run(e, "CREATE (:PF $props)", {"props": props})
+    assert _typed(_run(e, "MATCH (n:PF) RETURN n.k, n.name, n.n, n.flag, n.ratio")) == _typed(
+        [["a", "x", 3, True, 2.5]]
+    )
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_create_takes_a_parameter_map_on_each_node_and_on_the_relationship(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (a:PF $pa)-[r:PFR $pr]->(b:PF $pb)", {"pa": {"k": "a"}, "pb": {"k": "b", "x": 9}, "pr": {"w": 4}})
+    assert _run(e, "MATCH (a:PF)-[r:PFR]->(b:PF) RETURN a.k, r.w, b.k, b.x") == [["a", 4, "b", 9]]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_a_parameter_map_per_row_after_unwind_creates_each_node_with_the_map(engs, route):
+    e = engs[route]
+    _run(e, "UNWIND [1, 2, 3] AS i CREATE (:PF $props)", {"props": {"k": "same", "n": 7}})
+    assert _run(e, "MATCH (n:PF) RETURN count(n), collect(DISTINCT n.k), collect(DISTINCT n.n)") == [
+        [3, ["same"], [7]]
+    ]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_a_parameter_that_is_not_a_map_creates_nothing(engs, route):
+    e = engs[route]
+    for bad in (5, "text", [1, 2], None):
+        with pytest.raises(Exception, match="props"):
+            _run(e, "CREATE (:PF $props)", {"props": bad})
+    with pytest.raises(Exception, match="props"):
+        _run(e, "CREATE (:PF $props)")
+    assert _run(e, "MATCH (n:PF) RETURN count(n)") == [[0]]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_match_and_merge_with_a_parameter_map_are_refused(engs, route):
+    e = engs[route]
+    for q in ("MATCH (n:PF $props) RETURN n", "MERGE (n:PF $props) RETURN n"):
+        with pytest.raises(Exception, match="InvalidParameterUse"):
+            _run(e, q, {"props": {"k": "a"}})
+    assert _run(e, "MATCH (n:PF) RETURN count(n)") == [[0]]

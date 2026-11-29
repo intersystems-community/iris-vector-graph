@@ -43,6 +43,12 @@ class Parser:
 
     def __init__(self, lexer: Lexer):
         self.lexer = lexer
+        #: whether a pattern being parsed may take a parameter as its whole property map (CREATE only: the TCK makes
+        #: it InvalidParameterUse in MATCH and MERGE)
+        self._param_maps_ok = False
+        #: whether the text has such a pattern (the translator then binds the parameter's map; see
+        #: ast.CypherQuery.pattern_param_maps)
+        self._pattern_param_maps = False
 
     def peek(self) -> Token:
         return self.lexer.peek()
@@ -822,10 +828,29 @@ class Parser:
 
     def parse_create_clause(self) -> ast.CreateClause:
         self.expect(TokenType.CREATE)
-        patterns = [self.parse_graph_pattern()]
-        while self.matches(TokenType.COMMA):
-            patterns.append(self.parse_graph_pattern())
+        outer, self._param_maps_ok = self._param_maps_ok, True
+        try:
+            patterns = [self.parse_graph_pattern()]
+            while self.matches(TokenType.COMMA):
+                patterns.append(self.parse_graph_pattern())
+        finally:
+            self._param_maps_ok = outer
         return ast.CreateClause(patterns=patterns)
+
+    def _parse_pattern_param(self) -> str:
+        """`$name` as the whole property map of a pattern (`CREATE (n:L $props)`); the name."""
+        tok = self.expect(TokenType.PARAMETER)
+        if not self._param_maps_ok:
+            raise CypherParseError(
+                "InvalidParameterUse: a parameter cannot be the property map of a MATCH or MERGE pattern "
+                "(write the keys: `{id: $id}`)",
+                line=tok.line,
+                column=tok.column,
+            )
+        if not tok.value:
+            raise CypherParseError("Expected a parameter name after $", line=tok.line, column=tok.column)
+        self._pattern_param_maps = True
+        return tok.value
 
     def parse_delete_clause(self) -> ast.DeleteClause:
         detach = self.matches(TokenType.DETACH)
@@ -1003,7 +1028,11 @@ class Parser:
 
         props = {}
         has_map = False
-        if self.matches(TokenType.LBRACE):
+        props_param = None
+        if self.peek().kind == TokenType.PARAMETER:
+            has_map = True
+            props_param = self._parse_pattern_param()
+        elif self.matches(TokenType.LBRACE):
             has_map = True
             props = self.parse_map_literal()
             self.expect(TokenType.RBRACE)
@@ -1015,6 +1044,7 @@ class Parser:
             properties=props,
             labels_or=labels_or,
             has_property_map=has_map,
+            properties_param=props_param,
         )
 
     def parse_relationship_pattern(self) -> ast.RelationshipPattern:
@@ -1170,7 +1200,10 @@ class Parser:
                 var_len = ast.VariableLength(min_h, max_h)
 
         props = {}
-        if self.peek().kind == TokenType.LBRACE:
+        props_param = None
+        if self.peek().kind == TokenType.PARAMETER:
+            props_param = self._parse_pattern_param()
+        elif self.peek().kind == TokenType.LBRACE:
             self.eat()
             props = self.parse_map_literal()
             self.expect(TokenType.RBRACE)
@@ -1193,7 +1226,7 @@ class Parser:
 
         return ast.RelationshipPattern(
             variable=var, types=types, direction=direction, variable_length=var_len,
-            properties=props,
+            properties=props, properties_param=props_param,
         )
 
     def _source_between(self, start: int, end: int) -> Optional[str]:
@@ -1976,7 +2009,10 @@ def _parse_query_cached(query_str: str) -> ast.CypherQuery:
     """Internal cached parse — returns a pristine AST. Callers must deepcopy before mutating."""
     lexer = Lexer(query_str)
     parser = Parser(lexer)
-    return parser.parse()
+    query = parser.parse()
+    if parser._pattern_param_maps:
+        query.pattern_param_maps = True
+    return query
 
 
 def parse_query(

@@ -64,6 +64,9 @@ class NodePattern:
     properties: Dict[str, Any] = field(default_factory=dict)
     labels_or: bool = False
     has_property_map: bool = False  # True for `(n {})` — an empty map is still a predicate
+    # `CREATE (n $props)`: the name of the parameter that is the whole property map (4.8.0). The translator replaces
+    # it with the parameter's entries, as literals, before anything reads `properties`.
+    properties_param: Optional[str] = None
 
 
 # Relationship type the parser gives a variable-length pattern whose interval is
@@ -108,6 +111,7 @@ class RelationshipPattern:
     variable: Optional[str] = None
     properties: Dict[str, Any] = field(default_factory=dict)
     variable_length: Optional[VariableLength] = None
+    properties_param: Optional[str] = None  # `-[r:T $props]->`, as NodePattern's
 
 
 @dataclass(slots=True)
@@ -506,6 +510,8 @@ class CypherQuery:
     param_clash: Optional[frozenset] = field(default=None, compare=False, repr=False)
     # The tree with the clashing parameters renamed (copy-on-write: shares everything else), built once per tree.
     param_twin: Optional["CypherQuery"] = field(default=None, compare=False, repr=False)
+    # True when a pattern anywhere in the text takes a parameter as its property map (`CREATE (n:L $props)`).
+    pattern_param_maps: bool = field(default=False, compare=False, repr=False)
 
     def __post_init__(self):
         if not self.query_parts and not self.procedure_call and not self.return_clause:

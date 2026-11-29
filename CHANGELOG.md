@@ -42,6 +42,16 @@ SET n += row.props`, `WITH {a: 1} AS m MATCH (n) SET n += m` and the same on a r
   overrides an earlier key. `n {x}` now answers the value of the variable `x` (it read a property named `x`); a
   malformed element (`n {1}`, `n {a:}`) is still a syntax error.
 
+- **`CREATE (n:L $props)` takes a parameter as the property map.** It raised "Expected ), got PARAMETER" (and
+  "Expected ], got PARAMETER" on a relationship). A parameter may be the whole property map of a `CREATE` pattern,
+  on a node or on a relationship (`CREATE (a:A $pa)-[:T $pr]->(b:B $pb)`); the translator reads the parameter's
+  entries as the keys of a map literal, so the statements are those the literal map gives, and each call binds its
+  own map (the parsed query is cached). A parameter that is missing, null or not a map raises ("MissingParameter" or
+  "InvalidArgumentType: $props ... must be a map") and writes nothing. In `MATCH` and `MERGE` a parameter map is still
+  refused, as the openCypher TCK requires (Match1 [6], Match2 [8], Merge1 [16], Merge5 [27]), and the error now says
+  "InvalidParameterUse" where it said "Expected )". The row-planners that batch a `CREATE` after an `UNWIND` read the
+  parsed tree directly; they decline a query with a parameter map, so it takes the translator's statements.
+
 **Fixed: the revision ledger**
 
 - **A ledger enabled over edges that `BulkLoader.load_edges` wrote verifies `equal` when nobody has touched it.**

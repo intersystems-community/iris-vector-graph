@@ -59,11 +59,6 @@ ROOT_CAUSES = [
         "CALL ivg.neighbors('a') YIELD neighbor SET neighbor.seen = true",
     ),
     (
-        "create-param-properties",
-        "parse error",
-        "CREATE (n:L $props)",
-    ),
-    (
         "with-star-and-items",
         "parse error",
         "MATCH (n) WITH *, n.a AS a RETURN a",

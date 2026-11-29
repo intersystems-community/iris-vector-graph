@@ -27,6 +27,8 @@ Step = Tuple[str, ast.CypherQuery]
 
 
 def plan_count_create(q: ast.CypherQuery, params: Optional[Dict[str, Any]]) -> Optional[List[Step]]:
+    if q.pattern_param_maps:
+        return None  # `CREATE (n $props)`: the translator binds the parameter's map; this plan reads none
     if q.union_queries or q.subsequent_queries or q.procedure_call is not None:
         return None
     if q.return_clause is not None or q.order_by_clause is not None:

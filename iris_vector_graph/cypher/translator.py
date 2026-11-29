@@ -7410,11 +7410,65 @@ def _bind_literal_params(cypher_query, params):
     return dataclasses.replace(cypher_query, query_parts=parts)
 
 
+def _pattern_param_literals(name, params):
+    """The entries of the map parameter `$name` as literals, for `CREATE (n:L $name)` (4.8.0). A parameter that is
+    missing, null or not a map is refused: nothing is written."""
+    if not params or name not in params:
+        raise KeyError(f"MissingParameter: ${name} is not bound")
+    value = params[name]
+    if not isinstance(value, dict):
+        raise TypeError(
+            f"InvalidArgumentType: ${name} is the property map of a pattern and must be a map, got "
+            f"{'null' if value is None else type(value).__name__}"
+        )
+    return {k: ast.Literal(v) for k, v in value.items()}
+
+
+def _bind_pattern_param_maps(cypher_query, params):
+    """The query with each pattern's `$map` (`CREATE (n:L $props)`, `-[r:T $props]->`) replaced by the parameter's
+    entries as literals, so everything after reads a map literal; `cypher_query` itself when no pattern has one (the
+    tree is cached: it is copied, never changed)."""
+    if not getattr(cypher_query, "pattern_param_maps", False):
+        return cypher_query
+
+    def bind(node):
+        cls = type(node)
+        if cls in _WALK_LEAVES:
+            return node
+        if cls in (ast.NodePattern, ast.RelationshipPattern) and node.properties_param is not None:
+            return dataclasses.replace(
+                node, properties=_pattern_param_literals(node.properties_param, params), properties_param=None
+            )
+        names = _dataclass_field_names(cls)
+        if names:
+            changes = {}
+            for name in names:
+                value = getattr(node, name)
+                if type(value) in _WALK_LEAVES:
+                    continue
+                new_value = bind(value)
+                if new_value is not value:
+                    changes[name] = new_value
+            if changes and cls is ast.CypherQuery:
+                changes.update(param_clash=None, param_twin=None)  # notes about the tree that was copied
+            return dataclasses.replace(node, **changes) if changes else node
+        if cls in _WALK_SEQUENCES:
+            items = [bind(item) for item in node]
+            return node if all(new is old for new, old in zip(items, node)) else cls(items)
+        if cls is dict:
+            bound = {key: bind(item) for key, item in node.items()}
+            return node if all(bound[key] is item for key, item in node.items()) else bound
+        return node
+
+    return bind(cypher_query)
+
+
 def _translate_to_sql(cypher_query, params, engine, procedures) -> SQLQuery:
     # The graph is stamped on whichever SQLQuery we return, so a caller that never
     # runs the SQL (the variable-length path) can still see it. Set once here rather
     # than at each of the five SQLQuery construction sites, where it would be
     # forgotten by the sixth (spec 227).
+    cypher_query = _bind_pattern_param_maps(cypher_query, params)
     cypher_query = yield_where_as_with(cypher_query)
     cypher_query, params = _isolate_colliding_parameters(cypher_query, params)
     graph_context = getattr(cypher_query, "graph_context", None)

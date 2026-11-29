@@ -70,20 +70,6 @@
   "note": ""
  },
  {
-  "id": "create-param-properties",
-  "kind": "root-cause",
-  "classification": "parse error",
-  "rank": 5,
-  "stage": "PARSE",
-  "message": "Expected \\), got PARAMETER",
-  "query": null,
-  "tier": null,
-  "ext": false,
-  "title": "A parameter as the whole property map of a pattern: `CREATE (n:L $props)`",
-  "witness": "CREATE (n:L $props)",
-  "note": ""
- },
- {
   "id": "with-star-and-items",
   "kind": "root-cause",
   "classification": "parse error",
