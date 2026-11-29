@@ -377,14 +377,14 @@ def test_16_redaction_changes_no_chain_hash_and_names_the_roots_it_made_unrecomp
     assert report.chain.intact and report.result == "equal" and report.ok, report
     # tenant B's records are gone from the replay: the roots whose state held them cannot be recomputed
     assert report.roots.status == "ok" and report.roots.failures == []
-    assert report.roots.redacted == [3, 5], "the state after revision 3 and revision 5 held tenant B's nodes"
+    assert report.roots.redacted == [3, 4, 5], "the state after revisions 3, 4 and 5 held tenant B's nodes; revision 2 held only A's"
     # the redaction revision's own root is the root of what remains, and a revision after it records its root
     want_nodes = {f"{P}ta|1": (["T"], {"name": "ta one"}), f"{P}ta|2": ([], {"seen": "y"})}
     assert roots_after[redaction.seq] == _ref_root(want_nodes, {(f"{P}ta|1", "R", f"{P}ta|2", None): {"w": "1"}})
     _commit(w, lambda c: c.set_property(f"{P}ta|1", "name", "ta uno"))
     want_nodes[f"{P}ta|1"] = (["T"], {"name": "ta uno"})
     assert _recorded(w)[redaction.seq + 1] == _ref_root(want_nodes, {(f"{P}ta|1", "R", f"{P}ta|2", None): {"w": "1"}})
-    assert led.verify().roots.redacted == [3, 5]
+    assert led.verify().roots.redacted == [3, 4, 5]
 
 
 def test_17_the_redaction_revision_holds_the_note_of_the_revisions_it_made_unrecomputable(w):
@@ -394,7 +394,7 @@ def test_17_the_redaction_revision_holds_the_note_of_the_revisions_it_made_unrec
     seq = led.head().seq
     rows = w.sql(f"SELECT op, entity_kind, entity_id, attr, new FROM {w.schema}.ledger_records({seq}, {seq}, 1, 1000)")
     notes = [(r[2], r[4]) for r in rows if r[0] == "redact" and r[3] == "state_root"]
-    assert notes == [("3", "3"), ("5", "5")]
+    assert notes == [("3", "5")], "one run of consecutive revisions"
 
 
 # --------------------------------------------------------------------------- #

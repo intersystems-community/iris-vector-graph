@@ -32,6 +32,10 @@ Parameter LEVELS = 4;
 
 Parameter HEXDIGITS = "0123456789abcdef";
 
+/// The attribute of the record a redaction revision writes for a run of revisions whose roots it can no longer
+/// reproduce (state_root.REDACTED_ROOTS_ATTR): the first seq is the record's id, the last its new value.
+Parameter NOTEATTR = "state_root";
+
 /// ---------------------------------------------------------------- hashing (docs/ledger-state-root.md, "The hash functions")
 
 ClassMethod Sha(pBytes As %String) As %String

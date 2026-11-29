@@ -438,6 +438,24 @@ ClassMethod FinalInLock(pName As %String, pMatch As %String, pDigest As %String,
         Set tRevs = tRevs + 1
         Do ##class(Graph.KG.LedgerApply).Rec(.tRecords, "redact", "revision", tSeq, "", "N", "S" _ tN, "", "redaction")
     }
+    // Spec 265 FR-009, FR-042, FR-043: the replayed state still holds the target's content, and no replay of the records
+    // that remain does. Rebuild it from the records that remain, revision by revision: the roots of the revisions
+    // after this one are then the replay's, and every recorded root the remaining records no longer reproduce (a state
+    // that held the target's content) is named in this revision, one record per run of consecutive seqs. No recorded
+    // root is changed: the chain covers it.
+    Kill tRoots, tDiffer
+    Do ##class(Graph.KG.LedgerState).Rebuild(+$Get(^IVG.Ledger("head"), 0), .tRoots, .tDiffer)
+    Set tRunFirst = "", tRunLast = "", tDSeq = ""
+    For {
+        Set tDSeq = $Order(tDiffer(tDSeq))
+        If (tRunFirst '= "") && ((tDSeq = "") || (tDSeq '= (tRunLast + 1))) {
+            Do ##class(Graph.KG.LedgerApply).Rec(.tRecords, "redact", "revision", tRunFirst, ##class(Graph.KG.LedgerState).#NOTEATTR, "N", "S" _ tRunLast, "", "redaction")
+            Set tRunFirst = ""
+        }
+        Quit:tDSeq=""
+        If tRunFirst = "" Set tRunFirst = tDSeq
+        Set tRunLast = tDSeq
+    }
     Set tSource = {}
     Do tSource.%Set("records", +pCounts("records"), "number")
     Do tSource.%Set("revisions", tRevs, "number")
