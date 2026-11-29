@@ -1536,6 +1536,12 @@ class TranslationContext:
         self.select_params: List[Any] = []
         self.join_params: List[Any] = []
         self.where_params: List[Any] = []
+        # The parameters of SQL that follows the WHERE: a GROUP BY item is its SELECT item's SQL written again, a
+        # HAVING condition holds its own markers, an ORDER BY item a SELECT item's or its own. Bound in that order
+        # after the WHERE's (build_stage_sql, then the caller for the ORDER BY).
+        self.group_params: List[Any] = []
+        self.having_params: List[Any] = []
+        self.order_params: List[Any] = []
         self.select_params_as_where: bool = False
 
         self.dml_statements: List[tuple[str, List[Any]]] = []
@@ -1891,6 +1897,8 @@ class TranslationContext:
             (self.select_params if not select_override else [])
             + self.join_params
             + ordered_where_params
+            + self.group_params
+            + self.having_params
         )
         return sql, params
 
@@ -2026,10 +2034,16 @@ class TranslationContext:
             r"(?<![\w.])(" + "|".join(map(re.escape, aliases)) + r")\.(_src|_dst|_os|_oo|_p)\b"
         )
 
-        join_param_slices = self._param_slices(self.join_clauses, self.join_params)
+        # The join parameters bind the FROM list's markers first (`FROM JSON_TABLE(?, ...) u0`: an UNWIND's list), then
+        # the joins': slicing them by the join clauses alone shifted every join's slice by the FROM's markers and
+        # left the last join's marker with no value.
+        _n_from = len(self.from_clauses)
+        _slices = self._param_slices(self.from_clauses + self.join_clauses, self.join_params)
+        from_param_slices, join_param_slices = _slices[:_n_from], _slices[_n_from:]
         paired = self._cost_ordered_where()
         conds = [c for c, _ in paired]
-        branch_params = [v for i, ps in enumerate(join_param_slices) if i not in hoist for v in ps]
+        branch_params = [v for ps in from_param_slices for v in ps]
+        branch_params += [v for i, ps in enumerate(join_param_slices) if i not in hoist for v in ps]
         branch_params += [v for _, ps in paired for v in ps]
 
         edges_tbl = _table("rdf_edges")
@@ -2066,6 +2080,7 @@ class TranslationContext:
             parts.append(f"HAVING {' AND '.join(outer_having)}")
         params = list(self.select_params) + branch_params * len(branches)
         params += [v for i in sorted(hoist) for v in join_param_slices[i]]
+        params += self.group_params + self.having_params
         names = {f"_u{a}" for a in aliases}
         self.cte_clauses = [
             c for c in getattr(self, "cte_clauses", []) if c.split(" AS ", 1)[0].strip() not in names
@@ -4529,6 +4544,7 @@ def _to_sql_handle_with(part, context: TranslationContext, i: int, cypher_query=
     context.stages.append(f"Stage{i + 1} AS (\n{sql}\n)")
     context.having_conditions = []
     context.where_params = []
+    context.group_params, context.having_params = [], []
     new_stage = f"Stage{i + 1}"
     if part.with_clause.star:
         new_aliases = {var: new_stage for var in context.variable_aliases}
@@ -5004,6 +5020,7 @@ def _tts_process_parts(cypher_query, context, metadata):
         context.select_items, context.from_clauses, context.join_clauses = [], [], []
         context.where_conditions, context.group_by_items = [], []
         context.select_params, context.join_params, context.where_params = [], [], []
+        context.group_params, context.having_params, context.order_params = [], [], []
         _to_sql_init_part_from(context, cypher_query, i)
         for clause in part.clauses:
             if isinstance(clause, ast.WhereClause):
@@ -6145,6 +6162,11 @@ def _tts_select_result(cypher_query, context, metadata, order_by_items):
         sql, p, order_by_items = _split
     else:
         sql, p = context.build_stage_sql(_distinct)
+    # each ORDER BY item's own parameters (`_preprocess_order_by_items`); bound where its SQL stands in the statement
+    _ob_params = list(getattr(context, "order_item_params", None) or [])
+    if len(_ob_params) != len(order_by_items or []):
+        _ob_params = [[] for _ in order_by_items or []]
+    _ob_injected: set = set()  # items whose SQL a sort column carries into the SELECT list
     if not context.select_items and context.stages and context.from_clauses:
         stage_name = context.from_clauses[-1]
         if stage_name in [s.split(" AS ")[0].strip() for s in context.stages]:
@@ -6229,6 +6251,7 @@ def _tts_select_result(cypher_query, context, metadata, order_by_items):
             ):
                 sort_col = f"__sort{i}"
                 sort_injections.append((_expr, sort_col))
+                _ob_injected.add(i)
                 new_ob_items.append(f"{sort_col} {_m.group(2)}")
             else:
                 new_ob_items.append(ob_item)
@@ -6281,6 +6304,13 @@ def _tts_select_result(cypher_query, context, metadata, order_by_items):
                         )
                         _from_pat = _re_sort.search(r"\nFROM ", sql)
             order_by_items = adjusted_ob_items
+    # An item's SQL carried into the SELECT list binds right after the select list's own parameters; the rest of the
+    # ORDER BY follows the statement, or (SKIP with the FETCH FIRST workaround: ROW_NUMBER() OVER(ORDER BY ...)) leads
+    # the statement, whose SELECT list is the window's.
+    _ns = len(context.select_params)
+    p = p[:_ns] + [v for i in sorted(_ob_injected) for v in _ob_params[i]] + p[_ns:]
+    _ob_rest = [v for i, ps in enumerate(_ob_params) if i not in _ob_injected for v in ps]
+    _ob_leads = fetch_first_unsafe and cypher_query.skip is not None and bool(order_by_items)
     # the match before its SKIP and LIMIT: whether it has a row is what the null row asks (R286)
     unpaged = sql
     sql = apply_pagination(sql, cypher_query, context, order_by_items)
@@ -6340,6 +6370,7 @@ def _tts_select_result(cypher_query, context, metadata, order_by_items):
         )
         optional_extra_params.extend(_ou_params)
 
+    p_full = _ob_rest + p if _ob_leads else p + _ob_rest
     all_ctes = [
         c
         for c in getattr(context, "cte_clauses", [])
@@ -6354,7 +6385,7 @@ def _tts_select_result(cypher_query, context, metadata, order_by_items):
             sql = "WITH " + ",\n".join(all_ctes) + "\n" + sql
         return SQLQuery(
             sql=sql,
-            parameters=[context.all_stage_params + p + optional_extra_params],
+            parameters=[context.all_stage_params + p_full + optional_extra_params],
             query_metadata=metadata,
             var_length_paths=vl,
             bolt_column_types=_build_bolt_column_types(cypher_query, context),
@@ -6366,7 +6397,7 @@ def _tts_select_result(cypher_query, context, metadata, order_by_items):
 
     return SQLQuery(
         sql=sql,
-        parameters=[p + optional_extra_params],
+        parameters=[p_full + optional_extra_params],
         query_metadata=metadata,
         var_length_paths=vl,
         bolt_column_types=_build_bolt_column_types(cypher_query, context),
@@ -7877,6 +7908,7 @@ def preprocess_order_by(query: ast.CypherQuery, context: TranslationContext) -> 
         return []
     items = []
     alias_to_sql: dict = {}
+    alias_params: dict = {}  # RETURN alias -> the parameters its SQL binds
     if query.return_clause:
         ret = query.return_clause
         ret_has_agg = any(_contains_aggregation(i.expression) for i in ret.items)
@@ -8000,13 +8032,18 @@ def preprocess_order_by(query: ast.CypherQuery, context: TranslationContext) -> 
         # that are not in the FROM clause.
         import re as _alias_re
 
-        for sel_item in context.select_items:
+        # A sort key that reads a RETURN alias is that item's SQL again, and its markers need their values again
+        # (the alias's SQL was bound once, in the SELECT list, where it was translated).
+        _select_params_by_item = _params_by_text(context.select_items, context.select_params)
+        for _n, sel_item in enumerate(context.select_items):
             # Format: "<expr> AS <alias>" or "<expr> AS \"<alias>\""
             _m = _alias_re.match(r'^(.*)\s+AS\s+"?([^"]+)"?\s*$', sel_item, _alias_re.IGNORECASE)
             if _m:
                 sql_expr_raw, alias_name = _m.group(1).strip(), _m.group(2).strip()
                 # a sort key reads the stored value, not CY_TYPED's marked text (R218)
                 alias_to_sql[alias_name] = _unwrap_typed(sql_expr_raw)
+                if _select_params_by_item is not None:
+                    alias_params[alias_name] = _select_params_by_item[_n]
         # Fall back to re-translating any aliases not found in select_items
         for ret_item in ret.items:
             if ret_item.alias and ret_item.alias not in alias_to_sql:
@@ -8016,8 +8053,10 @@ def preprocess_order_by(query: ast.CypherQuery, context: TranslationContext) -> 
                 saved_join_clauses = list(context.join_clauses)
                 saved_alias_counter = context._alias_counter
                 try:
+                    _fb_mark = len(context.select_params)
                     sql_expr = translate_expression(ret_item.expression, context, segment="select")
                     alias_to_sql[ret_item.alias] = sql_expr
+                    alias_params[ret_item.alias] = list(context.select_params[_fb_mark:])
                 except Exception:
                     # 4.6.0 R283: raised when the ORDER BY sorts on this alias, which it could not read; an alias the
                     # ORDER BY does not name is not needed here (the RETURN itself translated it)
@@ -8043,19 +8082,27 @@ def preprocess_order_by(query: ast.CypherQuery, context: TranslationContext) -> 
     # (where `n` is a RETURN alias) resolve correctly via _expr_variable.
     # This is scoped to ORDER BY translation only and cleaned up afterwards.
     _prev_orderby_alias_sql = getattr(context, "_orderby_alias_sql", None)
+    _prev_orderby_alias_params = getattr(context, "_orderby_alias_params", None)
     context._orderby_alias_sql = alias_to_sql
+    context._orderby_alias_params = alias_params
     try:
         _ob_items_result = _preprocess_order_by_items(
-            query, context, items, alias_to_sql, _proc_prefix_re
+            query, context, items, alias_to_sql, _proc_prefix_re, alias_params
         )
     finally:
         context._orderby_alias_sql = _prev_orderby_alias_sql
+        context._orderby_alias_params = _prev_orderby_alias_params
     return _ob_items_result
 
 
-def _preprocess_order_by_items(query, context, items, alias_to_sql, _proc_prefix_re):
+def _preprocess_order_by_items(query, context, items, alias_to_sql, _proc_prefix_re, alias_params):
+    """The ORDER BY items' SQL. Their parameters are bound after the statement's others (`context.order_item_params`,
+    one list per item): the SQL sits at the end of the statement, and the lists they were bound in are read before."""
     edge_stage_vars = getattr(context, "edge_stage_variables", set())
+    context.order_item_params = []
     for item in query.order_by_clause.items:
+        _ob_select_mark = len(context.select_params)
+        _ob_where_mark = len(context.where_params)
         try:
             if isinstance(item.expression, ast.Variable) and item.expression.name in alias_to_sql:
                 expr = _proc_prefix_re.sub("", alias_to_sql[item.expression.name])
@@ -8121,6 +8168,14 @@ def _preprocess_order_by_items(query, context, items, alias_to_sql, _proc_prefix
             else:
                 raise
         items.append(f"{_sort_key(expr)} {'ASC' if item.ascending else 'DESC'}")
+        # what the item bound while it was translated (its own parameters, a RETURN alias's parameters it read) moves
+        # from the SELECT and WHERE lists to the ORDER BY's; an alias read whole binds its own values again
+        _own = context.select_params[_ob_select_mark:] + context.where_params[_ob_where_mark:]
+        del context.select_params[_ob_select_mark:]
+        del context.where_params[_ob_where_mark:]
+        if isinstance(item.expression, ast.Variable) and item.expression.name in alias_params:
+            _own += alias_params[item.expression.name]
+        context.order_item_params.append(_own)
     return items
 
 
@@ -10315,18 +10370,21 @@ def _create_clause_relationship_entry(rel, i, pat, context):
     _dyn_stage_props = _rel_dynamic_stage_props(rel, context) if rel.properties else []
     if s_id and t_id and not _dyn_stage_props:
         for rt in rel.types:
-            rel_props_raw = {
-                k: (
-                    _qualifier_literal(v)
-                    if isinstance(v, ast.Literal)
-                    else (
-                        context.foreach_literals.get(v.name)
-                        if isinstance(v, ast.Variable) and hasattr(context, "foreach_literals")
-                        else None
-                    )
-                )
-                for k, v in rel.properties.items()
-            }
+            def _fast_path_prop(v):
+                if isinstance(v, ast.Literal):
+                    return _qualifier_literal(v)
+                if not isinstance(v, ast.Variable):
+                    return None
+                held = getattr(context, "foreach_literals", {})
+                if v.name in held:
+                    return held[v.name]
+                # a `$parameter`: its value is stored; it was read as None, which is "not stored", so the
+                # relationship between two nodes the statement creates kept none of its parameter properties
+                if v.is_parameter and v.name in context.input_params:
+                    return context.input_params[v.name]
+                return None
+
+            rel_props_raw = {k: _fast_path_prop(v) for k, v in rel.properties.items()}
             # Exclude null values (null props are not stored per openCypher semantics)
             rel_props = {k: v for k, v in rel_props_raw.items() if v is not None}
             if not getattr(context, "_merge_rel_create", False) and _multigraph(context):
@@ -12204,6 +12262,14 @@ def translate_merge_clause(merge, context, metadata):
                         raise SyntaxError(f"Undefined variable: {var_name}")
                     k, v = item.expression.property_name, item.value
                     val = v.value if isinstance(v, ast.Literal) else v
+                    if isinstance(v, ast.Variable) and v.is_parameter and v.name in context.input_params:
+                        # a `$parameter` is bound as its value, as SET binds it; the parse tree's Variable was bound
+                        # (the driver refuses it, or stores its text)
+                        val = context.input_params[v.name]
+                        if isinstance(val, bool):
+                            val = prop_text(val)
+                        elif isinstance(val, (list, dict)):
+                            val = json.dumps(val)
                     if (
                         actual_id
                         and var_name not in context.rel_variables
@@ -13025,8 +13091,15 @@ def _translate_set_value(expr, context, target_prop: str) -> tuple:
             return f"__PAIR_{_set_value_capture_key(context, target, e)}__[{_SET_ROW}]", []
         # Fallback: try regular translation (for string concatenation etc.). An error raises: it was caught and the
         # value stored as NULL, which removed or nulled the property and answered success (4.7.0 row 35b).
+        _fb_select, _fb_where = len(context.select_params), len(context.where_params)
         sql = translate_expression(e, context, segment="select")
-        return sql, list(context.select_params)
+        # the markers of this value's SQL, and only those: the write binds them. The whole select list was returned,
+        # and left in the context for the statement that follows (a MERGE's RETURN bound the value's `$parameter`
+        # first, ahead of its own markers: `Incorrect number of parameters`)
+        own = context.select_params[_fb_select:] + context.where_params[_fb_where:]
+        del context.select_params[_fb_select:]
+        del context.where_params[_fb_where:]
+        return sql, own
 
     # Determine the node variable from the expression's context
     node_var = ""
@@ -18406,10 +18479,13 @@ def _boolean_expr_logical(op, expr, context):
                 f"got {_format_invalid_type(bad_operand)}"
             )
         a, b = expr.operands[0], expr.operands[1]
+        _m0 = _param_mark(context)
         sa = translate_boolean_expression(a, context)
         sa = _coerce_varchar_boolean_if_needed(a, sa, context)
+        _m1 = _param_mark(context)
         sb = translate_boolean_expression(b, context)
         sb = _coerce_varchar_boolean_if_needed(b, sb, context)
+        _m2 = _param_mark(context)
         # Three-valued XOR logic:
         # - true XOR true = false
         # - true XOR false = true
@@ -18427,7 +18503,9 @@ def _boolean_expr_logical(op, expr, context):
             b_val = sb == "(1=1)"
             result = a_val != b_val  # XOR: true if exactly one is true
             return "(1=1)" if result else "(1=0)"
-        # Both are non-NULL expressions: simple XOR
+        # Both are non-NULL expressions: simple XOR. Each operand's SQL is written twice, in the order a, b, a, b;
+        # the parameters its markers bind are bound twice, in that order.
+        _bind_in_text_order(context, [_m0, _m1, _m2], [0, 1, 0, 1], to_select=False)
         return f"(({sa} AND NOT ({sb})) OR (NOT ({sa}) AND {sb}))"
     if op == ast.BooleanOperator.NOT:
         # Type validation: NOT requires boolean operand
@@ -19046,7 +19124,13 @@ def _translate_boolean_expression(expr, context, direct: bool) -> str:
             if op == ast.BooleanOperator.IS_NULL:
                 return null_check
             return f"NOT ({null_check})"
+        _sp_before = len(context.select_params)
         left = translate_expression(left_expr, context, segment="select")
+        # a predicate's SQL is written in the statement's WHERE (a SELECT list takes it from there, `_expr_boolean`):
+        # the markers the operand wrote (`$p IS NULL`) are bound with the predicate's. They stayed in the SELECT
+        # list's, ahead of the joins', where the first `$p` took the value of a label.
+        context.where_params.extend(context.select_params[_sp_before:])
+        del context.select_params[_sp_before:]
         if op == ast.BooleanOperator.IS_NULL:
             return f"{left} IS NULL"
         return f"{left} IS NOT NULL"
@@ -20626,6 +20710,7 @@ def _list_predicate_sql(expr, context, segment):
     collected = _lp_over_collect(expr, context, segment)
     if collected is not None:
         return collected
+    _m_start = _param_mark(context)
 
     # --- IRIS JSON_TABLE null-sentinel workaround ---
     # IRIS expands CAST('[[1,2,3]]' AS VARCHAR) to scalar rows (1,2,3) instead of
@@ -20645,6 +20730,7 @@ def _list_predicate_sql(expr, context, segment):
     else:
         source_sql, _pek_src = _translate_list_source(expr.source, context, segment)
         context._list_sources.append(source_sql)  # read back by _expr_list_predicate
+    _m_source = _param_mark(context)
     # 4.6.0 R307: JSON_TABLE drops an empty list or map element and reads "" as null; CY_LIST_SRC spells them for it.
     # Only JSON_TABLE's argument is wrapped: source_sql stays the list itself.
     jt_source = source_sql
@@ -20697,6 +20783,17 @@ def _list_predicate_sql(expr, context, segment):
                 _lst[_i] = str(_lst[_i])
             elif isinstance(_lst[_i], int) and not isinstance(_lst[_i], bool):
                 _lst[_i] = str(_lst[_i])
+    _m_pred = _param_mark(context)
+
+    def _finish(result: str, fragment: str) -> str:
+        # The predicate's SQL is written once per count of the 3VL CASE (`result.count(fragment)` times), before the
+        # JSON_TABLE source that follows it; its parameters are bound that many times, ahead of the source's. A
+        # predicate translated for a WHERE puts its parameters in the WHERE list; written into a SELECT list they
+        # belong to the select list.
+        copies = max(result.count(fragment), 1) if "?" in fragment else 1
+        _rebind_repeated(context, _m_start, _m_source, _m_pred, copies, to_select=_in_select_list(context, segment))
+        return result
+
     # Also replace inline CAST('...' AS DOUBLE) with string literal for VARCHAR column comparison.
     import re as _re_qp
 
@@ -20753,28 +20850,32 @@ def _list_predicate_sql(expr, context, segment):
         dfail_expr = f"SUM(CASE WHEN NOT ({sat_pred}) THEN 1 ELSE 0 END)"
         unc_expr = f"(COUNT(*) - {sat_expr} - {dfail_expr})"
         if expr.quantifier == "all":
-            return (
+            return _finish(
                 f"(SELECT CASE WHEN {dfail_expr} > 0 THEN 0"
                 f" WHEN ({unc_expr}) > 0 THEN NULL"
-                f" ELSE 1 END {jt_from})"
+                f" ELSE 1 END {jt_from})",
+                sat_pred,
             )
         if expr.quantifier == "none":
-            return (
+            return _finish(
                 f"(SELECT CASE WHEN {sat_expr} > 0 THEN 0"
                 f" WHEN ({unc_expr}) > 0 THEN NULL"
-                f" ELSE 1 END {jt_from})"
+                f" ELSE 1 END {jt_from})",
+                sat_pred,
             )
         if expr.quantifier == "single":
-            return (
+            return _finish(
                 f"(SELECT CASE WHEN {sat_expr} >= 2 THEN 0"
                 f" WHEN {sat_expr} = 1 AND ({unc_expr}) = 0 THEN 1"
                 f" WHEN ({unc_expr}) > 0 THEN NULL"
-                f" ELSE 0 END {jt_from})"
+                f" ELSE 0 END {jt_from})",
+                sat_pred,
             )
-        return (
+        return _finish(
             f"(SELECT CASE WHEN {sat_expr} > 0 THEN 1"
             f" WHEN ({unc_expr}) > 0 THEN NULL"
-            f" ELSE 0 END {jt_from})"
+            f" ELSE 0 END {jt_from})",
+            sat_pred,
         )
     # Nested quantifier: the inner subquery is already a 1/0/NULL value. Each
     # quantifier decodes a single aggregate of it, so the inner subquery is not
@@ -20784,19 +20885,20 @@ def _list_predicate_sql(expr, context, segment):
     # true -> 2, unknown -> 1, false -> 0
     rank = f"CASE ({elem_val}) WHEN 1 THEN 2 WHEN 0 THEN 0 ELSE 1 END"
     if expr.quantifier == "all":
-        return f"(SELECT CASE MIN({rank}) WHEN 0 THEN 0 WHEN 1 THEN NULL ELSE 1 END {jt_from})"
+        return _finish(f"(SELECT CASE MIN({rank}) WHEN 0 THEN 0 WHEN 1 THEN NULL ELSE 1 END {jt_from})", elem_val)
     elif expr.quantifier == "none":
-        return f"(SELECT CASE MAX({rank}) WHEN 2 THEN 0 WHEN 1 THEN NULL ELSE 1 END {jt_from})"
+        return _finish(f"(SELECT CASE MAX({rank}) WHEN 2 THEN 0 WHEN 1 THEN NULL ELSE 1 END {jt_from})", elem_val)
     elif expr.quantifier == "single":
         # Packed count: each true adds 1000000, each unknown adds 1. Exactly one
         # true and no unknown is 1000000; two or more trues is >= 2000000.
         packed = f"COALESCE(SUM(CASE ({elem_val}) WHEN 1 THEN 1000000 WHEN 0 THEN 0 ELSE 1 END), 0)"
-        return (
+        return _finish(
             f"(SELECT CASE {packed} WHEN 1000000 THEN 1 WHEN 0 THEN 0"
-            f" ELSE CASE WHEN {packed} >= 2000000 THEN 0 ELSE NULL END END {jt_from})"
+            f" ELSE CASE WHEN {packed} >= 2000000 THEN 0 ELSE NULL END END {jt_from})",
+            elem_val,
         )
     else:  # any
-        return f"(SELECT CASE MAX({rank}) WHEN 2 THEN 1 WHEN 1 THEN NULL ELSE 0 END {jt_from})"
+        return _finish(f"(SELECT CASE MAX({rank}) WHEN 2 THEN 1 WHEN 1 THEN NULL ELSE 0 END {jt_from})", elem_val)
 
 
 def _type_of_list_elements_check(expr) -> None:
@@ -21066,7 +21168,9 @@ def _expr_list_comprehension(expr, context, segment):
         js = _json.dumps(results)
         return f"CAST('{js.replace(chr(39), chr(39)+chr(39))}' AS VARCHAR({max(len(js)+1, 256)}))"
 
+    _lc_m0 = _param_mark(context)
     source_sql, _pek = _translate_list_source(expr.source, context, "inline")
+    _lc_m1 = _param_mark(context)
     var = sanitize_identifier(expr.variable)
     safe_var = _safe_alias(expr.variable)
     alias = context.next_alias("lc")
@@ -21091,6 +21195,7 @@ def _expr_list_comprehension(expr, context, segment):
         else:
             pred_sql = translate_expression(expr.predicate, context, segment="inline")
         where_clause = f" WHERE {pred_sql}"
+    _lc_m2 = _param_mark(context)
     select_expr = f"{alias}.{safe_var}"
     # A property the element lacks is a null element, which JSON_ARRAYAGG would drop ([n IN nodes(p) | n.missing]
     # answered [], 4.6.0 R228): aggregate a $Char(1) marker instead and turn it into null, as pattern comprehensions do.
@@ -21110,6 +21215,10 @@ def _expr_list_comprehension(expr, context, segment):
             _keep_nulls = False
         else:
             select_expr = f"COALESCE({proj_sql}, CHAR(1))" if _keep_nulls else proj_sql
+    _lc_m3 = _param_mark(context)
+    # translated source, predicate, projection; written projection, source, predicate (a SELECT list's own parameters
+    # when the comprehension is in one)
+    _bind_in_text_order(context, [_lc_m0, _lc_m1, _lc_m2, _lc_m3], [2, 0, 1], to_select=_in_select_list(context, segment))
     del context.variable_aliases[expr.variable]
     context.scalar_variables.discard(expr.variable)
     context.collected_node_variables.discard(expr.variable)
@@ -22509,6 +22618,7 @@ def _expr_case(expr, context, segment):
             return translate_expression(expr.else_result, context, segment)
         parts.append(translate_expression(expr.test_expression, context, segment))
     for wc in when_clauses:
+        _when_mark = len(context.where_params)
         if expr.test_expression is None:
             # Searched CASE: WHEN condition must be a boolean predicate in SQL.
             cond = translate_boolean_expression(wc.condition, context)
@@ -22516,6 +22626,7 @@ def _expr_case(expr, context, segment):
             cond = translate_boolean_expression(wc.condition, context)
         else:
             cond = translate_expression(wc.condition, context, segment)
+        _promote_where_params(context, _when_mark, segment)
         res = _case_result_literal(wc.result)
         if res is None:
             # 4.6.0 R300: a raise whose operands are all constants (`1 / 0`) also reads this branch's condition, so it
@@ -24170,6 +24281,8 @@ def _expr_variable(expr, context, segment):
     # (like `n` in `RETURN n.num AS n ORDER BY n + 2`) should resolve to their SQL expression.
     _ob_alias_sql = getattr(context, "_orderby_alias_sql", None)
     if _ob_alias_sql and expr.name in _ob_alias_sql:
+        # the alias's SQL is written again here, with its markers: bound again (the ORDER BY moves them to its list)
+        context.select_params.extend((getattr(context, "_orderby_alias_params", None) or {}).get(expr.name, ()))
         return _ob_alias_sql[expr.name]
     # Variable-length relationship variable: the engine fills in the actual path list.
     # Emit NULL placeholder; the engine replaces this column with the relationship list.
@@ -29979,6 +30092,98 @@ def _expr_boolean(expr, context, segment):
     return f"CASE WHEN ({cond}) THEN 1 WHEN NOT ({cond}) THEN 0 ELSE NULL END"
 
 
+_QUOTED_TEXT = re.compile(r"'(?:[^']|'')*'|\"[^\"]*\"")
+
+
+def _marker_count(sql: str) -> int:
+    """The `?` markers of `sql`, outside quoted text."""
+    return _QUOTED_TEXT.sub("", sql).count("?")
+
+
+def _params_by_text(texts: List[str], params: List[Any]) -> Optional[List[List[Any]]]:
+    """Each text's own parameters, in order (one per marker it holds); None when the markers and parameters differ."""
+    counts = [_marker_count(t) for t in texts]
+    if sum(counts) != len(params):
+        return None
+    out, at = [], 0
+    for n in counts:
+        out.append(list(params[at : at + n]))
+        at += n
+    return out
+
+
+def _param_mark(context) -> tuple:
+    """Where the SELECT-list and WHERE parameter lists stand now: `(len(select_params), len(where_params))`."""
+    return (len(context.select_params), len(context.where_params))
+
+
+def _bind_in_text_order(context, marks: list, order: list, to_select: bool) -> None:
+    """Put the parameters bound since `marks[0]` in the order their SQL stands in the statement.
+
+    `marks` are `_param_mark`s taken between the parts of an expression as they were translated (the part `i` bound
+    what lies between `marks[i]` and `marks[i + 1]`); `order` lists the parts in the order their SQL is written, a part
+    more than once when its SQL is. A part translated for a WHERE bound into the WHERE list, which the statement ignores
+    for SQL written in a SELECT list: with `to_select` all of them are bound in the SELECT list."""
+    parts = [
+        (
+            context.select_params[marks[i][0] : marks[i + 1][0]],
+            context.where_params[marks[i][1] : marks[i + 1][1]],
+        )
+        for i in range(len(marks) - 1)
+    ]
+    del context.select_params[marks[0][0] :]
+    del context.where_params[marks[0][1] :]
+    for i in order:
+        select_part, where_part = parts[i]
+        if to_select:
+            context.select_params.extend(select_part + where_part)
+        else:
+            context.select_params.extend(select_part)
+            context.where_params.extend(where_part)
+
+
+def _rebind_repeated(context, start: tuple, middle: tuple, end: tuple, copies: int, to_select: bool = False) -> None:
+    """Rewrite the parameters bound since `start` for SQL that writes a fragment `copies` times, then a second part once.
+
+    Between `start` and `middle` the lists took the parameters of the second part (a list predicate's JSON_TABLE
+    source); between `middle` and `end`, the fragment's (its predicate). The statement holds the fragment `copies`
+    times and then the source, so the lists end as `fragment * copies + source`. A fragment translated for a WHERE
+    put its parameters in the WHERE list; with `to_select` its SQL sits in a SELECT list and they are bound there."""
+    sel_src = context.select_params[start[0] : middle[0]]
+    where_src = context.where_params[start[1] : middle[1]]
+    sel_frag = context.select_params[middle[0] : end[0]]
+    where_frag = context.where_params[middle[1] : end[1]]
+    del context.select_params[start[0] :]
+    del context.where_params[start[1] :]
+    if to_select:
+        context.select_params.extend((sel_frag + where_frag) * copies)
+    else:
+        context.select_params.extend(sel_frag * copies)
+        context.where_params.extend(where_frag * copies)
+    context.select_params.extend(sel_src)
+    context.where_params.extend(where_src)
+
+
+def _in_select_list(context, segment) -> bool:
+    """Whether SQL translated for `segment` is written into a SELECT list: `select`, or `inline` inside a call or
+    comprehension that was itself translated for one (`_inline_param_segment`)."""
+    if segment == "inline":
+        segment = getattr(context, "_inline_param_segment", None)
+    return segment == "select"
+
+
+def _promote_where_params(context, where_mark: int, segment) -> None:
+    """Bind in the SELECT list what a predicate translated since `where_mark` bound in the WHERE list.
+
+    A predicate (`translate_boolean_expression`) always binds in the WHERE list; written into a SELECT list (a CASE's
+    WHEN, a comprehension's filter) the statement reads its markers there, and the WHERE list holds values the
+    statement never reads (or reads for another condition's markers). Moved at the end of the select list, each
+    predicate lands between the parts translated before it and after."""
+    if _in_select_list(context, segment) and len(context.where_params) > where_mark:
+        context.select_params.extend(context.where_params[where_mark:])
+        del context.where_params[where_mark:]
+
+
 def translate_expression(expr, context, segment="select") -> str:
     # Pattern predicates (n)-[r]->() are only valid in boolean WHERE context,
     # not as expressions in RETURN, WITH, or SET.
@@ -30641,6 +30846,7 @@ def translate_return_clause(ret, context):
     agg_aliases: set = set()
     _used_ret_aliases: set = set()  # deduplicate auto-generated RETURN aliases
     for item in ret.items:
+        _item_mark, _item_params = len(context.select_params), []
         if isinstance(item.expression, ast.Variable):
             var_name = item.expression.name
             if var_name in context.named_paths:
@@ -30869,6 +31075,7 @@ def translate_return_clause(ret, context):
             _path_list = _returned_path_list_sql(item.expression, context)
             if _path_list is not None:
                 sql = _path_list
+            _item_params = list(context.select_params[_item_mark:])
         finally:
             context._rel_collect = None
             context._typed_coalesce = None
@@ -31081,6 +31288,7 @@ def translate_return_clause(ret, context):
         # any aggregation, add it to GROUP BY (same logic as translate_with_clause)
         if has_agg and not _contains_aggregation(item.expression):
             context.group_by_items.append(sql)
+            context.group_params.extend(_item_params)  # the GROUP BY item is the SELECT item's SQL again
         if isinstance(item.expression, ast.AggregationFunction):
             agg_aliases.add(alias) if alias else None
         # Build null-row value for OPTIONAL MATCH fallback:
@@ -31218,6 +31426,7 @@ def translate_with_clause(with_clause, context):
     # Process WITH clause items: translate expressions and add to select
     for item in with_clause.items:
         _with_list_val = False
+        _item_mark = len(context.select_params)
         if isinstance(item.expression, ast.Variable) and _is_fixed_named_path(
             context, item.expression.name
         ):
@@ -31262,6 +31471,7 @@ def translate_with_clause(with_clause, context):
                 context._typed_list_elem_fn = None
             _with_list_val = context._typed_list_elem_done
             context._typed_list_elem_done = False
+        _item_params = list(context.select_params[_item_mark:])
         # Do NOT apply %EXACT() wrapping here — WITH items are intermediate CTE columns
         # used in downstream WHERE comparisons. Wrapping with %EXACT() causes comparison
         # mismatches when downstream queries use raw p*.val against Stage columns.
@@ -31671,6 +31881,7 @@ def translate_with_clause(with_clause, context):
                     )
             else:
                 context.group_by_items.append(sql)
+                context.group_params.extend(_item_params)  # the SELECT item's SQL again
         if isinstance(item.expression, ast.AggregationFunction):
             agg_aliases.add(alias)
             # Store SQL for this aggregate so it can be reused in HAVING without re-translating
@@ -31681,9 +31892,13 @@ def translate_with_clause(with_clause, context):
 
         if has_agg and agg_aliases and _references_agg_alias(expr, agg_aliases):
             # For aggregate filters (HAVING), use the aggregate alias SQL directly
-            context.having_conditions.append(
-                _translate_having_expr(expr, agg_aliases, agg_alias_sql, context)
-            )
+            _hv_mark = _param_mark(context)
+            _having_sql = _translate_having_expr(expr, agg_aliases, agg_alias_sql, context)
+            # the markers of the HAVING sit after the WHERE's and the GROUP BY's: their values are bound there. They
+            # went to the WHERE list, and (a WHERE of no marker of its own) were dropped from the statement.
+            context.having_params.extend(context.where_params[_hv_mark[1] :])
+            del context.where_params[_hv_mark[1] :]
+            context.having_conditions.append(_having_sql)
         else:
             # For non-aggregate WHERE: translate expressions using their original forms,
             # not their aliases. This is because SQL WHERE is applied before SELECT aliases
