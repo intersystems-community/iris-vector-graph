@@ -93,6 +93,9 @@ def random_history(
                 add("mark_unreadable", "node", nid, attr, None, mark_json(rng), g)
             elif roll < 0.63:
                 s, p, o, rg = node(), rng.choice(PREDICATES), node(), graph()
+                if live and rng.random() < 0.3:
+                    # a second statement at the tuple of a live one (parallel edges, spec 234; qualifiers told them apart)
+                    s, p, o, rg = live[rng.choice(sorted(live))]
                 sid = str(next_stmt[0])
                 next_stmt[0] += 1
                 if rng.random() < weird:

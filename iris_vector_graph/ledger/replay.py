@@ -237,7 +237,12 @@ class GraphState:
         self.nodes: Dict[str, NodeState] = {}
         self.graph_nodes: Dict[Tuple[str, str], NodeState] = {}
         self.statements: Dict[str, StmtState] = {}
+        # The statement a by-tuple lookup answers: the latest live statement of the tuple.
         self._stmt_by_tuple: Dict[Tuple[str, str, str, Optional[str]], str] = {}
+        # Every live statement of a tuple, in the order they were created (apply keeps it; a state filled by hand has
+        # none). A statement is identified by its id: several may share a tuple (parallel edges, told apart by their
+        # qualifiers), so a tuple is not an identity and never stands for one statement.
+        self._sids_by_tuple: Dict[Tuple[str, str, str, Optional[str]], Dict[str, None]] = {}
         self._named_ids: Dict[str, int] = {}
         # (graph, id) of every endpoint of an edge row in a named graph (read_canonical) and, in a replay, of every
         # statement ever created there, deleted or not (apply): the node rows those edges needed. See compare().
@@ -250,7 +255,38 @@ class GraphState:
         return len(self.nodes) + len(self.graph_nodes) + len(self.statements) + len(self.unreadable_rels)
 
     def stmt_for_tuple(self, t: Tuple[str, str, str, Optional[str]]) -> Optional[str]:
+        """The latest live statement of the tuple (the one a record that names the tuple means)."""
         return self._stmt_by_tuple.get(t)
+
+    def statements_at(self, t: Tuple[str, str, str, Optional[str]]) -> List["StmtState"]:
+        """Every live statement of the tuple, oldest first (a state that ``apply`` built)."""
+        return [self.statements[sid] for sid in self._sids_by_tuple.get(t, ()) if sid in self.statements]
+
+    def _index_stmt(self, sid: str, st: "StmtState") -> None:
+        self._sids_by_tuple.setdefault(st.tuple, {})[sid] = None
+        self._stmt_by_tuple[st.tuple] = sid
+
+    def _unindex_stmt(self, sid: str, st: "StmtState") -> None:
+        """Take one statement out of its tuple's entries; the tuple answers with its latest remaining statement."""
+        t = st.tuple
+        bucket = self._sids_by_tuple.get(t)
+        if bucket is not None:
+            bucket.pop(sid, None)
+            if not bucket:
+                del self._sids_by_tuple[t]
+        if self._stmt_by_tuple.get(t) == sid:
+            if bucket:
+                self._stmt_by_tuple[t] = next(reversed(bucket))
+            else:
+                del self._stmt_by_tuple[t]
+
+    def _drop_tuple(self, t: Tuple[str, str, str, Optional[str]]) -> None:
+        """Take out every statement of a tuple."""
+        for sid in list(self._sids_by_tuple.pop(t, ())):
+            self.statements.pop(sid, None)
+        sid = self._stmt_by_tuple.pop(t, None)
+        if sid is not None:
+            self.statements.pop(sid, None)
 
     def blind_nodes(self) -> Dict[str, NodeState]:
         """One node per id, the graphs merged: the default graph's value wins, a named graph adds what it has.
@@ -340,17 +376,13 @@ class GraphState:
             if g is not None:
                 self.implied_endpoints.update(((g, s), (g, o)))
             st = StmtState(s, p, o, g)
-            # One statement per tuple and one tuple per id, so every reader of the state (the export, the state root
-            # of a whole state, the root a replay keeps incrementally) sees the same relationships. The server never
-            # writes a record that breaks either rule; a replay of one that did stays deterministic.
+            # A statement is its id: an id used again replaces its statement, and the old tuple loses it. Statements
+            # that share a tuple stay separate (parallel edges, told apart by their qualifiers).
             old = self.statements.get(r.entity_id)
-            if old is not None and self._stmt_by_tuple.get(old.tuple) == r.entity_id:
-                del self._stmt_by_tuple[old.tuple]
-            other = self._stmt_by_tuple.get(st.tuple)
-            if other is not None and other != r.entity_id:
-                self.statements.pop(other, None)
+            if old is not None:
+                self._unindex_stmt(r.entity_id, old)
             self.statements[r.entity_id] = st
-            self._stmt_by_tuple[st.tuple] = r.entity_id
+            self._index_stmt(r.entity_id, st)
             self.unreadable_rels.pop(st.tuple, None)
         elif op == "delete_rel":
             if r.entity_id.startswith("{"):
@@ -358,8 +390,8 @@ class GraphState:
                 self.unreadable_rels.pop(_parse_tuple(r.entity_id), None)
                 return
             st = self.statements.pop(r.entity_id, None)
-            if st is not None and self._stmt_by_tuple.get(st.tuple) == r.entity_id:
-                del self._stmt_by_tuple[st.tuple]
+            if st is not None:
+                self._unindex_stmt(r.entity_id, st)
         elif op == MARK_UNREADABLE:
             self._mark_rel(r)
         else:
@@ -399,18 +431,16 @@ class GraphState:
             return
         st = self.statements.pop(r.entity_id, None)
         if st is not None:
-            if self._stmt_by_tuple.get(st.tuple) == r.entity_id:
-                del self._stmt_by_tuple[st.tuple]
+            self._unindex_stmt(r.entity_id, st)
             t = st.tuple
         elif r.entity_id.startswith("{"):
             t = _parse_tuple(r.entity_id)
-            sid = self._stmt_by_tuple.pop(t, None)
-            if sid is not None:
-                self.statements.pop(sid, None)
         elif r.prior:
             t = _parse_tuple(r.prior)
         else:
             return
+        # the relationship at the tuple could not be read: nothing is known of any statement there
+        self._drop_tuple(t)
         if t[3] is not None:
             self.implied_endpoints.update(((t[3], t[0]), (t[3], t[2])))
         self.unreadable_rels[t] = StmtState(t[0], t[1], t[2], t[3], unreadable=True)
@@ -1270,9 +1300,7 @@ def _drop_temporal_marked(replayed: GraphState) -> None:
     out, so every such ledger diverged by those statements, before an upgrade and after it (R114).
     """
     for sid in [k for k, st in replayed.statements.items() if st.quals.get("temporal") == "true"]:
-        st = replayed.statements.pop(sid)
-        if replayed._stmt_by_tuple.get(st.tuple) == sid:
-            del replayed._stmt_by_tuple[st.tuple]
+        replayed._unindex_stmt(sid, replayed.statements.pop(sid))
 
 
 def _record_verify(ledger, result: str) -> Optional[str]:

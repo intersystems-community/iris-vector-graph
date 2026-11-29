@@ -16,9 +16,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import struct
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Set, Tuple, Union
+from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
 # --------------------------------------------------------------------------- #
 # the construction's constants (docs/ledger-state-root.md, "Hashes")
@@ -157,6 +158,16 @@ def rel_hash(quals: Mapping[str, Value]) -> bytes:
     return interior_hash({b"q": interior_hash({str(k).encode("utf-8"): _item(v) for k, v in quals.items()})})
 
 
+def parallel_rel_hash(quals_list: Sequence[Mapping[str, Value]]) -> bytes:
+    """The relationship entity of a tuple that holds several statements (parallel edges): the hashes of the statements'
+    ``rel_hash``, sorted as byte strings, under the names ``u32be(0)``, ``u32be(1)``, ... of one interior node, which is
+    the only child, ``"m"``, of the entity. Equal statements stay two entries. One statement is plain ``rel_hash``."""
+    if len(quals_list) == 1:
+        return rel_hash(quals_list[0])
+    hashes = sorted(rel_hash(q) for q in quals_list)
+    return interior_hash({b"m": interior_hash({struct.pack(">I", i): h for i, h in enumerate(hashes)})})
+
+
 def _enc(text: str) -> bytes:
     raw = text.encode("utf-8")
     return str(len(raw)).encode("ascii") + b":" + raw
@@ -223,6 +234,10 @@ class StateTree:
 
     def set_rel(self, key: RelKey, quals: Optional[Mapping[str, Value]] = None) -> None:
         self._put(_RELS, rel_key(*key), rel_hash(quals or {}))
+
+    def set_rels(self, key: RelKey, quals_list: Sequence[Mapping[str, Value]]) -> None:
+        """The statements that share one tuple (one is :meth:`set_rel`)."""
+        self._put(_RELS, rel_key(*key), parallel_rel_hash(quals_list))
 
     def set_rel_unreadable(self, key: RelKey) -> None:
         self._put(_RELS, rel_key(*key), unreadable_hash())
@@ -291,6 +306,8 @@ def _tree_of(nodes: Mapping[str, Any], rels: Mapping[RelKey, Any]) -> StateTree:
     for key, quals in rels.items():
         if quals is UNREADABLE:
             tree.set_rel_unreadable(key)
+        elif isinstance(quals, list):
+            tree.set_rels(key, quals)
         else:
             tree.set_rel(key, quals)
     return tree
@@ -300,13 +317,15 @@ def state_root_hex(nodes: Mapping[str, Any], rels: Mapping[RelKey, Any]) -> str:
     """The root of a state given as plain data.
 
     ``nodes``: id -> ``(labels, props)`` (``props``: name -> value) or ``UNREADABLE``; ``rels``: ``(s, p, o, graph)``
-    -> quals (name -> value) or ``UNREADABLE``. A label set or a value may be ``UNREADABLE`` too.
+    -> quals (name -> value) or ``UNREADABLE``, or a list of quals when the tuple holds several statements (parallel
+    edges). A label set or a value may be ``UNREADABLE`` too.
     """
     return _tree_of(nodes, rels).root_hex()
 
 
 def _plain_of(state) -> Tuple[Dict[str, Tuple[List[str], Dict[str, str]]], Dict[RelKey, Dict[str, str]]]:
-    """A GraphState as the export lists it: one node per id (graphs merged), a relationship per tuple."""
+    """A GraphState as the export lists it: one node per id (graphs merged), a relationship per tuple (a list of the
+    statements' qualifiers when a tuple holds several)."""
     nodes: Dict[str, Any] = {}
     for nid, ns in state.blind_nodes().items():
         if ns.unreadable:
@@ -315,7 +334,8 @@ def _plain_of(state) -> Tuple[Dict[str, Tuple[List[str], Dict[str, str]]], Dict[
             nodes[nid] = (UNREADABLE if ns.labels_unreadable else sorted(ns.labels), dict(ns.props))
     rels: Dict[RelKey, Any] = {}
     for st in state.statements.values():
-        rels[(st.s, st.p, st.o, st.graph)] = dict(st.quals)
+        rels.setdefault(st.tuple, []).append(dict(st.quals))
+    rels = {t: (v[0] if len(v) == 1 else v) for t, v in rels.items()}
     for t in state.unreadable_rels:
         rels[t] = UNREADABLE
     return nodes, rels
@@ -376,11 +396,19 @@ def state_root_from_export(path: str) -> str:
             else:
                 graph = line.get("graph")
                 key = (str(line["s"]), str(line["p"]), str(line["o"]), None if graph is None else str(graph))
-                rels[key] = (
+                quals = (
                     UNREADABLE
                     if marked
                     else {str(k): _value(v, version, where) for k, v in (line.get("quals") or {}).items()}
                 )
+                if key not in rels:
+                    rels[key] = quals
+                elif quals is UNREADABLE or rels[key] is UNREADABLE:
+                    rels[key] = UNREADABLE
+                elif isinstance(rels[key], list):
+                    rels[key].append(quals)
+                else:
+                    rels[key] = [rels[key], quals]  # a second line at a tuple: parallel statements
     return state_root_hex(nodes, rels)
 
 
@@ -475,10 +503,9 @@ class StateRootTracker:
             else:
                 self.tree.set_node(nid, UNREADABLE if ns.labels_unreadable else sorted(ns.labels), ns.props)
         for t in self._rels:
-            sid = self.state.stmt_for_tuple(t)
-            st = self.state.statements.get(sid) if sid is not None else None
-            if st is not None:
-                self.tree.set_rel(t, st.quals)
+            sts = self.state.statements_at(t)
+            if sts:
+                self.tree.set_rels(t, [st.quals for st in sts])
             elif t in self.state.unreadable_rels:
                 self.tree.set_rel_unreadable(t)
             else:

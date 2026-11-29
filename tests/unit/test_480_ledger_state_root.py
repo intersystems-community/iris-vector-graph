@@ -61,6 +61,19 @@ def _ref_rel(quals) -> bytes:
     return _ref_interior({b"q": _ref_interior({k.encode(): _ref_item(v) for k, v in quals.items()})})
 
 
+def _ref_rel_entity(v) -> bytes:
+    """A tuple's entity: unreadable, one statement's hash, or (a list of quals) the hashes of the statements that share
+    the tuple, sorted, under the names u32be(0), u32be(1), ... of an interior node named "m"."""
+    if v is SR.UNREADABLE:
+        return _REF_UNREADABLE
+    if not isinstance(v, list):
+        return _ref_rel(v)
+    if len(v) == 1:
+        return _ref_rel(v[0])
+    hashes = sorted(_ref_rel(q) for q in v)
+    return _ref_interior({b"m": _ref_interior({i.to_bytes(4, "big"): h for i, h in enumerate(hashes)})})
+
+
 def _ref_node_key(i: str) -> bytes:
     return i.encode("utf-8")
 
@@ -86,7 +99,7 @@ def _ref_kind_root(entities: dict) -> bytes:
 
 def _ref_root(nodes: dict, rels: dict) -> str:
     n = {_ref_node_key(i): (_REF_UNREADABLE if v is SR.UNREADABLE else _ref_node(*v)) for i, v in nodes.items()}
-    r = {_ref_rel_key(*t): (_REF_UNREADABLE if v is SR.UNREADABLE else _ref_rel(v)) for t, v in rels.items()}
+    r = {_ref_rel_key(*t): _ref_rel_entity(v) for t, v in rels.items()}
     return _ref_interior({b"n": _ref_kind_root(n), b"r": _ref_kind_root(r)}).hex()
 
 
