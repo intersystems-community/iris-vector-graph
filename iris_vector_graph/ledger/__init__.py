@@ -9,7 +9,7 @@ Usage::
     result = engine.ledger.commit(cs)
 """
 
-from .changeset import ACTOR_TYPES, RESERVED_PROPERTIES, Changeset, OpRef, canonical_dumps
+from .changeset import ACTOR_TYPES, RESERVED_PROPERTIES, UNREADABLE_REASONS, Changeset, OpRef, canonical_dumps
 from .client import (
     CommitResult,
     GraphLedger,
@@ -48,6 +48,7 @@ __all__ = [
     "OpRef",
     "RESERVED_PROPERTIES",
     "ACTOR_TYPES",
+    "UNREADABLE_REASONS",
     "canonical_dumps",
     "GraphLedger",
     "RevisionInfo",

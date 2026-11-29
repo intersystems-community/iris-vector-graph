@@ -94,3 +94,23 @@ def test_the_fingerprint_tells_unreadable_from_a_value_and_one_reason_from_anoth
 
 def test_a_changeset_of_only_marks_is_not_empty():
     _cs().mark_node_unreadable("n", "error").validate()
+
+
+def test_every_mark_builder_validates_against_the_published_changeset_schema():
+    jsonschema = pytest.importorskip("jsonschema")
+    from tests.unit.test_ledger_changeset import SCHEMA_PATH
+
+    with open(SCHEMA_PATH, encoding="utf-8") as f:
+        schema = json.load(f)
+    validator = jsonschema.Draft202012Validator({"$ref": "#/$defs/Changeset", "$defs": schema["$defs"]})
+    cs = (
+        _cs()
+        .mark_node_unreadable("a", "error")
+        .mark_labels_unreadable("a", "timeout", detail="d")
+        .mark_property_unreadable("a", "k", "refused")
+        .mark_relationship_unreadable("a", "R", "b", "unavailable", graph="g")
+        .mark_qualifier_unreadable(("a", "R", "b"), "w", "error")
+    )
+    assert [e.message for e in validator.iter_errors(cs.to_wire())] == []
+    bad = {"actor": "a", "actor_type": "system", "ops": [{"op": "mark_unreadable", "item": "prop", "reason": "lost"}]}
+    assert list(validator.iter_errors(bad)) != []

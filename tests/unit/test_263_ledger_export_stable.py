@@ -251,12 +251,12 @@ class TestExportLineContract:
     @pytest.mark.parametrize(
         "header",
         [
-            {"type": "header", "format": "ivg-ledger-export", "version": 2},
+            {"type": "header", "format": "ivg-ledger-export", "version": 3},
             {"type": "header", "format": "other", "version": 1},
             {"type": "header", "format": "ivg-ledger-export"},
             {"type": "header", "format": "ivg-ledger-export", "version": 1, "exported_at": "2026-11-26T00:00:00Z"},
         ],
-        ids=["version 2", "other format", "no version", "a time"],
+        ids=["version 3", "other format", "no version", "a time"],
     )
     def test_a_header_that_is_not_version_1_of_this_format_or_holds_more_is_not_valid(self, header):
         assert list(self._validator().iter_errors(header)) != []

@@ -404,3 +404,53 @@ def test_15_the_chain_over_a_history_with_marks_is_intact_and_a_mark_edited_afte
     report = w.verify()
     assert not report.chain.intact
     assert [(f.kind, f.seq, f.ordinal) for f in report.chain.failures] == [("record_digest_mismatch", mark.seq, 1)]
+
+
+# --------------------------------------------------------------------------- #
+# the export (version 2)
+# --------------------------------------------------------------------------- #
+
+
+def test_16_the_export_of_a_state_with_unreadable_items_is_version_2_and_its_root_is_the_ledgers(w, tmp_path):
+    led = w.engine.ledger
+    led.enable()
+    a, b, c = f"{P}a", f"{P}b", f"{P}c"
+    made = _commit(
+        w,
+        lambda cs: (
+            cs.create_node(a, ["L"], {"k": "v"}),
+            cs.create_node(b),
+            cs.create_relationship(a, "R", b, {"w": "1"}),
+        ),
+    )
+    plain = tmp_path / "plain.ndjson"
+    led.export_reconstruction(made.revision_id, str(plain))
+    first = plain.read_text(encoding="utf-8").splitlines()[0]
+    assert first == '{"format":"ivg-ledger-export","type":"header","version":1}'
+    rev = _commit(
+        w,
+        lambda cs: (
+            cs.mark_property_unreadable(a, "k", "timeout"),
+            cs.mark_labels_unreadable(b, "error"),
+            cs.mark_node_unreadable(c, "refused"),
+            cs.mark_qualifier_unreadable((a, "R", b), "w", "error"),
+        ),
+    )
+    path = tmp_path / "x.ndjson"
+    led.export_reconstruction(rev.revision_id, str(path))
+    assert path.read_text(encoding="utf-8").splitlines() == [
+        '{"format":"ivg-ledger-export","type":"header","version":2}',
+        f'{{"id":"{a}","labels":["L"],"props":{{"k":{{"unreadable":true}}}},"type":"node"}}',
+        f'{{"id":"{b}","labels":{{"unreadable":true}},"props":{{}},"type":"node"}}',
+        f'{{"id":"{c}","type":"node","unreadable":true}}',
+        f'{{"graph":null,"o":"{b}","p":"R","quals":{{"w":{{"unreadable":true}}}},"s":"{a}","type":"rel"}}',
+    ]
+    want = _ref_root(
+        {a: (["L"], {"k": SR.UNREADABLE}), b: (SR.UNREADABLE, {}), c: SR.UNREADABLE},
+        {(a, "R", b, None): {"w": SR.UNREADABLE}},
+    )
+    assert SR.state_root_from_export(str(path)) == led.state_root(rev.revision_id) == want
+    # the tables show none of it, and a reader that knows only version 1 refuses the file
+    with pytest.raises(ValueError, match="unreadable"):
+        w.engine.import_graph_ndjson(str(path))
+    assert _node_rows(w, c) == [] and _props(w, a) == {}

@@ -460,6 +460,13 @@ def _check_ledger_export_header(header: Dict[str, Any], path: str) -> None:
             f"this IVG reads ledger export version(s) {readable}. Nothing was written"
         )
     version = header["version"]
+    if version == 2:
+        # spec 265: a version 2 file marks items that could not be read, which the tables have no way to hold
+        raise ValueError(
+            f"import_graph_ndjson: {path} is a ledger export of version {version!r}: it marks items that could not be "
+            "read (unreadable), and the live tables cannot hold those, so loading it would turn them into absent items. "
+            f"This importer reads version(s) {readable}. Nothing was written"
+        )
     if type(version) is not int or version not in LEDGER_EXPORT_VERSIONS:
         raise ValueError(
             f"import_graph_ndjson: {path} is a ledger export of version {version!r}, which this IVG does not read "

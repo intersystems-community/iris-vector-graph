@@ -171,6 +171,21 @@
           },
           "required": ["op", "ref", "key"],
           "additionalProperties": false
+        },
+        {
+          "description": "Spec 265: the item could not be read. node and labels name id; prop names id and key; rel names tuple; qual names ref and key. reason is one of the closed set; detail is free text and is not part of the state.",
+          "properties": {
+            "op": { "const": "mark_unreadable" },
+            "item": { "enum": ["node", "labels", "prop", "rel", "qual"] },
+            "id": { "$ref": "#/$defs/NodeId" },
+            "key": { "$ref": "#/$defs/Name128" },
+            "tuple": { "$ref": "#/$defs/Tuple" },
+            "ref": { "$ref": "#/$defs/RelRef" },
+            "reason": { "enum": ["error", "timeout", "refused", "unavailable"] },
+            "detail": { "type": "string" }
+          },
+          "required": ["op", "item", "reason"],
+          "additionalProperties": false
         }
       ]
     },
@@ -324,8 +339,15 @@
         "after": { "type": ["string", "null"] }
       }
     },
+    "UnreadableMarker": {
+      "description": "What an export (version 2) holds where an item could not be read (spec 265).",
+      "type": "object",
+      "required": ["unreadable"],
+      "additionalProperties": false,
+      "properties": { "unreadable": { "const": true } }
+    },
     "ExportLine": {
-      "description": "One NDJSON line of a reconstruction export (FR-037). Superset of import_graph_ndjson input. Spec 263: the first line is the header; a rel line carries no stmt_id (a relationship is identified by s, p, o, graph); every line is canonical JSON (sorted keys, compact separators, non-ASCII as is) and ends in LF.",
+      "description": "One NDJSON line of a reconstruction export (FR-037). Superset of import_graph_ndjson input. Spec 263: the first line is the header; a rel line carries no stmt_id (a relationship is identified by s, p, o, graph); every line is canonical JSON (sorted keys, compact separators, non-ASCII as is) and ends in LF. Spec 265: version 2 is written only when an item could not be read; that item is the marker {\"unreadable\":true} where its value would be (a property or qualifier value, a label set), or \"unreadable\":true on a node or rel line (a rel line then has no quals). A file with no marker is version 1.",
       "oneOf": [
         {
           "type": "object",
@@ -334,7 +356,7 @@
           "properties": {
             "type": { "const": "header" },
             "format": { "const": "ivg-ledger-export" },
-            "version": { "const": 1 }
+            "version": { "enum": [1, 2] }
           }
         },
         {
@@ -343,8 +365,11 @@
           "properties": {
             "type": { "const": "node" },
             "id": { "$ref": "#/$defs/NodeId" },
-            "labels": { "type": "array", "items": { "type": "string" } },
-            "props": { "type": "object" }
+            "labels": {
+              "oneOf": [{ "type": "array", "items": { "type": "string" } }, { "$ref": "#/$defs/UnreadableMarker" }]
+            },
+            "props": { "type": "object" },
+            "unreadable": { "const": true }
           }
         },
         {
@@ -356,7 +381,8 @@
             "p": { "type": "string" },
             "o": { "type": "string" },
             "graph": { "type": ["string", "null"] },
-            "quals": { "type": "object" }
+            "quals": { "type": "object" },
+            "unreadable": { "const": true }
           }
         }
       ]
