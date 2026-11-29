@@ -86,20 +86,62 @@ r = engine.execute_cypher(
 # → [{'id': 'co1', 'deg': 2}]
 ```
 
-### A relationship property computed from the row is refused between matched nodes
+### A relationship property computed from a node the same clause creates is refused
 
-- **Symptom:** a `CREATE` or `MERGE` between nodes an earlier `MATCH` bound, whose relationship property is computed
-  from the row, raises `GraphWriteError` and writes nothing:
-  `MATCH (a:L {name: 'a'}), (b:L {name: 'b'}) CREATE (a)-[:T {w: a.name}]->(b)`. So does a list holding such a value
-  (`{l: [a.name, 1]}`) or an expression (`{w: 1 + 2}`). A literal (a list or a map too), a parameter and a `WITH`'s
-  column are stored.
-- **Cause:** this writer builds the relationship's properties before the rows are read, so it stores only values it
-  knows then or can read from a `WITH` stage's column.
-- **Versions:** 4.6.0 refuses the write. 4.5.x and earlier 4.6.0 builds created the relationship with none of its
-  properties, so the others beside the computed one were lost too.
-- **Workaround:** compute the value in a `WITH` and use its column:
-  `MATCH (a:L {name: 'a'}), (b:L {name: 'b'}) WITH a, b, a.name AS w CREATE (a)-[:T {w: w}]->(b)`.
+- **Symptom:** a `CREATE` or `MERGE` whose relationship property reads a node the same clause creates raises
+  `GraphWriteError` and writes nothing: `CREATE (x:L {k: 1})-[:T {w: x.k}]->(y:L)`. A value computed from nodes an
+  earlier clause bound (`MATCH (a:L), (b:L) CREATE (a)-[:T {w: a.k + b.k}]->(b)`), a literal, a parameter and a `WITH`'s
+  column are stored (4.8.0; 4.6.0 and 4.7.x refused the first of these too, and 4.5.x lost it silently).
+- **Cause:** the translator reads a computed value through a `WITH` column of its own, which a node the clause has not
+  made yet cannot be read into.
+- **Workaround:** write the relationship in a second clause: `CREATE (x:L {k: 1}), (y:L) WITH x, y CREATE
+(x)-[:T {w: x.k}]->(y)`.
 - **Check:** `MATCH (:L)-[r:T]->() RETURN properties(r)` answers the stored properties.
+
+### A relationship's `SET` of a value a `WITH` carried is refused
+
+- **Symptom:** `MATCH (c)-[q:T]->(d) WITH q, c.k AS s SET q.v = s` and `WITH 5 AS s MATCH (c)-[q:T]->(d) SET q.v =
+s * 2` raise `UndefinedVariable: Variable 's' not defined` and write nothing. The same on a node is stored (4.8.0).
+- **Cause:** a relationship's property is written by an UPDATE of its edge row, which reads a node's values per row
+  through a capture of the row's pairs; the capture is built for a node target only.
+- **Versions:** all.
+- **Workaround:** write the value itself, or a parameter: `MATCH (c)-[q:T]->(d) SET q.v = c.k` or `SET q.v = $s * 2`.
+- **Check:** `MATCH ()-[q:T]->() RETURN q.v`.
+
+### `UNWIND ... MERGE ... WITH m, row` fails with SQLCODE -23
+
+- **Symptom:** `UNWIND $rows AS row MERGE (m:L {id: row.id}) WITH m, row SET m.q = row.t` fails with "Label 'U3' is
+  not listed among the applicable tables" and writes nothing: the stage the WITH builds names the UNWIND's alias but
+  does not select from it. `WITH m` alone, and `UNWIND ... MATCH ... WITH m, row`, work.
+- **Cause:** the MERGE's pattern replaces the FROM the UNWIND added.
+- **Versions:** all.
+- **Workaround:** do not carry the unwound value past a MERGE: `UNWIND $rows AS row MERGE (m:L {id: row.id})`, then a
+  second statement `UNWIND $rows AS row MATCH (m:L {id: row.id}) WITH m, row SET m.q = row.t`.
+- **Check:** `MATCH (m:L) RETURN m.q`.
+
+### A second `CALL`, and a `CALL` after a `MATCH`, fail
+
+- **Symptom:** `CALL ivg.neighbors('a') YIELD neighbor CALL ivg.neighbors('b') YIELD neighbor AS nb2 RETURN neighbor,
+nb2` raises `Undefined variable: neighbor`; `MATCH (n:X) CALL ivg.neighbors('a') YIELD neighbor RETURN n.id, neighbor`
+  fails with SQLCODE -29 (or -23 with a `WITH n, neighbor` after it), and `MATCH (n:X) CALL ivg.neighbors(n.id)` says
+  the argument must be a literal or parameter. `CALL db.labels() YIELD label CALL db.relationshipTypes() ...` says a
+  second call is not supported. Each raises; none returns a wrong row.
+- **Cause:** a procedure becomes one CTE named for the procedure (`Neighbors`), yielded names are registered against
+  it, and `YIELD x AS y` keeps the procedure's own name. Only a `CALL` that opens the query adds the CTE to the
+  statement's `FROM`; a second call of the same procedure would reuse the CTE's name.
+- **Versions:** all.
+- **Workaround:** run the second call as its own statement and join the rows in Python, or put the first call's
+  literal argument in the second statement's `$parameter`.
+- **Check:** the statement raises.
+
+### `EXISTS (...)` with several patterns refuses a property map
+
+- **Symptom:** `EXISTS { (a)-->(b), (b)-->(c {k: 1}) }` raises "does not support a property map on a node: use WHERE".
+- **Cause:** the several-pattern form builds one subquery over every pattern and does not apply a map (a single pattern
+  does, 4.8.0).
+- **Versions:** 4.8.0.
+- **Workaround:** `EXISTS { (a)-->(b), (b)-->(c) WHERE c.k = 1 }`.
+- **Check:** the statement raises.
 
 ### `MERGE ... ON CREATE SET n = {...}` and `ON MATCH SET n = {...}` on a node are refused
 

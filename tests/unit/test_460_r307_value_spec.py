@@ -178,7 +178,7 @@ def test_write_errors():
     assert spec.write_error("node", "cy_create", BY_KEY["m1"]).value == "TypeError"
     assert spec.write_error("rel", "cy_set", BY_KEY["lnest"]).value == "TypeError"
     assert spec.write_error("rel", "cy_merge", BY_KEY["m1"]) is None        # KNOWN_ISSUES: a map literal is stored
-    assert spec.write_error("rel", "cy_create", BY_KEY["dP1D"]).value == "GraphWriteError"
+    assert spec.write_error("rel", "cy_create", BY_KEY["dP1D"]) is None     # 4.8.0: a computed relationship value is stored
     assert spec.write_error("node", "cy_create", BY_KEY["dP1D"]) is None
     assert spec.write_error("node", "cy_set_p", BY_KEY["m1"]) is None       # a map parameter is stored as JSON
     assert spec.write_error("node", "api_create", BY_KEY["mnest"]) is None  # the Python API stores JSON

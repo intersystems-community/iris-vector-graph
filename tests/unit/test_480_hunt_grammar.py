@@ -39,19 +39,14 @@ ROOT_CAUSES = [
         "UNWIND $empty AS row CREATE (n:L) RETURN n",
     ),
     (
-        "set-computed-from-with-scalar",
+        "set-rel-computed-from-with-scalar",
         "unknown-variable-or-type-conflict",
-        "WITH 5 AS s MATCH (c:L) SET c.v = s * 2",
+        "WITH 5 AS s MATCH (c:L)-[q:T]->(d) SET q.v = s * 2",
     ),
     (
         "call-yield-then-write-after-match",
         "parse error",
         "MATCH (n) CALL ivg.neighbors('a') YIELD neighbor SET neighbor.seen = true",
-    ),
-    (
-        "relationships-of-carried-path",
-        "unknown-variable-or-type-conflict",
-        "MATCH p = (a)-->(b) WITH p RETURN relationships(p)",
     ),
     (
         "set-rel-property-computed",
@@ -65,7 +60,7 @@ ROOT_CAUSES = [
     ),
     (
         "optional-vlp-after-unwind",
-        "translator crash",
+        "unsupported-feature",
         "UNWIND [1] AS x OPTIONAL MATCH (n)-[:T*1..2]->(m) RETURN m",
     ),
     (
@@ -74,19 +69,9 @@ ROOT_CAUSES = [
         "MATCH (c:L) SET c = {v: c.a + 1}",
     ),
     (
-        "set-param-element",
-        "unsupported-feature",
-        "MATCH (c) SET c.v = $map.a",
-    ),
-    (
         "set-from-two-variables",
         "unsupported-feature",
         "MATCH (n), (m), (c) SET c.v = n.a - m.a",
-    ),
-    (
-        "create-rel-property-from-node",
-        "unsupported-feature",
-        "MATCH (n:L {a: 1}) CREATE (n)-[:T {w: n.a}]->(m:M)",
     ),
     (
         "pattern-comprehension-two-hops-after-with",
@@ -114,16 +99,6 @@ ROOT_CAUSES = [
         "UNWIND [1] AS x CREATE (n) UNWIND range(0, 2) AS s RETURN s",
     ),
     (
-        "comprehension-variable-shadowing",
-        "translator crash",
-        "RETURN [x IN [1, 2, 3] | [x IN range(1, 3) | x]] AS v",
-    ),
-    (
-        "comprehension-variable-same-as-alias",
-        "unknown-variable-or-type-conflict",
-        "UNWIND [x IN range(1, 3) | x] AS x RETURN x",
-    ),
-    (
         "unpredictable-toboolean-in-comprehension",
         "translator crash",
         "RETURN [x IN [1, 2] | toBoolean('true')] AS v",
@@ -137,11 +112,6 @@ ROOT_CAUSES = [
         "with-order-by-parameter",
         "unknown-variable-or-type-conflict",
         "MATCH (c:L) WITH c ORDER BY $pint RETURN c",
-    ),
-    (
-        "write-after-with-guard",
-        "unsupported-feature",
-        "MATCH (n)-[r:T]->(m) WHERE n.a IS NOT NULL AND n:L SET r.a = [1, 2] WITH r AS w MERGE (n:L) ON MATCH SET n.m = 1 RETURN id(w)",
     ),
     (
         "pattern-comprehension-free-start",

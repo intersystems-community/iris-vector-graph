@@ -391,6 +391,63 @@ does not implement`. The namespaces refused are `coll`, `string`, `graph`, `poin
   a list index; it reads the map. A list read by a string key is still the `InvalidArgumentType` error, raised at run
   time.
 
+**Fixed: Cypher scope and computed values**
+
+- **A WITH's WHERE reads a projected name in `IN`, `CONTAINS`, `STARTS WITH`, `ENDS WITH` and `=~`.** `MATCH (a:V) WITH
+a.label AS al WHERE al IN ['x', 'y'] RETURN al` raised `Undefined variable: al`; only `=`, `<>` and the orderings read
+  the alias. Behind it, `WHERE al IN $l` bound the list's JSON text in the first slot of `IN (?, ?, ?)` and lost the
+  list's last element.
+- **A variable a WITH does not carry may be bound again.** `MATCH (n:X) WITH n.id AS i UNWIND [1, 2] AS n RETURN i, n`
+  raised `VariableTypeConflict: 'n' is bound as 'node'`, and `UNWIND [1] AS n WITH 5 AS v MATCH (n:X)` read `n` as the
+  unwound scalar. A name the WITH leaves out of scope now forgets its kind and what was recorded under it; a name the
+  WITH carries still conflicts.
+- **`relationships(p)` works on a path a WITH carries**, and a path stays a path through a second WITH (`WITH p WITH p
+RETURN nodes(p)` raised `'p' is not a named path variable`). A carried path holds its node ids and relationship
+  types, so `relationships(p)` lists the types, as `nodes(p)` lists the ids there; the relationships' properties are
+  not kept.
+- **`SET n.x = [n.y]` stores the list; it no longer crashes.** A list literal with an element only the row knows raised
+  Python's `TypeError: Object of type PropertyReference is not JSON serializable` out of the translator. It is computed
+  for each row, as `RETURN [n.y]` computes it.
+- **A parameter inside a SET expression is plain Cypher.** `SET n.k = coalesce($v, n.k)` was refused ("takes a
+  parameter IVG cannot bind inside the write"). The query's parameters are now values of the expression, with their
+  types, so `$v = 5` stores the integer 5. Behind it: `SET n.a = coalesce(5, n.a)` and `coalesce(true, n.b)` stored the
+  text '5' and '1' (the winning value is now read with its own type, as a RETURN item reads it), and `SET n.s =
+toUpper($t) + n.s` stored 0 (a sum, where `+` over a string function is the concatenation). `SET c.v = $map.a` reads
+  the key of a map parameter.
+- **A relationship property computed from the row is stored.** `MATCH (a:X), (b:X) CREATE (a)-[:R {w: a.k + b.k, at:
+datetime()}]->(b)` and the same under MERGE were refused in 4.6.0 to 4.7.x (and lost in 4.5.x); the value is now read
+  for each row through a WITH column of its own. Only a value that reads a node the same clause creates is still
+  refused. Behind it: `CREATE (:A {id: 'a'})-[:R {w: 1 + 2}]->(:B {id: 'b'})` dropped the property without a word; a
+  property read from a WITH column dropped the constants beside it (`{w: w, n: 3}` kept no `n`); and a text column
+  (`datetime()`, a word) was spliced into the qualifiers raw, which left invalid JSON the next read of the
+  relationship failed on.
+- **A write after a WITH is refused only when it must be.** After a SET that changed what the MATCH filters on, a MERGE,
+  CREATE, DELETE or SET through a WITH that carried an UNWIND's value or a relationship was refused ("split the query")
+  although the SET could not have affected it; the WITH's carried names are all read ahead of the writes now. A WITH
+  that reads a label the SET changed is still refused, and writes nothing. `id(w)` of a relationship such a WITH carries
+  works (it said the WITH passed it on without its id).
+- **A SET value computed from what a WITH carried is stored.** `WITH 5 AS s MATCH (c:L) SET c.v = s * 2` raised
+  `UndefinedVariable`; with the node carried too (`MATCH (m:L) WITH m, 5 AS s SET m.v = [s, s + 1]`, `... WITH m, p SET
+m.v = relationships(p)`) it failed with SQLCODE -29, and `UNWIND $rows AS row MATCH (m {id: row.id}) WITH m, row SET
+m.q = row.t` wrote nothing and said so to no one (`row.t` was read as a stored property of a node `row`). A boolean a
+  WITH carried (`WITH n, true AS b SET n.p = b`) was stored as the integer 1.
+- **A comprehension's own variable gives the outer name back.** `WITH 1 AS x RETURN [x IN [1, 2] | x + 1] AS l, x`
+  raised `Undefined variable: x`: the comprehension's `x` was deleted when it ended, taking the outer `x` with it. A
+  list predicate (`any`, `all`, `none`, `single`) and `reduce` did the same.
+- **A write to a name nothing bound is an error.** `MATCH (n:X) SET other.k = 1`, `SET other:L`, `SET other += {...}`
+  and `REMOVE other.k` were accepted and wrote nothing; they raise `Undefined variable: other`, as a DELETE does.
+- **A variable-length path the engine walks, after an UNWIND, WITH or CALL, is a clean refusal.** `UNWIND [1] AS x
+OPTIONAL MATCH (n)-[:T*1..2]->(m)` raised `AttributeError` (and `IndexError` after a leading WITH); it raises an
+  `UnsupportedFeature` error naming the shape, and writes nothing.
+- **A property map in an `EXISTS` pattern narrows the match.** `MATCH (n:X) WHERE EXISTS { (n)-->(:Y {k: 1}) }`
+  answered for any `Y`, as `(n)-[:T {w: 1}]->()` did for any relationship, and `(n {k: 1})-->()` for any `n`; an
+  unnamed `(:Y)` beside a `WHERE` lost its label. Each map is a condition on the subquery's row now (a node's through
+  its property rows, a relationship's through its qualifiers). `RETURN EXISTS { ... } AS e` answered NULL; it answers
+  true or false.
+- **A `SKIP` or `LIMIT` in an `EXISTS` subquery's `RETURN` is no longer ignored.** `EXISTS { MATCH (n)-->(m) RETURN m
+SKIP 2 }` was true for a node with one neighbour. `SKIP 0` and a positive integer `LIMIT`, which cannot change
+  whether the subquery has a row, are read past; any other `SKIP` or `LIMIT` raises `UnsupportedFeature`.
+
 ### v4.7.2 (2026-11-29)
 
 Fixes wrong answers, failed writes and setup refusals in 4.7.1, and makes Bolt transactions, the ledger's `verify()`,

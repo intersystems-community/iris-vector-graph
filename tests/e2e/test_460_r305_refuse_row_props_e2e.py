@@ -42,15 +42,13 @@ def engine():
         conn.close()
 
 
-@pytest.mark.parametrize("raise_on_error", [False, True])
 @pytest.mark.parametrize("verb", ["CREATE", "MERGE"])
-def test_a_row_computed_property_is_refused_and_nothing_is_written(engine, verb, raise_on_error):
-    from iris_vector_graph.errors import GraphWriteError
-
-    with pytest.raises(GraphWriteError, match=r"property `w`.*KNOWN_ISSUES"):
-        engine.execute_cypher(MATCHED + f"{verb} (a)-[:Q306 {{w: a.name, k: 1}}]->(b)", raise_on_error=raise_on_error)
-    r = engine.execute_cypher("MATCH (:Z306)-[r:Q306]->() RETURN count(r)", raise_on_error=True)
-    assert r.rows == [[0]]
+def test_a_row_computed_property_is_stored(engine, verb):
+    # 4.8.0: refused through 4.7.x (the value was lost); the translator now lifts it into a WITH column
+    engine.execute_cypher(MATCHED + f"{verb} (a)-[:Q306 {{w: a.name, k: 1}}]->(b)", raise_on_error=True)
+    r = engine.execute_cypher("MATCH (:Z306)-[r:Q306]->() RETURN properties(r)", raise_on_error=True)
+    assert [row[0] for row in r.rows] == [{"w": "a", "k": 1}]
+    engine.execute_cypher("MATCH (:Z306)-[r:Q306]->() DELETE r", raise_on_error=True)
 
 
 def test_the_value_through_a_with_is_stored(engine):

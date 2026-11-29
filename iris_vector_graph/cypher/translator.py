@@ -469,11 +469,14 @@ def _qualifier_leaf(v):
     return v if isinstance(v, (list, dict)) else str(v)
 
 
-def _rel_literal_props(rel, context) -> Optional[dict]:
+def _rel_literal_props(rel, context, skip=()) -> Optional[dict]:
     """A relationship pattern's inline properties as the strings `qualifiers` stores,
-    or None when one of them is not a scalar known at translation time."""
+    or None when one of them is not a scalar known at translation time. `skip` names the properties the caller reads
+    from a stage column: they are not this function's (the others beside them were all dropped with them)."""
     out = {}
     for k, v in (rel.properties or {}).items():
+        if k in skip:
+            continue
         if isinstance(v, (ast.Literal, ast.MapLiteral)) and _is_fully_literal(v):
             # 4.6.0 R305: a list or a map literal as Python; it returned None here, and the writer then stored none
             # of the relationship's properties (`{l: [1, 2], w: 7}` between matched endpoints lost w too)
@@ -487,7 +490,9 @@ def _rel_literal_props(rel, context) -> Optional[dict]:
             else:
                 return None
         else:
-            return None
+            v = _constant_value(v, context)  # `1 + 2`, `[1, 1 + 1]`: worked out; a row's value is not (None below)
+            if v is _NOT_CONSTANT:
+                return None
         if v is None:
             continue
         if isinstance(v, bool):
@@ -504,6 +509,117 @@ def _rel_literal_props(rel, context) -> Optional[dict]:
     return out
 
 
+_LIFT_ATTEMPTS = 16
+
+
+def _unliftable_rel_prop(key, value, where):
+    """The GraphWriteError for a relationship property computed from the row, which `translate_to_sql` answers by
+    reading the value through a WITH column of its own (`_lift_rel_prop`) and translating again; the error stands when
+    that cannot be done (the value reads a variable the same clause creates)."""
+    from iris_vector_graph.errors import GraphWriteError
+
+    err = GraphWriteError(
+        "execute_cypher",
+        RuntimeError(
+            f"{where} cannot store the relationship property `{key}`, which is computed from variables the same "
+            "clause creates: nothing written. Compute the value in a WITH first "
+            "(`WITH a, b, a.id AS w CREATE (a)-[:T {w: w}]->(b)`)."
+        ),
+        plain=True,
+    )
+    err._lift = (key, value)
+    return err
+
+
+def _expr_variable_names(expr) -> set:
+    """Every variable name `expr` reads (the variable of a property reference too); a comprehension's own included."""
+    names = set()
+    for node in _walk_expr_nodes(expr):
+        if isinstance(node, ast.Variable) and not node.is_parameter:
+            names.add(node.name)
+        elif isinstance(node, ast.PropertyReference):
+            names.add(node.variable)
+    return names
+
+
+def _names_bound_before(cypher_query, part_index, clause_index) -> set:
+    """The variable names the clauses before clause `clause_index` of part `part_index` bind (a WITH's items, an
+    UNWIND's alias, a pattern's variables, a CALL's yields)."""
+    names: set = set()
+    head = cypher_query.procedure_call
+    if head is not None:
+        names.update((y[1] or y[0]) if isinstance(y, tuple) else y for y in head.yield_items)
+    for pi, part in enumerate(cypher_query.query_parts[: part_index + 1]):
+        for ci, c in enumerate(part.clauses):
+            if pi == part_index and ci >= clause_index:
+                break
+            if isinstance(c, (ast.MatchClause, ast.CreateClause)):
+                names.update(_pattern_variable_names(c.patterns, getattr(c, "named_paths", ())))
+            elif isinstance(c, ast.MergeClause):
+                names.update(_pattern_variable_names([c.pattern]))
+                names.add(c.path_variable or "")
+            elif isinstance(c, ast.UnwindClause):
+                names.add(c.alias)
+        if pi < part_index:
+            call = part.procedure_call
+            if call is not None:
+                names.update((y[1] or y[0]) if isinstance(y, tuple) else y for y in call.yield_items)
+            if part.with_clause is not None:
+                for i in part.with_clause.items:
+                    names.add(i.alias or (i.expression.name if isinstance(i.expression, ast.Variable) else ""))
+    names.discard("")
+    return names
+
+
+def _lift_rel_prop(cypher_query, key, value):
+    """`cypher_query` with the relationship property `key: value` of a CREATE or MERGE read through a WITH column
+    first (`WITH *, <value> AS __rp1 CREATE (a)-[:T {key: __rp1}]->(b)`), so the writer stores the value of each row as it
+    stores a WITH's column. The first CREATE or MERGE whose relationship has that property is rewritten. None when no
+    clause has it, or the value reads a variable the clause itself creates. The tree is cached: it is copied."""
+    n = 0
+    for pi, part in enumerate(cypher_query.query_parts):
+        if part.procedure_call is not None:
+            continue
+        for ci, clause in enumerate(part.clauses):
+            if isinstance(clause, ast.CreateClause):
+                patterns = list(clause.patterns)
+            elif isinstance(clause, ast.MergeClause):
+                patterns = [clause.pattern]
+            else:
+                continue
+            if not any(r.properties.get(key) == value for p in patterns for r in p.relationships if r.properties):
+                continue
+            own = set(_pattern_variable_names(patterns, getattr(clause, "named_paths", ())))
+            own.update([getattr(clause, "path_variable", None) or ""])
+            own -= _names_bound_before(cypher_query, pi, ci)  # the clause creates only what nothing bound before it
+            if _expr_variable_names(value) & own:
+                return None
+            n += 1
+            name = f"ivg_rp{n}_{key}"
+            lifted = ast.Variable(name)
+
+            def swap(pat):
+                rels = []
+                for r in pat.relationships:
+                    if r.properties and r.properties.get(key) == value:
+                        r = dataclasses.replace(r, properties={**r.properties, key: lifted})
+                    rels.append(r)
+                return dataclasses.replace(pat, relationships=rels)
+
+            if isinstance(clause, ast.CreateClause):
+                new = dataclasses.replace(clause, patterns=[swap(p) for p in clause.patterns])
+            else:
+                new = dataclasses.replace(clause, pattern=swap(clause.pattern))
+            in_scope = ci > 0 or pi > 0 or cypher_query.procedure_call is not None
+            with_clause = ast.WithClause(items=[ast.ReturnItem(expression=value, alias=name)], star=in_scope)
+            before = dataclasses.replace(part, clauses=list(part.clauses[:ci]), with_clause=with_clause)
+            after = dataclasses.replace(part, clauses=[new] + list(part.clauses[ci + 1 :]))
+            parts = list(cypher_query.query_parts)
+            parts[pi : pi + 1] = [before, after]
+            return dataclasses.replace(cypher_query, query_parts=parts, param_clash=None, param_twin=None)
+    return None
+
+
 def _refuse_unstorable_rel_props(rel, context, stage_keys) -> None:
     """A CREATE or MERGE between matched endpoints stores a relationship property that is a literal (a list or a map
     too), a parameter, a FOREACH binding, or a WITH's column (`stage_keys`). One computed from the row (`{w: a.id}`)
@@ -515,15 +631,7 @@ def _refuse_unstorable_rel_props(rel, context, stage_keys) -> None:
     for k, v in (rel.properties or {}).items():
         if k in stage_keys or _rel_literal_props(_OneProp(k, v), context) is not None:
             continue
-        raise GraphWriteError(
-            "execute_cypher",
-            RuntimeError(
-                f"A CREATE or MERGE between matched nodes cannot store the relationship property `{k}`, which is "
-                "computed from the row: not supported yet, nothing written (docs/KNOWN_ISSUES.md). Store a literal or "
-                "a parameter, or pass the value through a WITH (`WITH a, b, a.id AS w CREATE (a)-[:T {w: w}]->(b)`)."
-            ),
-            plain=True,
-        )
+        raise _unliftable_rel_prop(k, v, "A CREATE or MERGE between matched nodes")
 
 
 class _OneProp:
@@ -4699,15 +4807,77 @@ def _to_sql_handle_with(part, context: TranslationContext, i: int, cypher_query=
             (item.alias or item.expression.name)
             for item in part.with_clause.items
             if isinstance(item.expression, ast.Variable)
-            and _is_fixed_named_path(context, item.expression.name)
+            and (
+                _is_fixed_named_path(context, item.expression.name)
+                # a path an earlier WITH carried stays a path in the next one (`WITH p WITH p RETURN nodes(p)`)
+                or item.expression.name in getattr(context, "stage_path_vars", ())
+            )
         }
         for _pv in [n for n in context.named_paths if _is_fixed_named_path(context, n)]:
             context.named_paths.pop(_pv, None)
         context.scalar_variables.update(_fwd)
         # ... holding the path JSON, which nodes(p) / length(p) read
         context.stage_path_vars = _fwd
+    if not part.with_clause.star:
+        _forget_dropped_variables(context, part.with_clause, new_aliases)
     context.variable_aliases = new_aliases
     _register_stage_bool_flags(context, new_stage)
+
+
+#: what a translation records under a Cypher variable's name (sets of names, and dicts keyed by name)
+_NAME_KEYED_STATE = (
+    "scalar_variables", "rel_variables", "rel_prop_vars", "bool_vars", "sum_vars", "int_vars", "float_vars",
+    "map_text_vars", "prop_text_vars", "non_integer_index_vars", "non_map_vars", "collected_node_variables",
+    "collected_node_lists", "path_elem_lists", "path_elem_vars", "literal_list_vars", "static_scalar_kinds",
+    "container_kind_vars", "with_value_kinds", "mixed_list_vars", "mixed_value_vars", "collected_literal_lists",
+    "temporal_types", "temporal_vars", "json_unwind_vars", "unwind_row_kinds", "unwind_literal_strings",
+    "unwind_source_values", "list_val_vars", "bool_list_vars", "collected_unwound_lists", "rel_list_json_vars",
+)
+
+
+def _forget_dropped_variables(context, with_clause, carried: dict) -> None:
+    """A variable a WITH does not carry is out of scope: forget its type and what was recorded under its name, so a
+    later clause may bind the name again as another kind (`MATCH (n) WITH n.id AS i UNWIND [1, 2] AS n`, which
+    raised VariableTypeConflict, and `UNWIND [1] AS n WITH 5 AS v MATCH (n:L)`, which read `n` as the unwound
+    scalar). A name a carried item reads as a whole (`WITH n AS m`, `collect(n)`) keeps its recorded state: what was
+    said of m may rest on it."""
+    named = set(context.variable_types) | set(context.variable_aliases)
+    dropped = {v for v in named if v not in carried}
+    for v in dropped:
+        context.variable_types.pop(v, None)
+    keep = set(context.collected_node_lists.values())
+    for item in with_clause.items:
+        e = item.expression
+        if isinstance(e, ast.Variable):
+            keep.add(e.name)
+        elif isinstance(e, ast.AggregationFunction) and isinstance(e.argument, ast.Variable):
+            keep.add(e.argument.name)
+    for attr in _NAME_KEYED_STATE:
+        state = getattr(context, attr, None)
+        if state is None:
+            continue
+        for v in dropped - keep:
+            if isinstance(state, dict):
+                state.pop(v, None)
+            elif isinstance(state, set):
+                state.discard(v)
+
+
+def _shadow(context, name):
+    """What `name` stands for before a comprehension, list predicate or reduce binds it as its own variable."""
+    return context.variable_aliases.get(name), name in context.scalar_variables
+
+
+def _unshadow(context, name, prev) -> None:
+    """Give `name` back what it stood for before `_shadow`. The local variable was deleted, so `[x IN [1] | x] AS l, x`
+    left the `x` after it undefined."""
+    alias, was_scalar = prev
+    if alias is None:
+        context.variable_aliases.pop(name, None)
+    else:
+        context.variable_aliases[name] = alias
+    if not was_scalar:
+        context.scalar_variables.discard(name)
 
 
 def _mask_quoted(sql: str) -> str:
@@ -6268,12 +6438,15 @@ def _tts_collect_path_funcs(cypher_query, vl):
 
     path_funcs = []
     path_var = vl[0].get("target_var") or vl[0].get("source_var")
-    named_path_vars = {
-        np.variable
-        for np in (
-            cypher_query.query_parts[0].clauses[0].named_paths if cypher_query.query_parts else []
+    first_clauses = cypher_query.query_parts[0].clauses if cypher_query.query_parts else []
+    if cypher_query.query_parts and not (first_clauses and isinstance(first_clauses[0], ast.MatchClause)):
+        # `UNWIND [1] AS x OPTIONAL MATCH (n)-[:T*1..2]->(m)`: the engine's walk answers the hop alone and would drop the
+        # rows before it. It raised AttributeError (an UNWIND first) or IndexError (a WITH first)
+        raise SyntaxError(
+            "UnsupportedFeature: a variable-length path the engine walks (here after an UNWIND, WITH or CALL) is not "
+            "supported there: MATCH the path first, or run it as its own query"
         )
-    }
+    named_path_vars = {np.variable for np in (first_clauses[0].named_paths if first_clauses else [])}
     path_named_var = None  # the Cypher variable name for the path (e.g. "p")
     for item in cypher_query.return_clause.items:
         expr = item.expression
@@ -7325,8 +7498,21 @@ def translate_to_sql(
     # whether the deployed CY_VLP_PATHS takes the `cols` argument (4.7.2); False leaves every path column in
     vlp_cols = getattr(engine, "_vlp_cols_deployed", True) is not False
     schema_token = _translation_schema.set(schema) if isinstance(schema, str) and schema else None
+    from iris_vector_graph.errors import GraphWriteError
+
     try:
-        result = _translate_to_sql(cypher_query, params, engine, procedures)
+        for _attempt in range(_LIFT_ATTEMPTS):
+            try:
+                result = _translate_to_sql(cypher_query, params, engine, procedures)
+                break
+            except GraphWriteError as exc:
+                # a relationship property computed from the row: read once, ahead of the write, through a WITH column
+                lifted = _lift_rel_prop(cypher_query, *exc._lift) if getattr(exc, "_lift", None) else None
+                if lifted is None:
+                    raise
+                cypher_query = lifted
+        else:
+            result = _translate_to_sql(cypher_query, params, engine, procedures)
         if vlp_cols:
             if isinstance(result.sql, str):
                 result.sql = _prune_vlp_columns(result.sql)
@@ -11034,11 +11220,17 @@ def _create_clause_relationship_entry(rel, i, pat, context):
     _dyn_stage_props = _rel_dynamic_stage_props(rel, context) if rel.properties else []
     if s_id and t_id and not _dyn_stage_props:
         for rt in rel.types:
-            def _fast_path_prop(v):
-                if isinstance(v, ast.Literal):
+            def _fast_path_prop(v, key=None):
+                if isinstance(v, ast.Literal) and (not isinstance(v.value, (list, dict)) or _is_fully_literal(v)):
                     return _qualifier_literal(v)
                 if not isinstance(v, ast.Variable):
-                    return None
+                    # a value computed from the query: worked out when it is constant (`1 + 2`, `[1, 1 + 1]`), else read
+                    # from the row through a WITH column (`_lift_rel_prop`). It was None, which is "not stored": the
+                    # relationship kept none of such a property, and the write answered success
+                    worked = _constant_value(v, context)
+                    if worked is _NOT_CONSTANT:
+                        raise _unliftable_rel_prop(key, v, "A CREATE or MERGE")
+                    return worked
                 held = getattr(context, "foreach_literals", {})
                 if v.name in held:
                     return held[v.name]
@@ -11048,7 +11240,7 @@ def _create_clause_relationship_entry(rel, i, pat, context):
                     return context.input_params[v.name]
                 return None
 
-            rel_props_raw = {k: _fast_path_prop(v) for k, v in rel.properties.items()}
+            rel_props_raw = {k: _fast_path_prop(v, k) for k, v in rel.properties.items()}
             # Exclude null values (null props are not stored per openCypher semantics)
             rel_props = {k: v for k, v in rel_props_raw.items() if v is not None}
             if not getattr(context, "_merge_rel_create", False) and _multigraph(context):
@@ -11141,7 +11333,7 @@ def _create_clause_relationship_entry(rel, i, pat, context):
             # spliced in with ``||`` since it is only known as a column at execution time.
             import json as _json_cre
 
-            _props_literal = _rel_literal_props(rel, context)
+            _props_literal = _rel_literal_props(rel, context, skip=_dyn_keys)
             _q_col, _q_val, _q_params = "", "", []
             _adopt_q, _adopt_p = "NULL", []
             if _dyn_stage_props:
@@ -11151,7 +11343,7 @@ def _create_clause_relationship_entry(rel, i, pat, context):
                     _q_params.append(_json_cre.dumps(_k) + ": ")
                     _q_params.append(_json_cre.dumps(_v))
                 for _idx, _k in enumerate(_dyn_keys):
-                    _frags.append(f"? || COALESCE(_ge.__dyn{_idx}, 'null')")
+                    _frags.append(f"? || {_dyn_json_leaf(f'_ge.__dyn{_idx}')}")
                     _q_params.append(_json_cre.dumps(_k) + ": ")
                 _q_col = ", qualifiers"
                 _q_val = ", ('{' || " + " || ', ' || ".join(_frags) + " || '}')"
@@ -11214,6 +11406,17 @@ def _create_values_edge_keyed(context, s_id, rt, t_id, rel_props):
     )
 
 
+def _dyn_json_leaf(col: str) -> str:
+    """The JSON a stage column `col` is written as in a relationship's qualifiers: a list or a map as the JSON text it
+    holds, a null as `null`, anything else as a JSON string, as every other write of a relationship property stores it
+    (`"7"`, `"true"`; reads give the number and the boolean back). The column was spliced in raw, so a text value
+    (`abc`, an ISO datetime) made the qualifiers invalid JSON, which the next read of the relationship failed on."""
+    return (
+        f"CASE WHEN {col} IS NULL THEN 'null' WHEN SUBSTRING({col}, 1, 1) IN ('[', '{{') THEN {col} "
+        f"ELSE TRIM(TRAILING ']' FROM SUBSTRING(JSON_ARRAY({col}), 2)) END"
+    )
+
+
 def _create_matched_edge_keyed(context, rel, cte2, sql2, p2, select_params, dyn_keys=None):
     """A multigraph CREATE or MERGE of an edge per bound row (spec 234 FR-008).
 
@@ -11233,7 +11436,7 @@ def _create_matched_edge_keyed(context, rel, cte2, sql2, p2, select_params, dyn_
 
     g = _graph_of(context)
     merging = getattr(context, "_merge_rel_create", False)
-    props = _rel_literal_props(rel, context)
+    props = _rel_literal_props(rel, context, skip=dyn_keys or ())
     dyn_cols = "".join(f", _gd.__dyn{i}" for i in range(len(dyn_keys or ()))) if merging else ""
     q_col, q_val, q_params = "", "", []
     if dyn_keys:
@@ -11248,7 +11451,7 @@ def _create_matched_edge_keyed(context, rel, cte2, sql2, p2, select_params, dyn_
             q_params.append(_json.dumps(k) + ": ")
             q_params.append(_json.dumps(v))
         for idx, k in enumerate(dyn_keys):
-            frags.append(f"? || COALESCE(_ge.__dyn{idx}, 'null')")
+            frags.append(f"? || {_dyn_json_leaf(f'_ge.__dyn{idx}')}")
             q_params.append(_json.dumps(k) + ": ")
         q_col = ", qualifiers"
         q_val = ", ('{' || " + " || ', ' || ".join(frags) + " || '}')"
@@ -11465,7 +11668,7 @@ def translate_delete_clause(delete, context, metadata):
     targets = _delete_targets(delete, context)
     single_edge = len(targets) == 1 and targets[0][2] and not targets[0][3]
 
-    stage_sql = " ".join(getattr(context, "stages", []))
+    stage_sql = " ".join(list(getattr(context, "stages", [])) + list(getattr(context, "_pinned_stage_text", [])))
 
     def _stage_edge_id(name):
         col = f"__edge_{name}_id"
@@ -13341,6 +13544,46 @@ def _captured_value_sql(e, value_sql: str, context) -> str:
     return f"{_fn('CY_TYPED')}({value_sql})"
 
 
+def _value_as_ast(v):
+    """A Python value as the AST the parser builds for it: a literal, a list of them, a map literal."""
+    if isinstance(v, list):
+        return ast.Literal([_value_as_ast(x) for x in v])
+    if isinstance(v, dict):
+        return ast.MapLiteral(entries={k: _value_as_ast(x) for k, x in v.items()})
+    return ast.Literal(v)
+
+
+def _bind_parameters(expr, params: dict):
+    """A copy of `expr` with each `$name` the query was given replaced by its value, as a literal. A SET value is
+    computed ahead of the write as a RETURN item is, and a bound text there loses its type (`coalesce($v, n.k)` with
+    `v = 5` stored the string '5'); a literal keeps it."""
+    if isinstance(expr, ast.Variable):
+        return _value_as_ast(params[expr.name]) if expr.is_parameter and expr.name in params else expr
+    if (
+        isinstance(expr, ast.PropertyAccessExpression)
+        and isinstance(expr.expression, ast.Variable)
+        and expr.expression.is_parameter
+        and isinstance(params.get(expr.expression.name), dict)
+    ):
+        # `$map.key`: the entry, with its own type
+        return _value_as_ast(params[expr.expression.name].get(expr.property_name))
+    if isinstance(expr, list):
+        return [_bind_parameters(e, params) for e in expr]
+    if isinstance(expr, tuple):
+        return tuple(_bind_parameters(e, params) for e in expr)
+    if isinstance(expr, dict):
+        return {k: _bind_parameters(v, params) for k, v in expr.items()}
+    if dataclasses.is_dataclass(expr) and not isinstance(expr, type) and not isinstance(expr, ast.Literal):
+        changes = {}
+        for f in dataclasses.fields(expr):
+            v = getattr(expr, f.name)
+            nv = _bind_parameters(v, params)
+            if nv is not v and nv != v:
+                changes[f.name] = nv
+        return dataclasses.replace(expr, **changes) if changes else expr
+    return expr
+
+
 def _set_value_capture_key(context, target, e) -> str:
     """The `__capture_pairs__` key pairing each node `target` writes with the value of `e` on its own MATCH row
     (4.7.0 row 35b): `SET n.p = toUpper(n.q)`, `SET n.p = labels(n)` and the rest of what the UPDATE of rdf_props
@@ -13350,14 +13593,23 @@ def _set_value_capture_key(context, target, e) -> str:
     A value whose SQL needs a parameter, or that reads a relationship, raises a SyntaxError naming the WITH form rather
     than guess at the binding."""
     var, alias = target
+    if context.input_params:
+        e = _bind_parameters(e, context.input_params)
     saved = (list(context.join_clauses), list(context.join_params), list(context.select_params))
     # head() / last() / l[i] as the value itself: the element typed as a RETURN column of it reads it (CY_LIST_ELEM's
     # JSON mark; JSON_ARRAYGET answers the element's text, so head(n.l) stored the string '7')
     elem_before = (getattr(context, "_typed_list_elem", None), getattr(context, "_typed_list_elem_args", None))
     context._typed_list_elem = e
+    # coalesce() of a stored property and scalars: the winning value with its own type, as a RETURN item reads it (R259);
+    # its COALESCE converted a number to the VARCHAR of the stored value, so `SET n.a = coalesce(5, n.a)` stored '5'
+    coalesce_before = getattr(context, "_typed_coalesce", None)
+    context._typed_coalesce = e if _is_typed_coalesce(e, context) else None
     try:
         value_sql = translate_expression(e, context, segment="select")
-        if "?" in value_sql or len(context.select_params) != len(saved[2]):
+        # the markers of the value's SQL and the values they bind, which go ahead of the subquery's own: they sit in
+        # the select list the subquery is given (a parameter in a SET value is plain Cypher: `coalesce($v, n.p)`)
+        value_params = list(context.select_params[len(saved[2]):])
+        if _mask_quoted(value_sql).count("?") != len(value_params) or len(context.select_params) < len(saved[2]):
             raise SyntaxError(
                 f"SET {var}.<key> = <value>: this value takes a parameter IVG cannot bind inside the write; compute it "
                 f"in a WITH first (`WITH {var}, <value> AS v SET {var}.<key> = v`)"
@@ -13374,16 +13626,25 @@ def _set_value_capture_key(context, target, e) -> str:
                 value_sql = _correlate_graphs_in_reads(context, [value_sql])[0]
             finally:
                 context.join_clauses, context.where_conditions, context.select_items = kept
-        first = getattr(context, "node_id_expr", {}).get(alias, f"{alias}.node_id")
+        # a node a WITH carried is its stage's column named after the variable, not a `node_id` (SQLCODE -29)
+        if alias in {st.split(" AS ")[0].strip() for st in getattr(context, "stages", [])}:
+            first = f"{alias}.{_safe_alias(var)}"
+        else:
+            first = getattr(context, "node_id_expr", {}).get(alias, f"{alias}.node_id")
         graph = None
         if row_graphs:
             m = re.fullmatch(r"(\w+)\.node_id", first)
-            graph = f"{m.group(1)}.graph_id" if m else None
+            stage_col = _stage_graph_cols(context).get((alias, var))
+            graph = f"{m.group(1)}.graph_id" if m else (f"{alias}.{stage_col}" if stage_col else None)
         select = f"SELECT {first}, {value_sql}" + (f", {graph}" if graph else "")
         cte, subquery, subparams = context.build_dml_subquery(select_override=select)
+        if value_params:
+            lead = len(context.all_stage_params) if cte else 0  # the CTEs' markers come first, then the select list's
+            subparams = list(subparams[:lead]) + value_params + list(subparams[lead:])
     finally:
         context.join_clauses, context.join_params, context.select_params = saved
         context._typed_list_elem, context._typed_list_elem_args = elem_before
+        context._typed_coalesce = coalesce_before
     key = _capture_key(context, cte, subquery, subparams, prefix="v", sentinel="__capture_pairs__")
     if graph:
         _add_graph_capture(context, key)
@@ -13453,6 +13714,14 @@ def _set_pair_key(context, target, other: str, target_id=None, other_edge=False,
     return key
 
 
+def _is_computed_list_literal(expr, context) -> bool:
+    """A list literal with an element only the row knows (`[n.y]`, `[n.y + 1, 2]`): its value is computed per row, as
+    RETURN computes it, not one constant. Its elements were left as AST nodes and `json.dumps` raised a TypeError."""
+    if not (isinstance(expr, ast.Literal) and isinstance(expr.value, (list, dict))):
+        return False
+    return _constant_value(_extract_literal_value(expr), context) is _NOT_CONSTANT
+
+
 def _translate_set_value(expr, context, target_prop: str) -> tuple:
     """Translate a SET clause value expression for use in an UPDATE SET clause.
 
@@ -13469,11 +13738,11 @@ def _translate_set_value(expr, context, target_prop: str) -> tuple:
     When the expression references `target_prop` on the same node, we can simplify
     `n.<target_prop>` → `CAST(val AS NUMERIC)` since we're already in that row.
     """
-    if isinstance(expr, ast.Literal):
+    if isinstance(expr, ast.Literal) and not _is_computed_list_literal(expr, context):
         val = _extract_literal_value(expr)
         if isinstance(val, (list, dict)):
             worked = _constant_value(val, context)  # `[1, 1 + 1]`, `[i, i * 2]` (4.6.5)
-            val = json.dumps(val if worked is _NOT_CONSTANT else worked)
+            val = json.dumps(worked)
         return ("?", [val], False)
 
     if isinstance(expr, ast.Variable):
@@ -13494,6 +13763,9 @@ def _translate_set_value(expr, context, target_prop: str) -> tuple:
                 pair = f"CAST({pair} AS BIGINT)"
             elif kind == "float" or expr.name in context.float_vars:
                 pair = f"CAST({pair} AS DOUBLE)"
+            elif expr.name in context.bool_vars:
+                # the stage holds a boolean as 1 / 0; a Cypher SET stores 'true' / 'false' (it stored the integer 1)
+                pair = f"CASE WHEN {pair} = 1 THEN 'true' WHEN {pair} = 0 THEN 'false' END"
             return (pair, [], True)
         if context.variable_aliases.get(expr.name) == "__foreach_literal__":
             # `FOREACH (x IN [1, 2] | SET n.v = x)`: the body runs once per element, and x is that element
@@ -13501,6 +13773,21 @@ def _translate_set_value(expr, context, target_prop: str) -> tuple:
             if held is not _NOT_CONSTANT:
                 return _translate_set_value(ast.Literal(held), context, target_prop)
         raise SyntaxError(f"UndefinedVariable: Variable `{expr.name}` not defined")
+
+    _tgt = getattr(context, "_set_target", None)
+    if (
+        _tgt is not None
+        and _tgt[1]
+        and any(
+            (isinstance(n, ast.PropertyReference) and _is_with_value(n.variable, context))
+            or (n is not expr and isinstance(n, ast.Variable) and not n.is_parameter and _is_with_value(n.name, context))
+            for n in _walk_expr_nodes(expr)
+        )
+    ):
+        # `row.t` of a map a WITH carried (an UNWIND's row) is a key of that value, which the stage holds as a column;
+        # read as a node's stored property it was null, and the SET wrote nothing, with no error. A value that computes
+        # with a carried name (`WITH 5 AS s SET n.v = s * 2`) is read per row the same way: it was UndefinedVariable
+        return f"__PAIR_{_set_value_capture_key(context, _tgt, expr)}__[{_SET_ROW}]", [], True
 
     def _own(e) -> bool:
         target = getattr(context, "_set_target", None)
@@ -13584,7 +13871,7 @@ def _translate_set_value(expr, context, target_prop: str) -> tuple:
     # For complex expressions, translate inline with property refs as correlated subqueries.
     def _translate_expr_for_update(e, node_var: str) -> tuple:
         """Recursively translate expr; returns (sql, extra_params)."""
-        if isinstance(e, ast.Literal):
+        if isinstance(e, ast.Literal) and not _is_computed_list_literal(e, context):
             if e.value is None:
                 return "NULL", []
             if isinstance(e.value, str):
@@ -13644,7 +13931,11 @@ def _translate_set_value(expr, context, target_prop: str) -> tuple:
             if op == "+":
 
                 def _is_str_arg(a):
-                    return isinstance(a, ast.Literal) and isinstance(a.value, str)
+                    # a string literal, or a value the query builds that is always a string (`toUpper(n.s) + n.t`
+                    # was a sum of the two, 0)
+                    return (isinstance(a, ast.Literal) and isinstance(a.value, str)) or (
+                        isinstance(a, ast.FunctionCall) and _is_string_valued(a, context)
+                    )
 
                 def _is_list_arg(a):
                     if isinstance(a, ast.Literal):
@@ -14118,27 +14409,19 @@ def _pin_stage_after_writes(cypher_query, i, context, head, n_stages, n_params, 
     if before["delete"]:
         return
 
-    def _node_var(it):
-        if not isinstance(it.expression, ast.Variable):
-            return True
-        name = it.expression.name
-        return (
-            re.fullmatch(r"n\d+", aliases_before.get(name, "")) is not None
-            and name not in context.rel_variables
-            and name not in context.scalar_variables
-        )
-
     name = f"Stage{i + 1}"
     stage = context.stages[n_stages:]
     stage_params = context.all_stage_params[n_params:]
+    # A carried name of any kind is read back as the column it is: a node's id, a relationship's, an UNWIND's scalar.
+    # Only a node was allowed, so `UNWIND $rows AS row MERGE (m {id: row.id}) SET m.t = row.t WITH m, row ...` refused a
+    # write the SET could not have affected. A `?` inside a SQL string (a regex literal) is text, not a marker.
     if (
         wc.star
         or _meets(before["props"], reads["read_props"])
         or _meets(before["labels"], reads["read_labels"])
-        or not all(_node_var(it) for it in wc.items)
         or len(stage) != 1
         or not stage[0].startswith(f"{name} AS (")
-        or stage[0].count("?") != len(stage_params)
+        or _mask_quoted(stage[0]).count("?") != len(stage_params)
     ):
         context._stale_stage = name
         return
@@ -14148,6 +14431,8 @@ def _pin_stage_after_writes(cypher_query, i, context, head, n_stages, n_params, 
     pending = getattr(context, "_pending_edge_delete", None)
     if pending is not None and pending[0] >= head:
         context._pending_edge_delete = (pending[0] + 1,) + tuple(pending[1:])
+    # the stage's columns stay known (`id(w)` of a relationship it carries looks for its `AS __edge_w_id`)
+    context._pinned_stage_text = list(getattr(context, "_pinned_stage_text", [])) + [context.stages[-1]]
     context.stages[-1] = f"{name} AS (__PINNED_{name}__)"
     del context.all_stage_params[n_params:]
 
@@ -14751,12 +15036,21 @@ def _return_reads_captured_nodes(context) -> None:
 _INLINE_GRAPH_RE = r"COALESCE\({t}\.graph_id, ''\) = COALESCE\('(?:[^']|'')*', ''\)"
 
 
+def _require_bound_write_target(expression, context) -> None:
+    """`SET other.k = 1` and `REMOVE other:L` of a name nothing bound is an error, as DELETE's is: it was accepted, and
+    the write matched no row."""
+    name = getattr(expression, "variable", None) or getattr(expression, "name", None)
+    if name and name not in context.variable_aliases and name not in getattr(context, "foreach_literals", {}):
+        raise SyntaxError(f"Undefined variable: {name}")
+
+
 def translate_set_clause(set_cl, context, metadata):
     # Track which properties are being SET so we can exclude them from the final SELECT WHERE clause
     if not hasattr(context, "_set_properties"):
         context._set_properties = set()
 
     for item in set_cl.items:
+        _require_bound_write_target(item.expression, context)
         entries = None
         if isinstance(item.expression, ast.Variable) and not isinstance(item.value, list):
             entries = _set_map_entries(item.value, context)
@@ -14863,6 +15157,7 @@ def translate_remove_clause(remove, context, metadata):
         context._removed_labels = set()
 
     for item in remove.items:
+        _require_bound_write_target(item.expression, context)
         if isinstance(item.expression, ast.Variable) and item.label:
             alias = context.variable_aliases.get(item.expression.name)
             cte, subquery, subparams = _node_write_ids(context, item.expression.name, alias)
@@ -18485,6 +18780,7 @@ def _mpt_exists_one_expansion(nodes, rels, context) -> str:
     import dataclasses
 
     child_ctx = TranslationContext()
+    child_ctx.select_params_as_where = True
     child_ctx.input_params = context.input_params
     child_ctx._alias_counter = context._alias_counter
     child_ctx.variable_aliases = dict(context.variable_aliases)
@@ -18495,7 +18791,7 @@ def _mpt_exists_one_expansion(nodes, rels, context) -> str:
     for i, node in enumerate(nodes):
         if node is not None and not node.variable:
             interior = 0 < i < len(nodes) - 1
-            if interior or node.labels:
+            if interior or node.labels or node.properties:
                 node = dataclasses.replace(node, variable=f"__mpt_anon{i}")
         named.append(node)
 
@@ -18526,7 +18822,10 @@ def _mpt_exists_one_expansion(nodes, rels, context) -> str:
         edge_alias = child_ctx.next_alias("ex")
         sub_froms.append(f"{_table('rdf_edges')} {edge_alias}")
         sub_wheres.extend(_exists_edge_conds(rel, left_node, right_node, edge_alias, child_ctx))
+        sub_wheres.extend(_exists_rel_prop_conds(rel, edge_alias, child_ctx))
         edge_aliases.append(edge_alias)
+    for node in named:
+        sub_wheres.extend(_exists_node_prop_conds(node, child_ctx))
     for i, a in enumerate(edge_aliases):
         for b in edge_aliases[i + 1 :]:
             sub_wheres.append(f"{a}.edge_id <> {b}.edge_id")
@@ -18557,6 +18856,56 @@ def _register_unbound_node(node, child_ctx, sub_froms, sub_wheres):
             f"{lbl_alias}.s = {node_alias}.node_id"
             f" AND {lbl_alias}.label = {child_ctx.add_where_param(lbl)}"
         )
+
+
+def _exists_node_prop_conds(node, child_ctx) -> list:
+    """The conditions a node's `{k: v}` map adds inside an EXISTS pattern (4.8.0: the map was ignored, so
+    `EXISTS { (n)-->(:Y {k: 1}) }` answered for any `Y`). The node is registered (or bound) in `child_ctx`; the key
+    parameter is added before the value's, as the SQL reads them."""
+    if node is None or not node.variable or not node.properties:
+        return []
+    alias = child_ctx.variable_aliases.get(node.variable)
+    if alias is None:
+        return []
+    ref = _bound_node_id_ref(alias, node.variable)
+    conds = []
+    for k, v in node.properties.items():
+        if _is_node_id_key(k, v):
+            conds.append(f"{ref} = {_prop_value_sql(v, child_ctx)}")
+            continue
+        key_sql = child_ctx.add_where_param(k)
+        p_alias = child_ctx.next_alias("p")
+        val_sql = _prop_value_sql(v, child_ctx)
+        conds.append(
+            f"EXISTS (SELECT 1 FROM {_table('rdf_props')} {p_alias} WHERE {p_alias}.s = {ref}"
+            f' AND {p_alias}."key" = {key_sql} AND {_prop_eq_sql(f"{p_alias}.val", v, val_sql, child_ctx)})'
+        )
+    return conds
+
+
+def _exists_rel_prop_conds(rel, edge_alias, child_ctx) -> list:
+    """The conditions a relationship's `{k: v}` map adds inside an EXISTS pattern: MATCH's own, on the edge's
+    qualifiers, taken out of the context's list so they sit where the subquery reads them."""
+    if rel is None or not rel.properties:
+        return []
+    before = len(child_ctx.where_conditions)
+    _trp_apply_rel_inline_props(rel, edge_alias, child_ctx)
+    new = child_ctx.where_conditions[before:]
+    del child_ctx.where_conditions[before:]
+    return new
+
+
+def _exists_name_pattern_nodes(nodes, prefix) -> list:
+    """The pattern's nodes, each one nobody named that carries a label or a map given a name of its own, so the
+    subquery has a row to hold the label and the map against (an unnamed `(:Y)` was dropped, label and all)."""
+    import dataclasses
+
+    out = []
+    for i, node in enumerate(nodes):
+        if node is not None and not node.variable and (node.labels or node.properties):
+            node = dataclasses.replace(node, variable=f"__{prefix}{i}")
+        out.append(node)
+    return out
 
 
 def _bind_exists_rel_variable(rel, edge_alias, child_ctx) -> None:
@@ -18706,19 +19055,23 @@ def _boolean_expr_exists(expr, context) -> Optional[str]:
                     sub_froms = []
                     sub_wheres = []
                     # Register unbound nodes
-                    for node in pat.nodes:
+                    count_nodes = _exists_name_pattern_nodes(pat.nodes, "exists_anon")
+                    for node in count_nodes:
                         _register_unbound_node(node, child_ctx, sub_froms, sub_wheres)
                     # Add edge conditions for each relationship
                     for i, rel in enumerate(pat.relationships):
-                        left_node = pat.nodes[i] if i < len(pat.nodes) else None
-                        right_node = pat.nodes[i + 1] if i + 1 < len(pat.nodes) else None
+                        left_node = count_nodes[i] if i < len(count_nodes) else None
+                        right_node = count_nodes[i + 1] if i + 1 < len(count_nodes) else None
                         edge_alias = child_ctx.next_alias("ex")
                         sub_froms.append(f"{_table('rdf_edges')} {edge_alias}")
                         conds = _exists_edge_conds(
                             rel, left_node, right_node, edge_alias, child_ctx
                         )
                         sub_wheres.extend(conds)
+                        sub_wheres.extend(_exists_rel_prop_conds(rel, edge_alias, child_ctx))
                         _bind_exists_rel_variable(rel, edge_alias, child_ctx)
+                    for node in count_nodes:
+                        sub_wheres.extend(_exists_node_prop_conds(node, child_ctx))
                     if expr.where_condition:
                         wc_sql = translate_boolean_expression(expr.where_condition, child_ctx)
                         _absorb_child_joins(child_ctx, context, sub_froms, sub_wheres)
@@ -18754,7 +19107,8 @@ def _boolean_expr_exists(expr, context) -> Optional[str]:
         sub_wheres = []
 
         # Register all unbound nodes first so _exists_edge_conds can resolve them
-        for node in pat.nodes:
+        pat_nodes = _exists_name_pattern_nodes(pat.nodes, "exists_anon")
+        for node in pat_nodes:
             if node and node.variable and node.labels and node.variable in context.variable_aliases:
                 # A label on an already-bound node narrows it: (a)-[:T]->(b:Label).
                 _bound_ref = _bound_node_id_ref(context.variable_aliases[node.variable], node.variable)
@@ -18767,13 +19121,16 @@ def _boolean_expr_exists(expr, context) -> Optional[str]:
 
         # Add one rdf_edges row per relationship and connect to the surrounding nodes
         for i, rel in enumerate(pat.relationships):
-            left_node = pat.nodes[i] if i < len(pat.nodes) else None
-            right_node = pat.nodes[i + 1] if i + 1 < len(pat.nodes) else None
+            left_node = pat_nodes[i] if i < len(pat_nodes) else None
+            right_node = pat_nodes[i + 1] if i + 1 < len(pat_nodes) else None
             edge_alias = child_ctx.next_alias("ex")
             sub_froms.append(f"{_table('rdf_edges')} {edge_alias}")
             conds = _exists_edge_conds(rel, left_node, right_node, edge_alias, child_ctx)
             sub_wheres.extend(conds)
+            sub_wheres.extend(_exists_rel_prop_conds(rel, edge_alias, child_ctx))
             _bind_exists_rel_variable(rel, edge_alias, child_ctx)
+        for node in pat_nodes:
+            sub_wheres.extend(_exists_node_prop_conds(node, child_ctx))
 
         if expr.where_condition:
             where_sql = translate_boolean_expression(expr.where_condition, child_ctx)
@@ -18803,6 +19160,8 @@ def _boolean_expr_exists(expr, context) -> Optional[str]:
         # Register any unbound node variables from the pattern
         for node in pat.nodes:
             _register_unbound_node(node, child_ctx, sub_froms, sub_wheres)
+        for node in pat.nodes:
+            sub_wheres.extend(_exists_node_prop_conds(node, child_ctx))
         # Translate the WHERE condition in the child scope
         where_sql = translate_boolean_expression(expr.where_condition, child_ctx)
         _absorb_child_joins(child_ctx, context, sub_froms, sub_wheres)
@@ -19722,7 +20081,7 @@ def _rel_identity_comparison(op, left_expr, right_expr, context) -> Optional[str
     # A multigraph's parallel relationships share (s, p, o_id) and differ by edge_id: compare it where both sides
     # carry one (a staged relationship does when its stage projected __edge_<var>_id). Outside multigraph mode a
     # triple is one row, so the extra term changes nothing; a row with no edge_id (before spec 227) compares as 0.
-    stage_sql = " ".join(getattr(context, "stages", []))
+    stage_sql = " ".join(list(getattr(context, "stages", [])) + list(getattr(context, "_pinned_stage_text", [])))
 
     def _edge_id(info):
         if info[0] == "stage":
@@ -21580,6 +21939,7 @@ def _list_predicate_sql(expr, context, segment):
     # match bind-param floats/ints due to IRIS internal type precision.
     # VARCHAR comparisons work when params are stringified (done below).
     col_type = "VARCHAR(1000)"
+    _shadowed = _shadow(context, expr.variable)
     context.variable_aliases[expr.variable] = f"{alias}"
     context.scalar_variables.add(expr.variable)
     _pek = None if null_sentinel else _pek_src
@@ -21638,8 +21998,7 @@ def _list_predicate_sql(expr, context, segment):
         return f"'{m.group(1)}'"
 
     pred_sql = _re_qp.sub(r"CAST\('([^']+)' AS DOUBLE\)", _cast_double_to_str, pred_sql)
-    del context.variable_aliases[expr.variable]
-    context.scalar_variables.discard(expr.variable)
+    _unshadow(context, expr.variable, _shadowed)
     context.path_elem_vars.pop(expr.variable, None)
     if _pek_prev:
         context.path_elem_vars[expr.variable] = _pek_prev
@@ -21875,6 +22234,7 @@ def _expr_list_comprehension(expr, context, segment):
             for d in (context.path_node_aliases, context.path_edge_aliases):
                 if _src_arg.name in d:
                     d[expr.variable] = d[_src_arg.name]
+        _shadowed = _shadow(context, expr.variable)
         context.variable_aliases[expr.variable] = "__lc_collect__"
         context.scalar_variables.add(expr.variable)
         # Over collect(n) of a MATCH-bound node the variable is n's id on each aggregated row, as an element of
@@ -21920,8 +22280,7 @@ def _expr_list_comprehension(expr, context, segment):
                     f"|| '\"_labels\":' || {labels_subquery(select_expr)} || ',' "
                     f"|| '\"_props\":' || COALESCE({properties_subquery(select_expr)}, '[]') || '}}'"
                 )
-        del context.variable_aliases[expr.variable]
-        context.scalar_variables.discard(expr.variable)
+        _unshadow(context, expr.variable, _shadowed)
         context.path_elem_vars.pop(expr.variable, None)
         if _lc_pek_prev:
             context.path_elem_vars[expr.variable] = _lc_pek_prev
@@ -22014,6 +22373,7 @@ def _expr_list_comprehension(expr, context, segment):
     # Map the variable to the table alias only (not alias.var) — consistent with
     # _expr_list_predicate. _expr_variable resolves scalar vars as "{alias}.{name}",
     # so storing just the alias avoids the double-dot bug (alias.var.var).
+    _shadowed = _shadow(context, expr.variable)
     context.variable_aliases[expr.variable] = f"{alias}"
     # Mark as scalar variable so property access uses JSON_VALUE
     context.scalar_variables.add(expr.variable)
@@ -22056,8 +22416,7 @@ def _expr_list_comprehension(expr, context, segment):
     # translated source, predicate, projection; written projection, source, predicate (a SELECT list's own parameters
     # when the comprehension is in one)
     _bind_in_text_order(context, [_lc_m0, _lc_m1, _lc_m2, _lc_m3], [2, 0, 1], to_select=_in_select_list(context, segment))
-    del context.variable_aliases[expr.variable]
-    context.scalar_variables.discard(expr.variable)
+    _unshadow(context, expr.variable, _shadowed)
     context.collected_node_variables.discard(expr.variable)
     context.path_elem_vars.pop(expr.variable, None)
     if _pek_prev:
@@ -22936,15 +23295,16 @@ def _expr_reduce(expr, context, segment):
     source_sql = translate_expression(expr.source, context, segment=segment)
     alias = context.next_alias("re")
     # Map the variable to the JSON_TABLE alias, the table alone: a scalar variable reads as `{alias}.{name}`, so `{alias}.{name}` here made `re4.x.x` (-23)
+    _shadowed = _shadow(context, expr.variable)
+    _shadowed_acc = _shadow(context, acc)
     context.variable_aliases[expr.variable] = alias
     # Mark as scalar variable so property access uses JSON_VALUE
     context.scalar_variables.add(expr.variable)
     context.variable_aliases[acc] = "__acc__"
     body_sql = translate_expression(expr.body, context, segment=segment)
     body_sql = body_sql.replace("__acc__.node_id", "0").replace("__acc__", "0")
-    del context.variable_aliases[expr.variable]
-    context.scalar_variables.discard(expr.variable)
-    del context.variable_aliases[acc]
+    _unshadow(context, expr.variable, _shadowed)
+    _unshadow(context, acc, _shadowed_acc)
     init_sql = translate_expression(expr.init, context, segment=segment)
     return (
         f"({init_sql} + (SELECT SUM({body_sql}) FROM "
@@ -30088,12 +30448,14 @@ def _expr_fn_path_funcs(fn, expr, context):
         isinstance(arg, ast.Variable)
         and arg.name not in context.named_paths
         and arg.name in getattr(context, "stage_path_vars", ())
-        and fn in ("nodes", "length")
     ):
-        # a path projected through WITH: the stage column holds {"nodes": [...], "rels": [...]}
+        # a path projected through WITH: the stage column holds {"nodes": [...], "rels": [...]}: the node ids and the
+        # relationship types (the path keeps no more of its relationships, so relationships(p) lists their types)
         col = translate_expression(arg, context, segment="select")
         if fn == "nodes":
             return f"{_fn('JSON_VALUE')}({col}, '$.nodes')"
+        if fn == "relationships":
+            return f"{_fn('JSON_VALUE')}({col}, '$.rels')"
         return f"{_fn('JSON_ARRAYLENGTH')}({_fn('JSON_VALUE')}({col}, '$.rels'))"
     if not (isinstance(arg, ast.Variable) and arg.name in context.named_paths):
         if isinstance(arg, ast.Variable) and arg.name not in context.named_paths:
@@ -30342,7 +30704,9 @@ def _expr_fn_node_funcs(fn, args_exprs, args, context):
                 # 4.8.0: a relationship's id is its edge_id (an identity column); rdf_edges has no node_id (-29)
                 if context_alias.startswith("Stage"):
                     col = f"__edge_{var_name}_id"
-                    if f"AS {col}" in " ".join(getattr(context, "stages", [])):
+                    if f"AS {col}" in " ".join(
+                        list(getattr(context, "stages", [])) + list(getattr(context, "_pinned_stage_text", []))
+                    ):
                         context_alias = f"{context_alias}.{col}"
                     else:
                         raise SyntaxError(
@@ -31392,7 +31756,8 @@ def translate_expression(expr, context, segment="select") -> str:
         return _expr_aggregation(expr, context, segment)
     if isinstance(expr, ast.FunctionCall):
         return _expr_function_call(expr, context, segment)
-    if isinstance(expr, ast.BooleanExpression):
+    if isinstance(expr, (ast.BooleanExpression, ast.ExistsExpression)):
+        # an EXISTS { ... } as a value (`RETURN EXISTS { ... } AS e`) answered NULL: it falls to the predicate's 1 / 0
         return _expr_boolean(expr, context, segment)
     if isinstance(expr, ast.LabelPredicate):
         alias = context.variable_aliases.get(expr.variable)
@@ -33152,6 +33517,14 @@ def _rename_variables(expr, renames: dict):
     return expr
 
 
+#: the operators whose alias operands `_translate_where_with_alias_expansion` expands itself
+_ALIAS_EXPANDED_OPS = frozenset({
+    ast.BooleanOperator.EQUALS, ast.BooleanOperator.NOT_EQUALS, ast.BooleanOperator.LESS_THAN,
+    ast.BooleanOperator.LESS_THAN_OR_EQUAL, ast.BooleanOperator.GREATER_THAN,
+    ast.BooleanOperator.GREATER_THAN_OR_EQUAL, ast.BooleanOperator.IS_NULL, ast.BooleanOperator.IS_NOT_NULL,
+})
+
+
 def _substitute_nested_aliases(expr, alias_to_expr: dict):
     """`_substitute_aliases` below the operands `_translate_where_with_alias_expansion` expands itself: a whole WHERE,
     an AND, OR or NOT operand, a comparison's or IS NULL's operand that is an alias. Expanded here, `WITH lhs < rhs AS
@@ -33163,6 +33536,10 @@ def _substitute_nested_aliases(expr, alias_to_expr: dict):
     op = expr.operator
     if op in (ast.BooleanOperator.AND, ast.BooleanOperator.OR, ast.BooleanOperator.NOT):
         operands = [_substitute_nested_aliases(o, alias_to_expr) for o in expr.operands]
+    elif op not in _ALIAS_EXPANDED_OPS:
+        # IN, CONTAINS, STARTS WITH, ENDS WITH, =~: the expansion below does not read these operands, so an alias is
+        # replaced here (`WITH a.label AS al WHERE al IN ['x']` raised `Undefined variable: al`)
+        operands = [_substitute_aliases(o, alias_to_expr) for o in expr.operands]
     else:
         # IN's list is not expanded there: `WITH s.tags AS t WHERE 'web' IN t` raised `Undefined variable: t`
         operands = [o if isinstance(o, ast.Variable) and not (op == ast.BooleanOperator.IN and i == 1)
@@ -33282,6 +33659,12 @@ def _translate_where_with_alias_expansion(expr, alias_to_expr: dict, context) ->
             typed_cond = _typed_comparison(op, _expanded(left_expr), _expanded(right_expr), context)
             if typed_cond is not None:
                 return typed_cond
+
+            if op not in _ALIAS_EXPANDED_OPS:
+                # IN, CONTAINS, ...: translated whole below the operands. The operands were translated here first and
+                # the SQL dropped, which left their parameters in the statement's list (`WHERE al IN $l` bound the
+                # list's JSON text in the first slot of `IN (?, ?, ?)` and lost its last element)
+                return translate_boolean_expression(expr, context)
 
             # Translate left side with alias expansion
             if isinstance(left_expr, ast.Variable) and left_expr.name in alias_to_expr:

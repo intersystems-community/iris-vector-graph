@@ -1916,6 +1916,9 @@ class Parser:
                 # ORDER BY, SKIP and LIMIT of the subquery's RETURN are read past, as the RETURN always was
                 depth = 0
                 while self.peek().kind != TokenType.EOF and not (depth == 0 and self.peek().kind == TokenType.RBRACE):
+                    if depth == 0 and self.peek().kind in (TokenType.SKIP, TokenType.LIMIT):
+                        self._exists_skip_limit_is_a_no_op()
+                        continue
                     if self.peek().kind == TokenType.LBRACE:
                         depth += 1
                     elif self.peek().kind == TokenType.RBRACE:
@@ -1928,6 +1931,28 @@ class Parser:
             where_condition=where_cond,
             with_clause=with_clause,
             extra_patterns=extra_patterns,
+        )
+
+    def _exists_skip_limit_is_a_no_op(self) -> None:
+        """At the SKIP or LIMIT of an EXISTS subquery's RETURN: read past it when it cannot change whether the
+        subquery has a row (`SKIP 0`, `LIMIT n` for a positive integer written out), else refuse. 4.8.0: it was read
+        past always, so `EXISTS { MATCH (n)-->(m) RETURN m SKIP 2 }` was true for a node with one neighbour."""
+        word = self.peek()
+        arg = self.lexer.peek_ahead(1)
+        after = self.lexer.peek_ahead(2)
+        if (
+            arg.kind == TokenType.INTEGER_LITERAL
+            and after.kind in (TokenType.ORDER, TokenType.SKIP, TokenType.LIMIT, TokenType.RBRACE)
+            and (int(str(arg.value)) == 0 if word.kind == TokenType.SKIP else int(str(arg.value)) > 0)
+        ):
+            self.eat()
+            self.eat()
+            return
+        raise CypherParseError(
+            "UnsupportedFeature: SKIP or LIMIT in an EXISTS subquery is not supported (only SKIP 0 and a positive "
+            "LIMIT, which do not change whether it has a row): drop it, or count the rows in a WITH",
+            word.line,
+            word.column,
         )
 
     def parse_additive_expression(self) -> Any:

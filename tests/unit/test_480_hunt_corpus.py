@@ -62,30 +62,8 @@ def _xfail(root_cause, raises):
 # --- translate errors: (root cause, minimal query, parameters, what the grammar sources say) -----------------------
 
 TRANSLATE_CASES = [
-    # grounded: <label expression> (and, or, not, wildcard)
-    # grounded: <graph pattern quantifier>
     # grounded: <exists expression> takes a <procedure specification>, and a statement may hold UNION
     ("union-in-braces", "MATCH (p:P) WHERE EXISTS { MATCH (p)-[:R]->(q) UNION MATCH (p)<-[:S]-(q) } RETURN p", {}),
-    # grounded: a WITH's WHERE reads the projected names; `=` works, `IN` does not
-    ("with-alias-where-in", "MATCH (a:V) WITH a.label AS al WHERE al IN ['x', 'y'] RETURN al", {}),
-    # grounded: a variable a WITH does not carry is out of scope, so a later clause may bind the name again
-    ("var-rebind-after-with", "MATCH (n:X) WITH n.id AS i UNWIND [1, 2] AS n RETURN i, n", {}),
-    # grounded: relationships(p) on a path a WITH carries (nodes(p) and length(p) work there)
-    ("rel-fn-after-with", "MATCH p = (a:A)-[:R]->(b:B) WITH p RETURN relationships(p) AS rs", {}),
-    # a list literal that holds a property reference is a plain value (crash: TypeError, not a CypherError)
-    ("list-propref-crash", "MATCH (n:X) SET n.x = [n.y]", {}),
-    # refused on purpose today; the SET value is an ordinary expression, so a parameter inside one is plain Cypher
-    ("set-param-in-expression", "MATCH (n:X {id: 1}) SET n.k = coalesce($v, n.k)", {"v": 1}),
-    # refused on purpose (docs/KNOWN_ISSUES.md); the TCK's Create2 stores relationship properties
-    ("rel-prop-computed", "MATCH (a:X), (b:X) CREATE (a)-[:R {at: datetime()}]->(b)", {}),
-    # the guard refuses a write after a WITH when an earlier SET changed the rows; here the SET writes `title`, and
-    # the MATCH after the WITH reads neither `title` nor the merge key
-    (
-        "write-after-with-guard",
-        "UNWIND $rows AS row MERGE (m:M {id: row.id}) SET m.title = row.t "
-        "WITH m, row OPTIONAL MATCH (m)-[old:G]->(:Genre) DELETE old",
-        {"rows": [{"id": 1, "t": "a"}]},
-    ),
     # left as it is: a parameter map inside a node pattern after a label is not a form either grammar source names
     ("param-properties", "MATCH (n:X $p) RETURN n", {"p": {"a": 1}}),
 ]
