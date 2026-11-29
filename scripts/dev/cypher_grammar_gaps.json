@@ -112,20 +112,6 @@
   "note": ""
  },
  {
-  "id": "set-param-element",
-  "kind": "root-cause",
-  "classification": "unsupported-feature",
-  "rank": 12,
-  "stage": "TRANS",
-  "message": "takes a parameter IVG cannot bind inside the write",
-  "query": null,
-  "tier": null,
-  "ext": false,
-  "title": "SET n.k = $map.a or $list[0]: a parameter element is refused inside a SET (the message gives a WITH workaround)",
-  "witness": "MATCH (c) SET c.v = $map.a",
-  "note": ""
- },
- {
   "id": "set-from-two-variables",
   "kind": "root-cause",
   "classification": "unsupported-feature",
@@ -137,20 +123,6 @@
   "ext": false,
   "title": "SET c.v = n.a - m.a: a value computed from the properties of two other variables",
   "witness": "MATCH (n), (m), (c) SET c.v = n.a - m.a",
-  "note": ""
- },
- {
-  "id": "create-rel-property-from-node",
-  "kind": "root-cause",
-  "classification": "unsupported-feature",
-  "rank": 14,
-  "stage": "TRANS",
-  "message": "A CREATE or MERGE between matched nodes cannot store the relationship property",
-  "query": null,
-  "tier": null,
-  "ext": false,
-  "title": "MATCH (n) CREATE (n)-[:T {w: n.a}]->(m): a relationship property computed from a matched node",
-  "witness": "MATCH (n:L {a: 1}) CREATE (n)-[:T {w: n.a}]->(m:M)",
   "note": ""
  },
  {

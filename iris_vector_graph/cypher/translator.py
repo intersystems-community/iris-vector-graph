@@ -469,11 +469,14 @@ def _qualifier_leaf(v):
     return v if isinstance(v, (list, dict)) else str(v)
 
 
-def _rel_literal_props(rel, context) -> Optional[dict]:
+def _rel_literal_props(rel, context, skip=()) -> Optional[dict]:
     """A relationship pattern's inline properties as the strings `qualifiers` stores,
-    or None when one of them is not a scalar known at translation time."""
+    or None when one of them is not a scalar known at translation time. `skip` names the properties the caller reads
+    from a stage column: they are not this function's (the others beside them were all dropped with them)."""
     out = {}
     for k, v in (rel.properties or {}).items():
+        if k in skip:
+            continue
         if isinstance(v, (ast.Literal, ast.MapLiteral)) and _is_fully_literal(v):
             # 4.6.0 R305: a list or a map literal as Python; it returned None here, and the writer then stored none
             # of the relationship's properties (`{l: [1, 2], w: 7}` between matched endpoints lost w too)
@@ -487,7 +490,9 @@ def _rel_literal_props(rel, context) -> Optional[dict]:
             else:
                 return None
         else:
-            return None
+            v = _constant_value(v, context)  # `1 + 2`, `[1, 1 + 1]`: worked out; a row's value is not (None below)
+            if v is _NOT_CONSTANT:
+                return None
         if v is None:
             continue
         if isinstance(v, bool):
@@ -504,6 +509,117 @@ def _rel_literal_props(rel, context) -> Optional[dict]:
     return out
 
 
+_LIFT_ATTEMPTS = 16
+
+
+def _unliftable_rel_prop(key, value, where):
+    """The GraphWriteError for a relationship property computed from the row, which `translate_to_sql` answers by
+    reading the value through a WITH column of its own (`_lift_rel_prop`) and translating again; the error stands when
+    that cannot be done (the value reads a variable the same clause creates)."""
+    from iris_vector_graph.errors import GraphWriteError
+
+    err = GraphWriteError(
+        "execute_cypher",
+        RuntimeError(
+            f"{where} cannot store the relationship property `{key}`, which is computed from variables the same "
+            "clause creates: nothing written. Compute the value in a WITH first "
+            "(`WITH a, b, a.id AS w CREATE (a)-[:T {w: w}]->(b)`)."
+        ),
+        plain=True,
+    )
+    err._lift = (key, value)
+    return err
+
+
+def _expr_variable_names(expr) -> set:
+    """Every variable name `expr` reads (the variable of a property reference too); a comprehension's own included."""
+    names = set()
+    for node in _walk_expr_nodes(expr):
+        if isinstance(node, ast.Variable) and not node.is_parameter:
+            names.add(node.name)
+        elif isinstance(node, ast.PropertyReference):
+            names.add(node.variable)
+    return names
+
+
+def _names_bound_before(cypher_query, part_index, clause_index) -> set:
+    """The variable names the clauses before clause `clause_index` of part `part_index` bind (a WITH's items, an
+    UNWIND's alias, a pattern's variables, a CALL's yields)."""
+    names: set = set()
+    head = cypher_query.procedure_call
+    if head is not None:
+        names.update((y[1] or y[0]) if isinstance(y, tuple) else y for y in head.yield_items)
+    for pi, part in enumerate(cypher_query.query_parts[: part_index + 1]):
+        for ci, c in enumerate(part.clauses):
+            if pi == part_index and ci >= clause_index:
+                break
+            if isinstance(c, (ast.MatchClause, ast.CreateClause)):
+                names.update(_pattern_variable_names(c.patterns, getattr(c, "named_paths", ())))
+            elif isinstance(c, ast.MergeClause):
+                names.update(_pattern_variable_names([c.pattern]))
+                names.add(c.path_variable or "")
+            elif isinstance(c, ast.UnwindClause):
+                names.add(c.alias)
+        if pi < part_index:
+            call = part.procedure_call
+            if call is not None:
+                names.update((y[1] or y[0]) if isinstance(y, tuple) else y for y in call.yield_items)
+            if part.with_clause is not None:
+                for i in part.with_clause.items:
+                    names.add(i.alias or (i.expression.name if isinstance(i.expression, ast.Variable) else ""))
+    names.discard("")
+    return names
+
+
+def _lift_rel_prop(cypher_query, key, value):
+    """`cypher_query` with the relationship property `key: value` of a CREATE or MERGE read through a WITH column
+    first (`WITH *, <value> AS __rp1 CREATE (a)-[:T {key: __rp1}]->(b)`), so the writer stores the value of each row as it
+    stores a WITH's column. The first CREATE or MERGE whose relationship has that property is rewritten. None when no
+    clause has it, or the value reads a variable the clause itself creates. The tree is cached: it is copied."""
+    n = 0
+    for pi, part in enumerate(cypher_query.query_parts):
+        if part.procedure_call is not None:
+            continue
+        for ci, clause in enumerate(part.clauses):
+            if isinstance(clause, ast.CreateClause):
+                patterns = list(clause.patterns)
+            elif isinstance(clause, ast.MergeClause):
+                patterns = [clause.pattern]
+            else:
+                continue
+            if not any(r.properties.get(key) == value for p in patterns for r in p.relationships if r.properties):
+                continue
+            own = set(_pattern_variable_names(patterns, getattr(clause, "named_paths", ())))
+            own.update([getattr(clause, "path_variable", None) or ""])
+            own -= _names_bound_before(cypher_query, pi, ci)  # the clause creates only what nothing bound before it
+            if _expr_variable_names(value) & own:
+                return None
+            n += 1
+            name = f"ivg_rp{n}_{key}"
+            lifted = ast.Variable(name)
+
+            def swap(pat):
+                rels = []
+                for r in pat.relationships:
+                    if r.properties and r.properties.get(key) == value:
+                        r = dataclasses.replace(r, properties={**r.properties, key: lifted})
+                    rels.append(r)
+                return dataclasses.replace(pat, relationships=rels)
+
+            if isinstance(clause, ast.CreateClause):
+                new = dataclasses.replace(clause, patterns=[swap(p) for p in clause.patterns])
+            else:
+                new = dataclasses.replace(clause, pattern=swap(clause.pattern))
+            in_scope = ci > 0 or pi > 0 or cypher_query.procedure_call is not None
+            with_clause = ast.WithClause(items=[ast.ReturnItem(expression=value, alias=name)], star=in_scope)
+            before = dataclasses.replace(part, clauses=list(part.clauses[:ci]), with_clause=with_clause)
+            after = dataclasses.replace(part, clauses=[new] + list(part.clauses[ci + 1 :]))
+            parts = list(cypher_query.query_parts)
+            parts[pi : pi + 1] = [before, after]
+            return dataclasses.replace(cypher_query, query_parts=parts, param_clash=None, param_twin=None)
+    return None
+
+
 def _refuse_unstorable_rel_props(rel, context, stage_keys) -> None:
     """A CREATE or MERGE between matched endpoints stores a relationship property that is a literal (a list or a map
     too), a parameter, a FOREACH binding, or a WITH's column (`stage_keys`). One computed from the row (`{w: a.id}`)
@@ -515,15 +631,7 @@ def _refuse_unstorable_rel_props(rel, context, stage_keys) -> None:
     for k, v in (rel.properties or {}).items():
         if k in stage_keys or _rel_literal_props(_OneProp(k, v), context) is not None:
             continue
-        raise GraphWriteError(
-            "execute_cypher",
-            RuntimeError(
-                f"A CREATE or MERGE between matched nodes cannot store the relationship property `{k}`, which is "
-                "computed from the row: not supported yet, nothing written (docs/KNOWN_ISSUES.md). Store a literal or "
-                "a parameter, or pass the value through a WITH (`WITH a, b, a.id AS w CREATE (a)-[:T {w: w}]->(b)`)."
-            ),
-            plain=True,
-        )
+        raise _unliftable_rel_prop(k, v, "A CREATE or MERGE between matched nodes")
 
 
 class _OneProp:
@@ -7370,8 +7478,21 @@ def translate_to_sql(
     # whether the deployed CY_VLP_PATHS takes the `cols` argument (4.7.2); False leaves every path column in
     vlp_cols = getattr(engine, "_vlp_cols_deployed", True) is not False
     schema_token = _translation_schema.set(schema) if isinstance(schema, str) and schema else None
+    from iris_vector_graph.errors import GraphWriteError
+
     try:
-        result = _translate_to_sql(cypher_query, params, engine, procedures)
+        for _attempt in range(_LIFT_ATTEMPTS):
+            try:
+                result = _translate_to_sql(cypher_query, params, engine, procedures)
+                break
+            except GraphWriteError as exc:
+                # a relationship property computed from the row: read once, ahead of the write, through a WITH column
+                lifted = _lift_rel_prop(cypher_query, *exc._lift) if getattr(exc, "_lift", None) else None
+                if lifted is None:
+                    raise
+                cypher_query = lifted
+        else:
+            result = _translate_to_sql(cypher_query, params, engine, procedures)
         if vlp_cols:
             if isinstance(result.sql, str):
                 result.sql = _prune_vlp_columns(result.sql)
@@ -10836,11 +10957,17 @@ def _create_clause_relationship_entry(rel, i, pat, context):
     _dyn_stage_props = _rel_dynamic_stage_props(rel, context) if rel.properties else []
     if s_id and t_id and not _dyn_stage_props:
         for rt in rel.types:
-            def _fast_path_prop(v):
-                if isinstance(v, ast.Literal):
+            def _fast_path_prop(v, key=None):
+                if isinstance(v, ast.Literal) and (not isinstance(v.value, (list, dict)) or _is_fully_literal(v)):
                     return _qualifier_literal(v)
                 if not isinstance(v, ast.Variable):
-                    return None
+                    # a value computed from the query: worked out when it is constant (`1 + 2`, `[1, 1 + 1]`), else read
+                    # from the row through a WITH column (`_lift_rel_prop`). It was None, which is "not stored": the
+                    # relationship kept none of such a property, and the write answered success
+                    worked = _constant_value(v, context)
+                    if worked is _NOT_CONSTANT:
+                        raise _unliftable_rel_prop(key, v, "A CREATE or MERGE")
+                    return worked
                 held = getattr(context, "foreach_literals", {})
                 if v.name in held:
                     return held[v.name]
@@ -10850,7 +10977,7 @@ def _create_clause_relationship_entry(rel, i, pat, context):
                     return context.input_params[v.name]
                 return None
 
-            rel_props_raw = {k: _fast_path_prop(v) for k, v in rel.properties.items()}
+            rel_props_raw = {k: _fast_path_prop(v, k) for k, v in rel.properties.items()}
             # Exclude null values (null props are not stored per openCypher semantics)
             rel_props = {k: v for k, v in rel_props_raw.items() if v is not None}
             if not getattr(context, "_merge_rel_create", False) and _multigraph(context):
@@ -10943,7 +11070,7 @@ def _create_clause_relationship_entry(rel, i, pat, context):
             # spliced in with ``||`` since it is only known as a column at execution time.
             import json as _json_cre
 
-            _props_literal = _rel_literal_props(rel, context)
+            _props_literal = _rel_literal_props(rel, context, skip=_dyn_keys)
             _q_col, _q_val, _q_params = "", "", []
             _adopt_q, _adopt_p = "NULL", []
             if _dyn_stage_props:
@@ -10953,7 +11080,7 @@ def _create_clause_relationship_entry(rel, i, pat, context):
                     _q_params.append(_json_cre.dumps(_k) + ": ")
                     _q_params.append(_json_cre.dumps(_v))
                 for _idx, _k in enumerate(_dyn_keys):
-                    _frags.append(f"? || COALESCE(_ge.__dyn{_idx}, 'null')")
+                    _frags.append(f"? || {_dyn_json_leaf(f'_ge.__dyn{_idx}')}")
                     _q_params.append(_json_cre.dumps(_k) + ": ")
                 _q_col = ", qualifiers"
                 _q_val = ", ('{' || " + " || ', ' || ".join(_frags) + " || '}')"
@@ -11016,6 +11143,17 @@ def _create_values_edge_keyed(context, s_id, rt, t_id, rel_props):
     )
 
 
+def _dyn_json_leaf(col: str) -> str:
+    """The JSON a stage column `col` is written as in a relationship's qualifiers: a list or a map as the JSON text it
+    holds, a null as `null`, anything else as a JSON string, as every other write of a relationship property stores it
+    (`"7"`, `"true"`; reads give the number and the boolean back). The column was spliced in raw, so a text value
+    (`abc`, an ISO datetime) made the qualifiers invalid JSON, which the next read of the relationship failed on."""
+    return (
+        f"CASE WHEN {col} IS NULL THEN 'null' WHEN SUBSTRING({col}, 1, 1) IN ('[', '{{') THEN {col} "
+        f"ELSE TRIM(TRAILING ']' FROM SUBSTRING(JSON_ARRAY({col}), 2)) END"
+    )
+
+
 def _create_matched_edge_keyed(context, rel, cte2, sql2, p2, select_params, dyn_keys=None):
     """A multigraph CREATE or MERGE of an edge per bound row (spec 234 FR-008).
 
@@ -11035,7 +11173,7 @@ def _create_matched_edge_keyed(context, rel, cte2, sql2, p2, select_params, dyn_
 
     g = _graph_of(context)
     merging = getattr(context, "_merge_rel_create", False)
-    props = _rel_literal_props(rel, context)
+    props = _rel_literal_props(rel, context, skip=dyn_keys or ())
     dyn_cols = "".join(f", _gd.__dyn{i}" for i in range(len(dyn_keys or ()))) if merging else ""
     q_col, q_val, q_params = "", "", []
     if dyn_keys:
@@ -11050,7 +11188,7 @@ def _create_matched_edge_keyed(context, rel, cte2, sql2, p2, select_params, dyn_
             q_params.append(_json.dumps(k) + ": ")
             q_params.append(_json.dumps(v))
         for idx, k in enumerate(dyn_keys):
-            frags.append(f"? || COALESCE(_ge.__dyn{idx}, 'null')")
+            frags.append(f"? || {_dyn_json_leaf(f'_ge.__dyn{idx}')}")
             q_params.append(_json.dumps(k) + ": ")
         q_col = ", qualifiers"
         q_val = ", ('{' || " + " || ', ' || ".join(frags) + " || '}')"
@@ -13158,6 +13296,14 @@ def _bind_parameters(expr, params: dict):
     `v = 5` stored the string '5'); a literal keeps it."""
     if isinstance(expr, ast.Variable):
         return _value_as_ast(params[expr.name]) if expr.is_parameter and expr.name in params else expr
+    if (
+        isinstance(expr, ast.PropertyAccessExpression)
+        and isinstance(expr.expression, ast.Variable)
+        and expr.expression.is_parameter
+        and isinstance(params.get(expr.expression.name), dict)
+    ):
+        # `$map.key`: the entry, with its own type
+        return _value_as_ast(params[expr.expression.name].get(expr.property_name))
     if isinstance(expr, list):
         return [_bind_parameters(e, params) for e in expr]
     if isinstance(expr, tuple):
@@ -13200,7 +13346,7 @@ def _set_value_capture_key(context, target, e) -> str:
         # the markers of the value's SQL and the values they bind, which go ahead of the subquery's own: they sit in
         # the select list the subquery is given (a parameter in a SET value is plain Cypher: `coalesce($v, n.p)`)
         value_params = list(context.select_params[len(saved[2]):])
-        if value_sql.count("?") != len(value_params) or len(context.select_params) < len(saved[2]):
+        if _mask_quoted(value_sql).count("?") != len(value_params) or len(context.select_params) < len(saved[2]):
             raise SyntaxError(
                 f"SET {var}.<key> = <value>: this value takes a parameter IVG cannot bind inside the write; compute it "
                 f"in a WITH first (`WITH {var}, <value> AS v SET {var}.<key> = v`)"

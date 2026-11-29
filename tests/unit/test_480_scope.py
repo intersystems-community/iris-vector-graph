@@ -216,6 +216,82 @@ def test_a_parameter_inside_a_set_value_is_bound(query, params):
             assert f"'{v}'" in text or f"'{v.upper()}'" in text, (name, text)
 
 
+# --- 6. a relationship property computed from the row ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "MATCH (a:X), (b:X) CREATE (a)-[:R {at: datetime()}]->(b)",
+        "MATCH (a:X), (b:X) CREATE (a)-[:R {w: a.k + b.k}]->(b)",
+        "MATCH (a:X), (b:X) CREATE (a)-[:R {w: 1 + 2}]->(b)",
+        "MATCH (a:X), (b:X) CREATE (a)-[:R {l: [a.k, 1]}]->(b)",
+        "MATCH (a:X), (b:X) MERGE (a)-[:R {w: a.k * 2}]->(b)",
+        "MATCH (a:X), (b:X) CREATE (a)-[:R {w: toUpper(a.name), at: datetime()}]->(b)",
+        "MATCH (a:X) CREATE (a)-[:R {w: a.k}]->(:Y)",
+        "UNWIND [1, 2] AS x MATCH (a:X), (b:X) CREATE (a)-[:R {w: x + a.k}]->(b)",
+        "MATCH (a:X), (b:X) SET a.z = 1 WITH a, b CREATE (a)-[:R {w: a.k}]->(b)",
+        "CREATE (:A {id: 'a'})-[:R {at: datetime()}]->(:B {id: 'b'})",
+    ],
+)
+def test_a_relationship_property_computed_from_the_row_is_written(query):
+    assert tr(query).sql
+
+
+def test_a_computed_property_is_read_through_a_with_column_of_its_own():
+    r = tr("MATCH (a:X), (b:X) CREATE (a)-[:R {w: a.k + b.k}]->(b)")
+    text = "\n".join(r.sql)
+    assert "ivg_rp1_w" in text  # the WITH column the writer reads the value from
+    assert "Stage1" in text
+
+
+def test_a_constant_computed_property_is_worked_out_and_stored_with_the_edge():
+    r = tr("CREATE (:A {id: 'a'})-[:R {w: 1 + 2}]->(:B {id: 'b'})")
+    assert any('"w": "3"' in str(p) for p in r.parameters), r.parameters
+
+
+def test_a_property_read_from_a_node_the_same_clause_creates_is_refused_not_dropped():
+    from iris_vector_graph.errors import GraphWriteError
+
+    with pytest.raises(GraphWriteError, match="computed from variables the same clause creates"):
+        tr("CREATE (x:L {id: 'a', k: 1})-[:T {w: x.k}]->(y:L {id: 'b'})")
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "MATCH (a:X), (b:X) CREATE (a)-[:R {w: a.k + b.k, n: 3}]->(b)",
+        "MATCH (a:X), (b:X) WITH a, b, a.k AS w CREATE (a)-[:R {w: w, n: 3}]->(b)",
+        "MATCH (a:X), (b:X) MERGE (a)-[:R {w: a.k, n: 3}]->(b)",
+        "CREATE (:A {id: 'a'})-[:R {n: 3, at: datetime()}]->(:B {id: 'b'})",
+    ],
+)
+def test_a_constant_property_beside_a_computed_one_is_kept(query):
+    # the constants were dropped whenever one property was read from a stage column
+    r = tr(query)
+    flat = [p for ps in r.parameters for p in ps]
+    assert '"n": ' in flat and '"3"' in flat, r.parameters
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "MATCH (n:L) MATCH (c:L) SET c.v = [(n)-[x:T]->() | x.w]",
+        "MATCH (n:L) WITH n MATCH (c:L) SET c.v = size([(n)-[x:T]->() | x.w])",
+        "MATCH (c:L) SET c.v = [(c)-[x:T]->() | x.w]",
+    ],
+)
+def test_a_question_mark_inside_a_sql_string_is_not_a_parameter_of_a_set_value(query):
+    # the value's SQL holds a regex literal ('-?(0|[1-9]...'): its `?` is text, and the guard counted it as a marker
+    assert tr(query).sql
+
+
+def test_a_stage_value_is_a_json_leaf_in_the_qualifiers():
+    # a text column (an ISO datetime, a word) was spliced in raw: `{"w": 2026-11-29T...}` is not JSON
+    text = one_sql("MATCH (a:X), (b:X) CREATE (a)-[:R {at: datetime()}]->(b)")
+    assert "JSON_ARRAY(_ge.__dyn0)" in text
+
+
 def test_a_dropped_name_is_undefined_not_a_stale_node():
     with pytest.raises((SyntaxError, CypherParseError), match="n"):
         tr("MATCH (n:X) WITH n.id AS i RETURN n")

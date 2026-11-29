@@ -86,19 +86,16 @@ r = engine.execute_cypher(
 # → [{'id': 'co1', 'deg': 2}]
 ```
 
-### A relationship property computed from the row is refused between matched nodes
+### A relationship property computed from a node the same clause creates is refused
 
-- **Symptom:** a `CREATE` or `MERGE` between nodes an earlier `MATCH` bound, whose relationship property is computed
-  from the row, raises `GraphWriteError` and writes nothing:
-  `MATCH (a:L {name: 'a'}), (b:L {name: 'b'}) CREATE (a)-[:T {w: a.name}]->(b)`. So does a list holding such a value
-  (`{l: [a.name, 1]}`) or an expression (`{w: 1 + 2}`). A literal (a list or a map too), a parameter and a `WITH`'s
-  column are stored.
-- **Cause:** this writer builds the relationship's properties before the rows are read, so it stores only values it
-  knows then or can read from a `WITH` stage's column.
-- **Versions:** 4.6.0 refuses the write. 4.5.x and earlier 4.6.0 builds created the relationship with none of its
-  properties, so the others beside the computed one were lost too.
-- **Workaround:** compute the value in a `WITH` and use its column:
-  `MATCH (a:L {name: 'a'}), (b:L {name: 'b'}) WITH a, b, a.name AS w CREATE (a)-[:T {w: w}]->(b)`.
+- **Symptom:** a `CREATE` or `MERGE` whose relationship property reads a node the same clause creates raises
+  `GraphWriteError` and writes nothing: `CREATE (x:L {k: 1})-[:T {w: x.k}]->(y:L)`. A value computed from nodes an
+  earlier clause bound (`MATCH (a:L), (b:L) CREATE (a)-[:T {w: a.k + b.k}]->(b)`), a literal, a parameter and a `WITH`'s
+  column are stored (4.8.0; 4.6.0 and 4.7.x refused the first of these too, and 4.5.x lost it silently).
+- **Cause:** the translator reads a computed value through a `WITH` column of its own, which a node the clause has not
+  made yet cannot be read into.
+- **Workaround:** write the relationship in a second clause: `CREATE (x:L {k: 1}), (y:L) WITH x, y CREATE
+(x)-[:T {w: x.k}]->(y)`.
 - **Check:** `MATCH (:L)-[r:T]->() RETURN properties(r)` answers the stored properties.
 
 ### `MERGE ... ON CREATE SET n = {...}` and `ON MATCH SET n = {...}` on a node are refused

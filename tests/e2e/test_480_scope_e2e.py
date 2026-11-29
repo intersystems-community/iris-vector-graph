@@ -126,3 +126,93 @@ def test_relationships_of_a_carried_path(engs, route):
     # and through a second WITH
     assert _run(e, "MATCH p = (a:SCX)-[:SCR]->(:SCY)-[:SCS]->(:SCY) WITH p, a WITH p AS w WHERE length(w) = 2 "
                    "RETURN relationships(w), length(w)") == [[["SCR", "SCS"], 2]]
+
+
+# --- 6. a relationship property computed from the row ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_a_relationship_property_computed_from_the_matched_nodes(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (:SC {id: 'a', k: 4, name: 'ann'}), (:SC {id: 'b', k: 6, name: 'bob'})")
+    ab = "MATCH (a:SC {id: 'a'}), (b:SC {id: 'b'}) "
+    _run(e, ab + "CREATE (a)-[:SCT {w: a.k + b.k, who: toUpper(a.name), n: 3, l: [a.k, 1], c: 1 + 2}]->(b)")
+    rows = _run(e, "MATCH (:SC)-[r:SCT]->() RETURN properties(r)")
+    assert rows == [[{"w": 10, "who": "ANN", "n": 3, "l": [4, 1], "c": 3}]]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_a_computed_relationship_property_with_datetime(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (:SC {id: 'a', k: 4}), (:SC {id: 'b', k: 6})")
+    _run(e, "MATCH (a:SC {id: 'a'}), (b:SC {id: 'b'}) CREATE (a)-[:SCN {at: datetime(), w: b.k - a.k}]->(b)")
+    # the qualifiers hold valid JSON: the timestamp is a string leaf, read back as one
+    rows = _run(e, "MATCH (:SC)-[r:SCN]->() RETURN r.w, r.at IS NOT NULL, size(toString(r.at)) > 10")
+    assert rows == [[2, True, True]]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_a_merge_with_a_computed_relationship_property_is_idempotent(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (:SC {id: 'a', k: 4}), (:SC {id: 'b', k: 6})")
+    merge = "MATCH (a:SC {id: 'a'}), (b:SC {id: 'b'}) MERGE (a)-[r:SCM {w: a.k + b.k}]->(b)"
+    _run(e, merge)
+    _run(e, merge)
+    assert _run(e, "MATCH (:SC {id: 'a'})-[r:SCM]->() RETURN count(r), r.w") == [[1, 10]]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_a_computed_relationship_property_after_unwind_and_after_a_set(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (:SC {id: 'a', k: 4}), (:SC {id: 'b', k: 6}), (:SC {id: 'c', k: 7})")
+    ab = "MATCH (a:SC {id: 'a'}), (b:SC {id: 'b'}) "
+    # one edge per (source, type, target): two targets, two edges, each with its own row's value
+    _run(e, "UNWIND [1, 2] AS x MATCH (a:SC {id: 'a'}), (b:SC) WHERE b.k = 5 + x CREATE (a)-[:SCU {w: x * a.k}]->(b)")
+    assert _run(e, "MATCH (:SC)-[r:SCU]->(b) RETURN b.id, r.w ORDER BY b.id") == [["b", 4], ["c", 8]]
+    _run(e, ab + "SET a.z = 1 WITH a, b CREATE (a)-[:SCV {w: a.k + 1}]->(b)")
+    assert _run(e, "MATCH (:SC)-[r:SCV]->() RETURN r.w") == [[5]]
+    assert _run(e, "MATCH (a:SC {id: 'a'}) RETURN a.z") == [[1]]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_a_computed_relationship_property_to_a_node_the_clause_creates(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (:SC {id: 'a', k: 4})")
+    _run(e, "MATCH (n:SC {id: 'a'}) CREATE (n)-[:SCT {w: n.k}]->(:SCX {id: 'm'})")
+    assert _run(e, "MATCH (:SC)-[r:SCT]->(m:SCX) RETURN r.w, m.id") == [[4, "m"]]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_a_property_read_from_a_node_the_same_clause_creates_is_refused_and_the_workaround_stores_it(engs, route):
+    from iris_vector_graph.errors import GraphWriteError
+
+    e = engs[route]
+    with pytest.raises(GraphWriteError, match="computed from variables the same clause creates"):
+        _run(e, "CREATE (x:SC {k: 1})-[:SCT {w: x.k}]->(y:SCX {id: 'y'})")
+    assert _run(e, "MATCH (n:SC) RETURN count(n)") == [[0]]  # nothing written
+    _run(e, "CREATE (x:SC {k: 1}), (y:SCX {id: 'y'}) WITH x, y CREATE (x)-[:SCT {w: x.k}]->(y)")
+    assert _run(e, "MATCH (:SC)-[r:SCT]->(:SCX) RETURN r.w") == [[1]]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_a_literal_endpoint_create_keeps_a_computed_property(engs, route):
+    e = engs[route]
+    # the writer for literal endpoints dropped a computed property silently
+    _run(e, "CREATE (:SC {id: 'a'})-[:SCT {w: 1 + 2, at: datetime()}]->(:SCX {id: 'b'})")
+    assert _run(e, "MATCH (:SC)-[r:SCT]->() RETURN r.w, r.at IS NOT NULL") == [[3, True]]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_set_a_pattern_comprehension_over_an_unnamed_end_node(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (:SC {id: 'a'})-[:SCT {w: 3}]->(:SCX {id: 'x'}), (:SC {id: 'b'})")
+    _run(e, "MATCH (n:SC {id: 'a'}) MATCH (c:SC {id: 'b'}) SET c.v = [(n)-[x:SCT]->() | x.w]")
+    assert ns463.typed(_run(e, "MATCH (c:SC {id: 'b'}) RETURN c.v")) == ns463.typed([[[3]]])
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_set_a_value_read_from_a_map_parameter(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (:SC {id: 'a1', k: 1})")
+    _run(e, "MATCH (c:SC) SET c.v = $map.a, c.w = $map.s", {"map": {"a": 5, "s": "x"}})
+    assert _run(e, "MATCH (c:SC) RETURN c.v, c.w") == [[5, "x"]]

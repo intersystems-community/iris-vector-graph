@@ -373,7 +373,15 @@ RETURN nodes(p)` raised `'p' is not a named path variable`). A carried path hold
   parameter IVG cannot bind inside the write"). The query's parameters are now values of the expression, with their
   types, so `$v = 5` stores the integer 5. Behind it: `SET n.a = coalesce(5, n.a)` and `coalesce(true, n.b)` stored the
   text '5' and '1' (the winning value is now read with its own type, as a RETURN item reads it), and `SET n.s =
-toUpper($t) + n.s` stored 0 (a sum, where `+` over a string function is the concatenation).
+toUpper($t) + n.s` stored 0 (a sum, where `+` over a string function is the concatenation). `SET c.v = $map.a` reads
+  the key of a map parameter.
+- **A relationship property computed from the row is stored.** `MATCH (a:X), (b:X) CREATE (a)-[:R {w: a.k + b.k, at:
+datetime()}]->(b)` and the same under MERGE were refused in 4.6.0 to 4.7.x (and lost in 4.5.x); the value is now read
+  for each row through a WITH column of its own. Only a value that reads a node the same clause creates is still
+  refused. Behind it: `CREATE (:A {id: 'a'})-[:R {w: 1 + 2}]->(:B {id: 'b'})` dropped the property without a word; a
+  property read from a WITH column dropped the constants beside it (`{w: w, n: 3}` kept no `n`); and a text column
+  (`datetime()`, a word) was spliced into the qualifiers raw, which left invalid JSON the next read of the
+  relationship failed on.
 
 ### v4.7.2 (2026-11-29)
 

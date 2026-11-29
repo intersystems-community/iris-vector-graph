@@ -69,19 +69,9 @@ ROOT_CAUSES = [
         "MATCH (c:L) SET c = {v: c.a + 1}",
     ),
     (
-        "set-param-element",
-        "unsupported-feature",
-        "MATCH (c) SET c.v = $map.a",
-    ),
-    (
         "set-from-two-variables",
         "unsupported-feature",
         "MATCH (n), (m), (c) SET c.v = n.a - m.a",
-    ),
-    (
-        "create-rel-property-from-node",
-        "unsupported-feature",
-        "MATCH (n:L {a: 1}) CREATE (n)-[:T {w: n.a}]->(m:M)",
     ),
     (
         "pattern-comprehension-two-hops-after-with",
