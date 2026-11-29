@@ -96,7 +96,6 @@ TRANSLATE_CASES = [
     ("count-collect-subquery", "MATCH (n:X) WHERE COUNT { (n)-[:R]->() } > 1 RETURN n", {}),
     ("dynamic-label", "MATCH (n:$($label)) RETURN n", {"label": "X"}),
     ("trailing-semicolon", "MATCH (n) RETURN n;", {}),
-    ("concat-operator", "RETURN 'a' || 'b' AS s", {}),
     ("namespaced-function", "RETURN a.b.c(1) AS v", {}),
     ("param-properties", "MATCH (n:X $p) RETURN n", {"p": {"a": 1}}),
     ("optional-call", "OPTIONAL CALL db.labels() YIELD label RETURN label", {}),

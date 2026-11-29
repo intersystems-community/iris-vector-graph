@@ -71,6 +71,15 @@ _CLAUSE_AFTER_CALL_HEAD = frozenset(
 )
 
 
+def _is_non_concatenable_literal(e: Any) -> bool:
+    """A number, boolean or map written in the query (also negated): `||` has no meaning for it, and `+` would add."""
+    if isinstance(e, ast.FunctionCall) and e.function_name in ("__unary_minus__", "__arith_unary-") and e.arguments:
+        return _is_non_concatenable_literal(e.arguments[0])
+    if isinstance(e, ast.MapLiteral):
+        return True
+    return isinstance(e, ast.Literal) and isinstance(e.value, (bool, int, float, dict))
+
+
 def _with_of_yielded(proc: ast.CypherProcedureCall) -> ast.WithClause:
     """`WITH x, y` over the names a `CALL ... YIELD` binds (the alias of a renamed one), or `WITH *` after `YIELD *`."""
     if proc.yield_star or not proc.yield_items:
@@ -1428,7 +1437,10 @@ class Parser:
 
     def parse_additive_expression(self) -> Any:
         left = self.parse_multiplicative_expression()
-        while self.peek().kind in (TokenType.PLUS, TokenType.MINUS):
+        while self.peek().kind in (TokenType.PLUS, TokenType.MINUS, TokenType.CONCAT):
+            if self.peek().kind == TokenType.CONCAT:
+                left = self._parse_concat_operand(left)
+                continue
             op = "+" if self.peek().kind == TokenType.PLUS else "-"
             self.eat()
             right = self.parse_multiplicative_expression()
@@ -1436,6 +1448,19 @@ class Parser:
                 function_name=f"__arith_{op}", arguments=[left, right]
             )
         return left
+
+    def _parse_concat_operand(self, left: Any) -> Any:
+        """`left || right`: the text or list `left + right` is, with the operands a `+` would add refused."""
+        tok = self.eat()
+        right = self.parse_multiplicative_expression()
+        for operand in (left, right):
+            if _is_non_concatenable_literal(operand):
+                raise CypherParseError(
+                    "InvalidArgumentType: `||` joins strings or lists, got a number, boolean or map",
+                    tok.line,
+                    tok.column,
+                )
+        return ast.FunctionCall(function_name="__arith_+", arguments=[left, right])
 
     def parse_multiplicative_expression(self) -> Any:
         left = self.parse_power_expression()

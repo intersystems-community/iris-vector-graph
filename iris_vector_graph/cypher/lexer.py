@@ -80,6 +80,7 @@ class TokenType(enum.Enum):
     DOT = "."
     COLON = ":"
     PIPE = "|"
+    CONCAT = "||"
     EQUALS = "="
     NOT_EQUALS = "<>"
     LESS_THAN = "<"
@@ -167,7 +168,12 @@ class Lexer:
                 case ":":
                     self._add_token(TokenType.COLON, char)
                 case "|":
-                    self._add_token(TokenType.PIPE, char)
+                    if self._peek() == "|":
+                        self.tokens.append(Token(TokenType.CONCAT, "||", self.cursor, self.line, self.column))
+                        self.cursor += 2
+                        self.column += 2
+                    else:
+                        self._add_token(TokenType.PIPE, char)
                 case "+":
                     if self._peek() == "=":
                         self.tokens.append(Token(TokenType.PLUS_EQUAL, "+=", self.cursor, self.line, self.column))
