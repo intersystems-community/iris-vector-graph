@@ -74,6 +74,42 @@ def test_a_name_a_with_dropped_binds_again(engs, route):
     assert _run(e, "MATCH (:SCX)-[r:SCR]->() WITH r.w AS w MATCH (r:SCY) RETURN w, r.k") == [[5, 10]]
 
 
+# --- 4. a list that holds a property reference is computed per row ----------------------------------------------------
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_set_a_list_that_holds_a_property_reference(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (:SC {k: 1, y: 7, z: 'q'}), (:SC {k: 2, y: 9, z: 'r'})")
+    _run(e, "MATCH (n:SC) SET n.x = [n.y]")
+    assert _run(e, "MATCH (n:SC) RETURN n.k, n.x ORDER BY n.k") == [[1, [7]], [2, [9]]]
+    _run(e, "MATCH (n:SC) SET n.x = [n.y + 1, n.z, 5]")
+    assert _run(e, "MATCH (n:SC) RETURN n.k, n.x ORDER BY n.k") == [[1, [8, "q", 5]], [2, [10, "r", 5]]]
+    _run(e, "MATCH (n:SC) SET n += {w: [n.k, n.y]}")
+    assert _run(e, "MATCH (n:SC) RETURN n.k, n.w ORDER BY n.k") == [[1, [1, 7]], [2, [2, 9]]]
+
+
+# --- 5. a parameter inside a SET expression ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_set_a_value_that_holds_a_parameter(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (:SC {k: 1, a: 10, s: 'x'}), (:SC {k: 2, s: 'y'})")
+    # the parameter wins where it is not null, and keeps its type
+    _run(e, "MATCH (n:SC) SET n.a = coalesce($v, n.a)", {"v": 5})
+    assert ns463.typed(_run(e, "MATCH (n:SC) RETURN n.k, n.a ORDER BY n.k")) == ns463.typed([[1, 5], [2, 5]])
+    # a null parameter leaves the stored value; a missing one is null
+    _run(e, "MATCH (n:SC) SET n.a = n.a + 1, n.f = 1.5")
+    _run(e, "MATCH (n:SC) SET n.a = coalesce($v, n.a), n.f = coalesce($w, n.f)", {"v": None, "w": 2.5})
+    assert ns463.typed(_run(e, "MATCH (n:SC) RETURN n.k, n.a, n.f ORDER BY n.k")) == ns463.typed(
+        [[1, 6, 2.5], [2, 6, 2.5]])
+    _run(e, "MATCH (n:SC) WHERE n.k = $id SET n.s = toUpper($t) + n.s, n.b = coalesce($flag, n.b), n.l = coalesce($l, n.l)",
+         {"id": 2, "t": "ab", "flag": True, "l": [1, 2]})
+    assert ns463.typed(_run(e, "MATCH (n:SC) RETURN n.k, n.s, n.b, n.l ORDER BY n.k")) == ns463.typed(
+        [[1, "x", None, None], [2, "ABy", True, [1, 2]]])
+
+
 # --- 3. relationships(p) of a path a WITH carries -------------------------------------------------------------------
 
 

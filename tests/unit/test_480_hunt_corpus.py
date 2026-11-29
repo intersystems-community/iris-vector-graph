@@ -70,10 +70,6 @@ TRANSLATE_CASES = [
     ("quantified-path", "MATCH (a:X)-[:R]->+(b:X) RETURN b", {}),
     # grounded: <exists expression> takes a <procedure specification>, and a statement may hold UNION
     ("union-in-braces", "MATCH (p:P) WHERE EXISTS { MATCH (p)-[:R]->(q) UNION MATCH (p)<-[:S]-(q) } RETURN p", {}),
-    # a list literal that holds a property reference is a plain value (crash: TypeError, not a CypherError)
-    ("list-propref-crash", "MATCH (n:X) SET n.x = [n.y]", {}),
-    # refused on purpose today; the SET value is an ordinary expression, so a parameter inside one is plain Cypher
-    ("set-param-in-expression", "MATCH (n:X {id: 1}) SET n.k = coalesce($v, n.k)", {"v": 1}),
     # refused on purpose (docs/KNOWN_ISSUES.md); the TCK's Create2 stores relationship properties
     ("rel-prop-computed", "MATCH (a:X), (b:X) CREATE (a)-[:R {at: datetime()}]->(b)", {}),
     # the guard refuses a write after a WITH when an earlier SET changed the rows; here the SET writes `title`, and

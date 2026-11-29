@@ -13143,6 +13143,38 @@ def _captured_value_sql(e, value_sql: str, context) -> str:
     return f"{_fn('CY_TYPED')}({value_sql})"
 
 
+def _value_as_ast(v):
+    """A Python value as the AST the parser builds for it: a literal, a list of them, a map literal."""
+    if isinstance(v, list):
+        return ast.Literal([_value_as_ast(x) for x in v])
+    if isinstance(v, dict):
+        return ast.MapLiteral(entries={k: _value_as_ast(x) for k, x in v.items()})
+    return ast.Literal(v)
+
+
+def _bind_parameters(expr, params: dict):
+    """A copy of `expr` with each `$name` the query was given replaced by its value, as a literal. A SET value is
+    computed ahead of the write as a RETURN item is, and a bound text there loses its type (`coalesce($v, n.k)` with
+    `v = 5` stored the string '5'); a literal keeps it."""
+    if isinstance(expr, ast.Variable):
+        return _value_as_ast(params[expr.name]) if expr.is_parameter and expr.name in params else expr
+    if isinstance(expr, list):
+        return [_bind_parameters(e, params) for e in expr]
+    if isinstance(expr, tuple):
+        return tuple(_bind_parameters(e, params) for e in expr)
+    if isinstance(expr, dict):
+        return {k: _bind_parameters(v, params) for k, v in expr.items()}
+    if dataclasses.is_dataclass(expr) and not isinstance(expr, type) and not isinstance(expr, ast.Literal):
+        changes = {}
+        for f in dataclasses.fields(expr):
+            v = getattr(expr, f.name)
+            nv = _bind_parameters(v, params)
+            if nv is not v and nv != v:
+                changes[f.name] = nv
+        return dataclasses.replace(expr, **changes) if changes else expr
+    return expr
+
+
 def _set_value_capture_key(context, target, e) -> str:
     """The `__capture_pairs__` key pairing each node `target` writes with the value of `e` on its own MATCH row
     (4.7.0 row 35b): `SET n.p = toUpper(n.q)`, `SET n.p = labels(n)` and the rest of what the UPDATE of rdf_props
@@ -13152,14 +13184,23 @@ def _set_value_capture_key(context, target, e) -> str:
     A value whose SQL needs a parameter, or that reads a relationship, raises a SyntaxError naming the WITH form rather
     than guess at the binding."""
     var, alias = target
+    if context.input_params:
+        e = _bind_parameters(e, context.input_params)
     saved = (list(context.join_clauses), list(context.join_params), list(context.select_params))
     # head() / last() / l[i] as the value itself: the element typed as a RETURN column of it reads it (CY_LIST_ELEM's
     # JSON mark; JSON_ARRAYGET answers the element's text, so head(n.l) stored the string '7')
     elem_before = (getattr(context, "_typed_list_elem", None), getattr(context, "_typed_list_elem_args", None))
     context._typed_list_elem = e
+    # coalesce() of a stored property and scalars: the winning value with its own type, as a RETURN item reads it (R259);
+    # its COALESCE converted a number to the VARCHAR of the stored value, so `SET n.a = coalesce(5, n.a)` stored '5'
+    coalesce_before = getattr(context, "_typed_coalesce", None)
+    context._typed_coalesce = e if _is_typed_coalesce(e, context) else None
     try:
         value_sql = translate_expression(e, context, segment="select")
-        if "?" in value_sql or len(context.select_params) != len(saved[2]):
+        # the markers of the value's SQL and the values they bind, which go ahead of the subquery's own: they sit in
+        # the select list the subquery is given (a parameter in a SET value is plain Cypher: `coalesce($v, n.p)`)
+        value_params = list(context.select_params[len(saved[2]):])
+        if value_sql.count("?") != len(value_params) or len(context.select_params) < len(saved[2]):
             raise SyntaxError(
                 f"SET {var}.<key> = <value>: this value takes a parameter IVG cannot bind inside the write; compute it "
                 f"in a WITH first (`WITH {var}, <value> AS v SET {var}.<key> = v`)"
@@ -13183,9 +13224,13 @@ def _set_value_capture_key(context, target, e) -> str:
             graph = f"{m.group(1)}.graph_id" if m else None
         select = f"SELECT {first}, {value_sql}" + (f", {graph}" if graph else "")
         cte, subquery, subparams = context.build_dml_subquery(select_override=select)
+        if value_params:
+            lead = len(context.all_stage_params) if cte else 0  # the CTEs' markers come first, then the select list's
+            subparams = list(subparams[:lead]) + value_params + list(subparams[lead:])
     finally:
         context.join_clauses, context.join_params, context.select_params = saved
         context._typed_list_elem, context._typed_list_elem_args = elem_before
+        context._typed_coalesce = coalesce_before
     key = _capture_key(context, cte, subquery, subparams, prefix="v", sentinel="__capture_pairs__")
     if graph:
         _add_graph_capture(context, key)
@@ -13255,6 +13300,14 @@ def _set_pair_key(context, target, other: str, target_id=None, other_edge=False,
     return key
 
 
+def _is_computed_list_literal(expr, context) -> bool:
+    """A list literal with an element only the row knows (`[n.y]`, `[n.y + 1, 2]`): its value is computed per row, as
+    RETURN computes it, not one constant. Its elements were left as AST nodes and `json.dumps` raised a TypeError."""
+    if not (isinstance(expr, ast.Literal) and isinstance(expr.value, (list, dict))):
+        return False
+    return _constant_value(_extract_literal_value(expr), context) is _NOT_CONSTANT
+
+
 def _translate_set_value(expr, context, target_prop: str) -> tuple:
     """Translate a SET clause value expression for use in an UPDATE SET clause.
 
@@ -13271,11 +13324,11 @@ def _translate_set_value(expr, context, target_prop: str) -> tuple:
     When the expression references `target_prop` on the same node, we can simplify
     `n.<target_prop>` → `CAST(val AS NUMERIC)` since we're already in that row.
     """
-    if isinstance(expr, ast.Literal):
+    if isinstance(expr, ast.Literal) and not _is_computed_list_literal(expr, context):
         val = _extract_literal_value(expr)
         if isinstance(val, (list, dict)):
             worked = _constant_value(val, context)  # `[1, 1 + 1]`, `[i, i * 2]` (4.6.5)
-            val = json.dumps(val if worked is _NOT_CONSTANT else worked)
+            val = json.dumps(worked)
         return ("?", [val], False)
 
     if isinstance(expr, ast.Variable):
@@ -13381,7 +13434,7 @@ def _translate_set_value(expr, context, target_prop: str) -> tuple:
     # For complex expressions, translate inline with property refs as correlated subqueries.
     def _translate_expr_for_update(e, node_var: str) -> tuple:
         """Recursively translate expr; returns (sql, extra_params)."""
-        if isinstance(e, ast.Literal):
+        if isinstance(e, ast.Literal) and not _is_computed_list_literal(e, context):
             if e.value is None:
                 return "NULL", []
             if isinstance(e.value, str):
@@ -13435,7 +13488,11 @@ def _translate_set_value(expr, context, target_prop: str) -> tuple:
             if op == "+":
 
                 def _is_str_arg(a):
-                    return isinstance(a, ast.Literal) and isinstance(a.value, str)
+                    # a string literal, or a value the query builds that is always a string (`toUpper(n.s) + n.t`
+                    # was a sum of the two, 0)
+                    return (isinstance(a, ast.Literal) and isinstance(a.value, str)) or (
+                        isinstance(a, ast.FunctionCall) and _is_string_valued(a, context)
+                    )
 
                 def _is_list_arg(a):
                     if isinstance(a, ast.Literal):

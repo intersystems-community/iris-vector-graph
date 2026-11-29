@@ -157,6 +157,65 @@ def test_relationships_of_a_name_that_is_no_path_is_still_refused():
         tr("MATCH (a:A) WITH a RETURN relationships(a)")
 
 
+# --- 4. a list that holds a property reference is a computed value, not a constant --------------------------------
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "MATCH (n:X) SET n.x = [n.y]",
+        "MATCH (n:X) SET n.x = [n.y, 1, 'a']",
+        "MATCH (n:X) SET n.x = [n.y + 1, n.z]",
+        "MATCH (n:X) SET n += {x: [n.y]}",
+    ],
+)
+def test_a_list_holding_a_property_reference_translates(query):
+    r = tr(query)
+    assert r.sql
+    text = one_sql(query)
+    # the value is read per row, as RETURN [n.y] reads it: not a Python object json.dumps()ed into the statement
+    assert "PropertyReference" not in text and "PropertyReference" not in str(r.parameters)
+
+
+def test_a_nested_list_is_still_an_invalid_property_type():
+    with pytest.raises(TypeError, match="InvalidPropertyType"):
+        tr("MATCH (n:X) SET n.x = [[n.y], [2]]")
+
+
+def test_a_constant_list_is_still_one_bound_value():
+    r = tr("MATCH (n:X) SET n.x = [1, 2, 3]")
+    assert "[1, 2, 3]" in str(r.parameters)
+
+
+# --- 5. a parameter inside a SET expression is plain Cypher ----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "query, params",
+    [
+        ("MATCH (n:X {id: 1}) SET n.k = coalesce($v, n.k)", {"v": 1}),
+        ("MATCH (n:X {id: 1}) SET n.k = coalesce($v, n.k)", {"v": None}),
+        ("MATCH (n:X {id: 1}) SET n.k = toUpper($s) + n.suffix", {"s": "a"}),
+        ("MATCH (n:X) WHERE n.id = $id SET n.k = coalesce($v, n.k), n.j = coalesce($w, n.j)", {"id": 3, "v": 1, "w": 2}),
+        ("MATCH (n:X) WITH n SET n.k = coalesce($v, n.k)", {"v": 1}),
+    ],
+)
+def test_a_parameter_inside_a_set_value_is_bound(query, params):
+    arity_ok(query, params)
+    r = tr(query, params)
+    # the value's own bind is in the statement that reads it
+    pairs = [(s, p) for s, p in zip(r.sql, r.parameters) if s.startswith("__capture_pairs__")]
+    assert pairs, r.sql
+    # a scalar the query was given is a literal of the value's SQL: it keeps its type (a bound text was stored as '5')
+    text = " ".join(s for s, _p in pairs)
+    for name in ("v", "s", "w"):
+        v = params.get(name)
+        if isinstance(v, int) and not isinstance(v, bool):
+            assert f"(({v}))" in text, (name, text)
+        elif isinstance(v, str):
+            assert f"'{v}'" in text or f"'{v.upper()}'" in text, (name, text)
+
+
 def test_a_dropped_name_is_undefined_not_a_stale_node():
     with pytest.raises((SyntaxError, CypherParseError), match="n"):
         tr("MATCH (n:X) WITH n.id AS i RETURN n")

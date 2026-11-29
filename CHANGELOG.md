@@ -366,6 +366,14 @@ a.label AS al WHERE al IN ['x', 'y'] RETURN al` raised `Undefined variable: al`;
 RETURN nodes(p)` raised `'p' is not a named path variable`). A carried path holds its node ids and relationship
   types, so `relationships(p)` lists the types, as `nodes(p)` lists the ids there; the relationships' properties are
   not kept.
+- **`SET n.x = [n.y]` stores the list; it no longer crashes.** A list literal with an element only the row knows raised
+  Python's `TypeError: Object of type PropertyReference is not JSON serializable` out of the translator. It is computed
+  for each row, as `RETURN [n.y]` computes it.
+- **A parameter inside a SET expression is plain Cypher.** `SET n.k = coalesce($v, n.k)` was refused ("takes a
+  parameter IVG cannot bind inside the write"). The query's parameters are now values of the expression, with their
+  types, so `$v = 5` stores the integer 5. Behind it: `SET n.a = coalesce(5, n.a)` and `coalesce(true, n.b)` stored the
+  text '5' and '1' (the winning value is now read with its own type, as a RETURN item reads it), and `SET n.s =
+toUpper($t) + n.s` stored 0 (a sum, where `+` over a string function is the concatenation).
 
 ### v4.7.2 (2026-11-29)
 
