@@ -385,7 +385,7 @@ r.since > 2010]->(b)`. It is taken in the patterns of `MATCH` and `OPTIONAL MATC
 BY`, `SKIP` and `LIMIT` inside the braces are refused by name.
 - **A scoped `CALL`**: `CALL (a, b) { ... }` imports `a` and `b`, `CALL () { ... }` none, and `CALL (*) { ... }` every
   variable in scope. It is `CALL { WITH a, b ... }`. A subquery that reads a variable it did not import fails with
-  `UndefinedVariable`. A column the subquery aggregates comes first, as in [Known issues](KNOWN_ISSUES.md#a-call----subquerys-column-comes-first-whatever-return-says).
+  `UndefinedVariable`. The subquery's columns follow `RETURN`, as for any other clause.
 - **A quantifier on one relationship**: `-[:KNOWS]->+(b)` (one or more hops), `->*` (zero or more), `->?` (zero or
   one), `->{2}`, `->{1,3}`, `->{2,}`, `->{,3}`, and the undirected and left forms (`<-[:KNOWS]-{1,2}`,
   `-[:KNOWS]-+`). It is the variable-length hop `-[:KNOWS*1..]->`, so an open end stops at the limit `*` has, and
