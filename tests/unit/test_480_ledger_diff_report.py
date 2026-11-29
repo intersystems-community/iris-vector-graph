@@ -287,6 +287,27 @@ def test_a_whole_node_that_became_unreadable_and_one_that_was_resolved_by_being_
     assert keyed(rep.resolved) == [("node", "n", "", UNREADABLE, "")]
 
 
+def test_an_unreadable_node_created_again_and_then_deleted_is_resolved_to_absent():
+    rep = report(
+        [
+            rec(2, "create_node", "node", "n", "", None, "", flags=["prior_unreadable"]),
+            rec(3, "delete_node", "node", "n", "", '{"labels":[],"props":{}}', None),
+        ]
+    )
+    assert keyed(rep.resolved) == [("node", "n", "", UNREADABLE, None)] and len(rep) == 1
+    # and a relationship, by the same rule
+    rep = report(
+        [
+            rec(2, "create_rel", "rel", "7", "", None, tj("a", "P", "b"), flags=["prior_unreadable"]),
+            rec(3, "delete_rel", "rel", "7", "", tj("a", "P", "b"), None),
+        ]
+    )
+    assert keyed(rep.resolved) == [("rel", "7", "", UNREADABLE, None)] and len(rep) == 1
+    # created and deleted inside the range with nothing unreadable before: no trace
+    gone = [rec(2, "create_node", "node", "n", "", None, ""), rec(3, "delete_node", "node", "n", "", "", None)]
+    assert len(report(gone)) == 0
+
+
 def test_an_item_unreadable_at_both_ends_is_not_a_change_and_is_in_no_group():
     # unreadable before the range (the record that resolves it says so), unreadable again by its end
     rep = report(

@@ -717,7 +717,10 @@ def compute_diff(records: Iterable[MutationRecord]) -> Diff:
             else:
                 before = lc.existence_prior if lc.existence_prior is not None else ""
             entries.append(DiffEntry(kind, eid, "", before, None, graph))
-        # a lifecycle created and deleted inside the range leaves no trace
+        elif lc.prior_unreadable:
+            # it could not be read when the range began, was created again and deleted again: it resolved to absent
+            entries.append(DiffEntry(kind, eid, "", UNREADABLE, None, graph))
+        # any other lifecycle created and deleted inside the range leaves no trace
 
     def attr_key(op: str, attr: str) -> str:
         if op == MARK_UNREADABLE:
