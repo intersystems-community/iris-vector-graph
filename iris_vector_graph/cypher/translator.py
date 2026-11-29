@@ -4699,15 +4699,60 @@ def _to_sql_handle_with(part, context: TranslationContext, i: int, cypher_query=
             (item.alias or item.expression.name)
             for item in part.with_clause.items
             if isinstance(item.expression, ast.Variable)
-            and _is_fixed_named_path(context, item.expression.name)
+            and (
+                _is_fixed_named_path(context, item.expression.name)
+                # a path an earlier WITH carried stays a path in the next one (`WITH p WITH p RETURN nodes(p)`)
+                or item.expression.name in getattr(context, "stage_path_vars", ())
+            )
         }
         for _pv in [n for n in context.named_paths if _is_fixed_named_path(context, n)]:
             context.named_paths.pop(_pv, None)
         context.scalar_variables.update(_fwd)
         # ... holding the path JSON, which nodes(p) / length(p) read
         context.stage_path_vars = _fwd
+    if not part.with_clause.star:
+        _forget_dropped_variables(context, part.with_clause, new_aliases)
     context.variable_aliases = new_aliases
     _register_stage_bool_flags(context, new_stage)
+
+
+#: what a translation records under a Cypher variable's name (sets of names, and dicts keyed by name)
+_NAME_KEYED_STATE = (
+    "scalar_variables", "rel_variables", "rel_prop_vars", "bool_vars", "sum_vars", "int_vars", "float_vars",
+    "map_text_vars", "prop_text_vars", "non_integer_index_vars", "non_map_vars", "collected_node_variables",
+    "collected_node_lists", "path_elem_lists", "path_elem_vars", "literal_list_vars", "static_scalar_kinds",
+    "container_kind_vars", "with_value_kinds", "mixed_list_vars", "mixed_value_vars", "collected_literal_lists",
+    "temporal_types", "temporal_vars", "json_unwind_vars", "unwind_row_kinds", "unwind_literal_strings",
+    "unwind_source_values", "list_val_vars", "bool_list_vars", "collected_unwound_lists", "rel_list_json_vars",
+)
+
+
+def _forget_dropped_variables(context, with_clause, carried: dict) -> None:
+    """A variable a WITH does not carry is out of scope: forget its type and what was recorded under its name, so a
+    later clause may bind the name again as another kind (`MATCH (n) WITH n.id AS i UNWIND [1, 2] AS n`, which
+    raised VariableTypeConflict, and `UNWIND [1] AS n WITH 5 AS v MATCH (n:L)`, which read `n` as the unwound
+    scalar). A name a carried item reads as a whole (`WITH n AS m`, `collect(n)`) keeps its recorded state: what was
+    said of m may rest on it."""
+    named = set(context.variable_types) | set(context.variable_aliases)
+    dropped = {v for v in named if v not in carried}
+    for v in dropped:
+        context.variable_types.pop(v, None)
+    keep = set(context.collected_node_lists.values())
+    for item in with_clause.items:
+        e = item.expression
+        if isinstance(e, ast.Variable):
+            keep.add(e.name)
+        elif isinstance(e, ast.AggregationFunction) and isinstance(e.argument, ast.Variable):
+            keep.add(e.argument.name)
+    for attr in _NAME_KEYED_STATE:
+        state = getattr(context, attr, None)
+        if state is None:
+            continue
+        for v in dropped - keep:
+            if isinstance(state, dict):
+                state.pop(v, None)
+            elif isinstance(state, set):
+                state.discard(v)
 
 
 def _mask_quoted(sql: str) -> str:
@@ -29832,12 +29877,14 @@ def _expr_fn_path_funcs(fn, expr, context):
         isinstance(arg, ast.Variable)
         and arg.name not in context.named_paths
         and arg.name in getattr(context, "stage_path_vars", ())
-        and fn in ("nodes", "length")
     ):
-        # a path projected through WITH: the stage column holds {"nodes": [...], "rels": [...]}
+        # a path projected through WITH: the stage column holds {"nodes": [...], "rels": [...]}: the node ids and the
+        # relationship types (the path keeps no more of its relationships, so relationships(p) lists their types)
         col = translate_expression(arg, context, segment="select")
         if fn == "nodes":
             return f"{_fn('JSON_VALUE')}({col}, '$.nodes')"
+        if fn == "relationships":
+            return f"{_fn('JSON_VALUE')}({col}, '$.rels')"
         return f"{_fn('JSON_ARRAYLENGTH')}({_fn('JSON_VALUE')}({col}, '$.rels'))"
     if not (isinstance(arg, ast.Variable) and arg.name in context.named_paths):
         if isinstance(arg, ast.Variable) and arg.name not in context.named_paths:

@@ -81,3 +81,82 @@ def test_with_where_in_a_parameter_list_binds_each_element_once():
     r = tr("MATCH (a:V) WITH a.label AS al WHERE al IN $l RETURN al", {"l": ["x", "y", "z"]})
     assert r.parameters[0][-3:] == ["x", "y", "z"]
     assert not any(isinstance(p, str) and p.startswith("[") for p in r.parameters[0])
+
+
+# --- 2. a variable a WITH does not carry is out of scope: a later clause binds the name again ------------------------
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "MATCH (n:X) WITH n.id AS i UNWIND [1, 2] AS n RETURN i, n",
+        "MATCH (n:X) WITH n.id AS i MATCH (m)-[n:R]->(k) RETURN i, n",
+        "MATCH (n:X)-[r:R]->(m) WITH n.id AS i MATCH (r:Y) RETURN i, r",
+        "UNWIND [1] AS n WITH 5 AS v MATCH (n:X) RETURN v, n",
+        "MATCH (n:X) WITH count(*) AS c UNWIND [1] AS n RETURN c, n",
+        "MATCH p = (a:A)-[:R]->(b:B) WITH a.id AS i UNWIND [1] AS p RETURN i, p",
+        "MATCH (n:X) WITH n.id AS i WITH i, 1 AS j UNWIND [1] AS n RETURN i, n",
+    ],
+)
+def test_a_name_the_with_dropped_binds_again(query):
+    assert tr(query).sql
+
+
+@pytest.mark.parametrize(
+    "query, kind",
+    [
+        # still carried: the conflict stands
+        ("MATCH (n:X) WITH n UNWIND [1, 2] AS n RETURN n", "VariableTypeConflict"),
+        ("MATCH (n:X) WITH n, 1 AS j UNWIND [1] AS n RETURN n", "VariableTypeConflict"),
+        ("MATCH (n:X) WITH * UNWIND [1] AS n RETURN n", "VariableTypeConflict"),
+    ],
+)
+def test_a_name_the_with_carried_still_conflicts(query, kind):
+    with pytest.raises(CypherParseError, match=kind):
+        tr(query)
+
+
+# --- 3. relationships(p) of a path a WITH carries ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "MATCH p = (a:A)-[:R]->(b:B) WITH p RETURN relationships(p) AS rs",
+        "MATCH p = (a:A)-[:R]->(b:B) WITH p AS q RETURN size(relationships(q)) AS n",
+        "MATCH p = (a:A)-[:R]->(b:B)-[:S]->(c:C) WITH p, a RETURN a.id AS i, relationships(p) AS rs",
+        "MATCH p = (a:A)-[:R]->(b:B) WITH p UNWIND relationships(p) AS r RETURN r",
+        "MATCH p = (a:A)-[:R]->(b:B) WITH p RETURN [r IN relationships(p) | r] AS rs",
+    ],
+)
+def test_relationships_of_a_carried_path_translates(query):
+    sql = one_sql(query)
+    assert "$.rels" in sql
+
+
+def test_relationships_of_a_carried_path_is_what_nodes_and_length_read():
+    q = "MATCH p = (a:A)-[:R]->(b:B) WITH p RETURN nodes(p) AS ns, length(p) AS l, relationships(p) AS rs"
+    sql = one_sql(q)
+    assert "$.nodes" in sql and "$.rels" in sql
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "MATCH p = (a:A)-[:R]->(b:B) WITH p WITH p RETURN nodes(p), relationships(p), length(p)",
+        "MATCH p = (a:A)-[:R]->(b:B) WITH p, a WITH p AS w WHERE length(w) > 0 RETURN nodes(w)",
+        "MATCH p = (a:A)-[:R]->(b:B) WITH p WITH p AS q WITH q RETURN relationships(q)",
+    ],
+)
+def test_a_path_stays_a_path_through_a_second_with(query):
+    assert tr(query).sql
+
+
+def test_relationships_of_a_name_that_is_no_path_is_still_refused():
+    with pytest.raises(ValueError, match="not a named path variable"):
+        tr("MATCH (a:A) WITH a RETURN relationships(a)")
+
+
+def test_a_dropped_name_is_undefined_not_a_stale_node():
+    with pytest.raises((SyntaxError, CypherParseError), match="n"):
+        tr("MATCH (n:X) WITH n.id AS i RETURN n")

@@ -28,20 +28,6 @@
   "note": ""
  },
  {
-  "id": "relationships-of-carried-path",
-  "kind": "root-cause",
-  "classification": "unknown-variable-or-type-conflict",
-  "rank": 7,
-  "stage": "TRANS",
-  "message": "'\\w+' is not a named path variable",
-  "query": null,
-  "tier": null,
-  "ext": false,
-  "title": "relationships(p) over a path that came through a WITH",
-  "witness": "MATCH p = (a)-->(b) WITH p RETURN relationships(p)",
-  "note": ""
- },
- {
   "id": "set-rel-property-computed",
   "kind": "root-cause",
   "classification": "unsupported-feature",

@@ -358,6 +358,14 @@ does not implement`. The namespaces refused are `coll`, `string`, `graph`, `poin
 a.label AS al WHERE al IN ['x', 'y'] RETURN al` raised `Undefined variable: al`; only `=`, `<>` and the orderings read
   the alias. Behind it, `WHERE al IN $l` bound the list's JSON text in the first slot of `IN (?, ?, ?)` and lost the
   list's last element.
+- **A variable a WITH does not carry may be bound again.** `MATCH (n:X) WITH n.id AS i UNWIND [1, 2] AS n RETURN i, n`
+  raised `VariableTypeConflict: 'n' is bound as 'node'`, and `UNWIND [1] AS n WITH 5 AS v MATCH (n:X)` read `n` as the
+  unwound scalar. A name the WITH leaves out of scope now forgets its kind and what was recorded under it; a name the
+  WITH carries still conflicts.
+- **`relationships(p)` works on a path a WITH carries**, and a path stays a path through a second WITH (`WITH p WITH p
+RETURN nodes(p)` raised `'p' is not a named path variable`). A carried path holds its node ids and relationship
+  types, so `relationships(p)` lists the types, as `nodes(p)` lists the ids there; the relationships' properties are
+  not kept.
 
 ### v4.7.2 (2026-11-29)
 

@@ -70,10 +70,6 @@ TRANSLATE_CASES = [
     ("quantified-path", "MATCH (a:X)-[:R]->+(b:X) RETURN b", {}),
     # grounded: <exists expression> takes a <procedure specification>, and a statement may hold UNION
     ("union-in-braces", "MATCH (p:P) WHERE EXISTS { MATCH (p)-[:R]->(q) UNION MATCH (p)<-[:S]-(q) } RETURN p", {}),
-    # grounded: a variable a WITH does not carry is out of scope, so a later clause may bind the name again
-    ("var-rebind-after-with", "MATCH (n:X) WITH n.id AS i UNWIND [1, 2] AS n RETURN i, n", {}),
-    # grounded: relationships(p) on a path a WITH carries (nodes(p) and length(p) work there)
-    ("rel-fn-after-with", "MATCH p = (a:A)-[:R]->(b:B) WITH p RETURN relationships(p) AS rs", {}),
     # a list literal that holds a property reference is a plain value (crash: TypeError, not a CypherError)
     ("list-propref-crash", "MATCH (n:X) SET n.x = [n.y]", {}),
     # refused on purpose today; the SET value is an ordinary expression, so a parameter inside one is plain Cypher

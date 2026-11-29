@@ -49,11 +49,6 @@ ROOT_CAUSES = [
         "MATCH (n) CALL ivg.neighbors('a') YIELD neighbor SET neighbor.seen = true",
     ),
     (
-        "relationships-of-carried-path",
-        "unknown-variable-or-type-conflict",
-        "MATCH p = (a)-->(b) WITH p RETURN relationships(p)",
-    ),
-    (
         "set-rel-property-computed",
         "unsupported-feature",
         "MATCH ()-[r:T]->() SET r.total = r.a + r.b",
