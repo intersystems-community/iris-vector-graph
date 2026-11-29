@@ -56,13 +56,6 @@ def _translates_or_clean_error(query, params=None):
         return None
 
 
-@pytest.mark.xfail(strict=True, reason="m01")
-def test_480_m01_round_precision_dropped():
-    """functions/mathematical-numeric: `round(x, precision)` rounds to `precision` digits; the translation is ROUND(x, 0)."""
-    sql = _sql("WITH 3.14159 AS x RETURN round(x, 2) AS r")
-    assert not re.search(r"ROUND\([^()]*,\s*0\)", sql), sql
-
-
 @pytest.mark.xfail(strict=True, reason="m02")
 def test_480_m02_id_and_elementid_of_relationship_read_missing_column():
     """functions/scalar: `id(r)` and `elementId(r)` of a relationship; rdf_edges has no node_id column (its key is edge_id)."""
@@ -100,24 +93,6 @@ def test_480_m06_unit_subquery_translates_to_invalid_sql():
         sql = _translates_or_clean_error(q)
         if sql is not None:
             assert not re.search(r"SELECT\s*\)", sql), sql
-
-
-@pytest.mark.xfail(strict=True, reason="m07")
-def test_480_m07_plus_of_two_string_function_results_is_sql_addition():
-    """operators/string: `left(a, 1) + left(b, 1)` concatenates strings; the SQL adds, which IRIS reads as numbers."""
-    sql = _sql("MATCH (n:P) RETURN left(n.first, 1) + left(n.last, 1) AS initials")
-    assert not re.search(r"\)\s*\+\s*(LEFT|RIGHT|TRIM|LTRIM|RTRIM|LOWER|UPPER)\(", sql), sql
-    sql = _sql("MATCH (n:P) RETURN toString(n.a) + toString(n.b) AS r")
-    assert not re.search(r"CY_TOSTRING\([^;]*?\)\s*\+\s*\S*CY_TOSTRING\(", sql), sql
-
-
-@pytest.mark.xfail(strict=True, reason="m08")
-def test_480_m08_duration_between_with_a_non_literal_answers_null():
-    """functions/temporal-duration: `duration.between(d, date('2020-02-01'))` with d bound by WITH or a property is NULL."""
-    sql = _sql("WITH date('2020-01-01') AS d RETURN duration.between(d, date('2020-02-01')) AS r")
-    assert not re.search(r"SELECT NULL AS r", sql), sql
-    sql = _sql("MATCH (a:P), (b:P) RETURN duration.inDays(a.born, b.born) AS r")
-    assert not re.search(r"SELECT NULL AS r", sql), sql
 
 
 @pytest.mark.xfail(strict=True, reason="m09")
@@ -224,4 +199,3 @@ def test_480_m21_count_distinct_star_is_emitted_as_sql():
     """functions/aggregating: `count(DISTINCT *)` is a syntax error in Cypher; the translation is COUNT(DISTINCT *)."""
     sql = _translates_or_clean_error("MATCH (n) RETURN count(DISTINCT *) AS c")
     assert sql is None, sql
-

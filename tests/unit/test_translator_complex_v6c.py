@@ -235,9 +235,10 @@ class TestDurationBetween:
         sql = tr("RETURN duration.between()")
         assert "NULL" in sql
 
-    def test_between_variable_args_returns_null(self):
-        sql = tr("MATCH (n) RETURN duration.between(n.a, n.b)")
-        assert "NULL" in sql
+    def test_between_variable_args_is_a_named_error(self):
+        # 4.8.0 m08: it answered NULL for every row whatever the properties held; no SQL computes it, so it is refused
+        with pytest.raises(SyntaxError, match="UnsupportedFunction: duration.between"):
+            tr("MATCH (n) RETURN duration.between(n.a, n.b)")
 
 
 # ---------------------------------------------------------------------------

@@ -13497,6 +13497,25 @@ def _track_with_constants(with_clause, context) -> None:
         else:
             new[name] = _resolve_set_value(ex, context)
     context.with_constants = new
+    # a name a WITH bound to a temporal constructor of constants (`WITH date('2020-01-01') AS d`): the duration functions
+    # read it as the constant it is (4.8.0)
+    old_t = getattr(context, "with_temporals", None) or {}
+    new_t = {}
+    for item in with_clause.items:
+        ex = item.expression
+        name = item.alias or (ex.name if isinstance(ex, ast.Variable) else None)
+        if name is None:
+            continue
+        if isinstance(ex, ast.Variable) and not ex.is_parameter:
+            if ex.name in old_t:
+                new_t[name] = old_t[ex.name]
+        elif (
+            isinstance(ex, ast.FunctionCall)
+            and ex.function_name.lower() in _TEMPORAL_CONSTRUCTORS
+            and _get_temporal_lit(ex, context)[0] is not None
+        ):
+            new_t[name] = ex
+    context.with_temporals = new_t
 
 
 def _dict_entries(d):
@@ -20154,6 +20173,11 @@ def _expr_arith(expr, context, segment):
                 isinstance(arg, ast.FunctionCall)
                 and arg.function_name.startswith("__arith_+")
                 and not _is_list(arg)
+            ) or (
+                # 4.8.0: the answer of a string function is a string whatever its argument: `left(a, 1) + left(b, 1)`
+                # and `toString(a) + toString(b)` were SQL addition, which IRIS reads as numbers (0 for text)
+                isinstance(arg, ast.FunctionCall)
+                and arg.function_name.lower() in _STRING_VALUED_FNS
             )
 
         def _is_list(arg):
@@ -28169,10 +28193,15 @@ def _fold_temporal_literal(expr, context):
     """The ISO string a constant temporal constructor translates to, or None."""
     import re as _re
 
+    # the SQL is read, not run: a marker it added (a map holding a parameter) must not stay in the statement's binds
+    marks = {k: len(getattr(context, k)) for k in ("select_params", "join_params", "where_params")}
     try:
         sql = translate_expression(expr, context)
     except Exception:
         return None
+    finally:
+        for k, n in marks.items():
+            del getattr(context, k)[n:]
     m = _re.fullmatch(r"'([^']*)'", sql.strip())
     return m.group(1) if m else None
 
@@ -28373,6 +28402,49 @@ def _compute_duration_inseconds(lhs_str, lhs_fn, rhs_str, rhs_fn):
     return _format_duration(0, 0, 0, h, m, s, rem_ns)
 
 
+def _get_temporal_lit(expr, context):
+    """(ISO text, constructor name) of a constant temporal value: `date('2020-01-01')`, a constructor the translator
+    folds, or a name a WITH bound to one (`WITH date('2020-01-01') AS d`, 4.8.0); (None, name) for a constructor of
+    null; (None, None) for anything else (a property, a column, a parameter)."""
+    if isinstance(expr, ast.Variable) and not expr.is_parameter:
+        bound = (getattr(context, "with_temporals", None) or {}).get(expr.name)
+        if bound is not None:
+            return _get_temporal_lit(bound, context)
+    if isinstance(expr, ast.FunctionCall):
+        fn_inner = expr.function_name.lower()
+        if fn_inner in _TEMPORAL_CONSTRUCTORS:
+            if not expr.arguments:
+                return _statement_now(fn_inner, context)[1:-1], fn_inner
+            if expr.arguments and isinstance(expr.arguments[0], ast.Literal):
+                return expr.arguments[0].value, fn_inner
+            folded = _fold_temporal_literal(expr, context)
+            if folded is not None:
+                return folded, fn_inner
+    return None, None
+
+
+_TEMPORAL_CONSTRUCTORS = ("date", "datetime", "localdatetime", "localtime", "time")
+
+
+def _duration_unfolded(fn, args_exprs, lhs_str, lhs_fn, rhs_str, rhs_fn):
+    """What `duration.between` / `inMonths` / `inDays` / `inSeconds` answer when `_compute_duration_*` was not run.
+
+    A null argument (`null`, or a constructor of null) propagates: null (TCK Temporal10 [13]). An argument that is not a
+    temporal constructor the translator can fold (a property, a WITH column, a parameter) was translated to `NULL`, an
+    answer every row got whatever it held (4.8.0: a silent wrong answer); it is a named error now, as the translator
+    has no SQL that computes a duration between two stored values.
+    """
+    if any(isinstance(a, ast.Literal) and a.value is None for a in args_exprs[:2]):
+        return "NULL"
+    if lhs_fn is None or rhs_fn is None:
+        raise SyntaxError(
+            f"UnsupportedFunction: {fn}() takes temporal values known when the query is translated "
+            f"(date(...), datetime(...), localdatetime(...), localtime(...) or time(...) of literal text or a literal map); "
+            f"a property, a WITH column or a parameter is not computed by IVG yet"
+        )
+    return "NULL"
+
+
 def _eval_temporal_ns_function(fn, args_exprs, context):
     """Evaluate temporal namespace functions like duration.between, datetime.fromepoch, etc.
 
@@ -28401,105 +28473,52 @@ def _eval_temporal_ns_function(fn, args_exprs, context):
             return "NULL"
         lhs_expr, rhs_expr = args_exprs[0], args_exprs[1]
 
-        # Get temporal type and literal value from each arg
-        def _get_temporal_lit(expr):
-            if isinstance(expr, ast.FunctionCall):
-                fn_inner = expr.function_name.lower()
-                if fn_inner in ("date", "datetime", "localdatetime", "localtime", "time"):
-                    if not expr.arguments:
-                        return _statement_now(fn_inner, context)[1:-1], fn_inner
-                    if expr.arguments and isinstance(expr.arguments[0], ast.Literal):
-                        return expr.arguments[0].value, fn_inner
-                    folded = _fold_temporal_literal(expr, context)
-                    if folded is not None:
-                        return folded, fn_inner
-            return None, None
-
-        lhs_str, lhs_fn = _get_temporal_lit(lhs_expr)
-        rhs_str, rhs_fn = _get_temporal_lit(rhs_expr)
+        lhs_str, lhs_fn = _get_temporal_lit(lhs_expr, context)
+        rhs_str, rhs_fn = _get_temporal_lit(rhs_expr, context)
         if lhs_str is not None and rhs_str is not None:
             result = _compute_duration_between(lhs_str, lhs_fn, rhs_str, rhs_fn)
             if result is not None:
                 return f"'{result}'"
-        return "NULL"
+        return _duration_unfolded(fn, args_exprs, lhs_str, lhs_fn, rhs_str, rhs_fn)
 
     # ---- duration.inMonths(lhs, rhs) ----
     if fn == "duration.inmonths":
         if len(args_exprs) < 2:
             return "NULL"
 
-        def _get_temporal_lit(expr):
-            if isinstance(expr, ast.FunctionCall):
-                fn_inner = expr.function_name.lower()
-                if fn_inner in ("date", "datetime", "localdatetime", "localtime", "time"):
-                    if not expr.arguments:
-                        return _statement_now(fn_inner, context)[1:-1], fn_inner
-                    if expr.arguments and isinstance(expr.arguments[0], ast.Literal):
-                        return expr.arguments[0].value, fn_inner
-                    folded = _fold_temporal_literal(expr, context)
-                    if folded is not None:
-                        return folded, fn_inner
-            return None, None
-
-        lhs_str, lhs_fn = _get_temporal_lit(args_exprs[0])
-        rhs_str, rhs_fn = _get_temporal_lit(args_exprs[1])
+        lhs_str, lhs_fn = _get_temporal_lit(args_exprs[0], context)
+        rhs_str, rhs_fn = _get_temporal_lit(args_exprs[1], context)
         if lhs_str is not None and rhs_str is not None:
             result = _compute_duration_inmonths(lhs_str, lhs_fn, rhs_str, rhs_fn)
             if result is not None:
                 return f"'{result}'"
-        return "NULL"
+        return _duration_unfolded(fn, args_exprs, lhs_str, lhs_fn, rhs_str, rhs_fn)
 
     # ---- duration.inDays(lhs, rhs) ----
     if fn == "duration.indays":
         if len(args_exprs) < 2:
             return "NULL"
 
-        def _get_temporal_lit(expr):
-            if isinstance(expr, ast.FunctionCall):
-                fn_inner = expr.function_name.lower()
-                if fn_inner in ("date", "datetime", "localdatetime", "localtime", "time"):
-                    if not expr.arguments:
-                        return _statement_now(fn_inner, context)[1:-1], fn_inner
-                    if expr.arguments and isinstance(expr.arguments[0], ast.Literal):
-                        return expr.arguments[0].value, fn_inner
-                    folded = _fold_temporal_literal(expr, context)
-                    if folded is not None:
-                        return folded, fn_inner
-            return None, None
-
-        lhs_str, lhs_fn = _get_temporal_lit(args_exprs[0])
-        rhs_str, rhs_fn = _get_temporal_lit(args_exprs[1])
+        lhs_str, lhs_fn = _get_temporal_lit(args_exprs[0], context)
+        rhs_str, rhs_fn = _get_temporal_lit(args_exprs[1], context)
         if lhs_str is not None and rhs_str is not None:
             result = _compute_duration_indays(lhs_str, lhs_fn, rhs_str, rhs_fn)
             if result is not None:
                 return f"'{result}'"
-        return "NULL"
+        return _duration_unfolded(fn, args_exprs, lhs_str, lhs_fn, rhs_str, rhs_fn)
 
     # ---- duration.inSeconds(lhs, rhs) ----
     if fn == "duration.inseconds":
         if len(args_exprs) < 2:
             return "NULL"
 
-        def _get_temporal_lit(expr):
-            if isinstance(expr, ast.FunctionCall):
-                fn_inner = expr.function_name.lower()
-                if fn_inner in ("date", "datetime", "localdatetime", "localtime", "time"):
-                    if not expr.arguments:
-                        return _statement_now(fn_inner, context)[1:-1], fn_inner
-                    if expr.arguments and isinstance(expr.arguments[0], ast.Literal):
-                        return expr.arguments[0].value, fn_inner
-                    folded = _fold_temporal_literal(expr, context)
-                    if folded is not None:
-                        return folded, fn_inner
-            return None, None
-
-        lhs_str, lhs_fn = _get_temporal_lit(args_exprs[0])
-        rhs_str, rhs_fn = _get_temporal_lit(args_exprs[1])
+        lhs_str, lhs_fn = _get_temporal_lit(args_exprs[0], context)
+        rhs_str, rhs_fn = _get_temporal_lit(args_exprs[1], context)
         if lhs_str is not None and rhs_str is not None:
             result = _compute_duration_inseconds(lhs_str, lhs_fn, rhs_str, rhs_fn)
             if result is not None:
                 return f"'{result}'"
-        return "NULL"
+        return _duration_unfolded(fn, args_exprs, lhs_str, lhs_fn, rhs_str, rhs_fn)
 
     # ---- datetime.fromepoch(seconds, nanoseconds) ----
     if fn == "datetime.fromepoch":
@@ -29405,6 +29424,72 @@ def _expr_fn_range(args_exprs):
     return _EMPTY_JSON_ARRAY
 
 
+#: round()'s third argument: how a value on the boundary of the precision rounds (openCypher: functions, mathematical).
+_ROUND_MODES = ("UP", "DOWN", "CEILING", "FLOOR", "HALF_UP", "HALF_DOWN", "HALF_EVEN")
+
+
+def _round_sql(args, args_exprs):
+    """`round(x)`, `round(x, precision)` and `round(x, precision, mode)`: a float, as the one-argument form always was.
+
+    4.8.0: the precision and the mode were dropped (`round(3.14159, 2)` was `ROUND(x, 0)`, 3.0). The default mode,
+    HALF_UP, is ROUND(x, precision). Any other mode scales by 10^precision, rounds as the mode says and scales back, so
+    it needs a literal integer precision and a literal mode name, and `x` named once (a derived table of its own: a
+    marker binds once).
+    """
+    if not args:
+        return "CAST(ROUND(0, 0) AS DOUBLE)"
+    if len(args) > 3:
+        raise SyntaxError("InvalidNumberOfArguments: round() takes a value, a precision and a mode: at most 3 arguments")
+    x = args[0]
+    if len(args) == 1:
+        return f"CAST(ROUND({x}, 0) AS DOUBLE)"
+
+    def _int_literal(e):
+        if isinstance(e, ast.Literal) and isinstance(e.value, int) and not isinstance(e.value, bool):
+            return e.value
+        return None
+
+    prec_e = args_exprs[1]
+    if isinstance(prec_e, ast.Literal) and prec_e.value is not None and _int_literal(prec_e) is None:
+        raise SyntaxError("InvalidArgumentType: round() takes an integer precision")
+    mode = "HALF_UP"
+    if len(args) == 3:
+        mode_e = args_exprs[2]
+        if not (isinstance(mode_e, ast.Literal) and isinstance(mode_e.value, str)):
+            raise SyntaxError("InvalidArgumentType: round() takes its mode as a literal string: " + ", ".join(_ROUND_MODES))
+        mode = mode_e.value.upper()
+        if mode not in _ROUND_MODES:
+            raise SyntaxError(
+                f"InvalidArgumentValue: round() mode '{mode_e.value}' is none of " + ", ".join(_ROUND_MODES)
+            )
+    if mode == "HALF_UP":
+        return f"CAST(ROUND({x}, {args[1]}) AS DOUBLE)"
+    prec = _int_literal(prec_e)
+    if prec is None:
+        raise SyntaxError(f"InvalidArgumentType: round() with the mode {mode} takes a literal integer precision")
+    if abs(prec) > 15:
+        raise SyntaxError(f"NumberOutOfRange: round() with the mode {mode} takes a precision from -15 to 15")
+    scale = f"{10.0 ** prec:.{max(0, -prec)}f}"
+    v = "__rnd.v"
+    a = f"(ABS({v}) * {scale})"
+    if mode == "UP":
+        n = f"SIGN({v}) * CEILING({a})"
+    elif mode == "DOWN":
+        n = f"SIGN({v}) * FLOOR({a})"
+    elif mode == "CEILING":
+        n = f"CEILING({v} * {scale})"
+    elif mode == "FLOOR":
+        n = f"FLOOR({v} * {scale})"
+    elif mode == "HALF_DOWN":
+        n = f"SIGN({v}) * CASE WHEN {a} - FLOOR({a}) > 0.5 THEN FLOOR({a}) + 1 ELSE FLOOR({a}) END"
+    else:  # HALF_EVEN
+        n = (
+            f"SIGN({v}) * CASE WHEN {a} - FLOOR({a}) > 0.5 THEN FLOOR({a}) + 1 WHEN {a} - FLOOR({a}) < 0.5 THEN FLOOR({a}) "
+            f"WHEN MOD(FLOOR({a}), 2) = 0 THEN FLOOR({a}) ELSE FLOOR({a}) + 1 END"
+        )
+    return f"(SELECT CAST(({n}) / {scale} AS DOUBLE) FROM (SELECT CAST({x} AS DOUBLE) AS v) __rnd)"
+
+
 def _expr_fn_list_ops(fn, args, args_exprs):
     if fn == "keys":
         # For literal maps, extract keys at compile time
@@ -29501,7 +29586,7 @@ def _expr_fn_list_ops(fn, args, args_exprs):
             return "1"
         return f"CASE WHEN {args[0]} IS NULL OR {args[0]} = '' OR {args[0]} = '[]' OR {args[0]} = '{{}}' THEN 1 ELSE 0 END"
     if fn == "round":
-        return f"CAST(ROUND({args[0] if args else '0'}, 0) AS DOUBLE)"
+        return _round_sql(args, args_exprs)
     if fn in ("ceil", "floor") and len(args) == 1:
         # openCypher's ceil() and floor() answer a float, as round() does (4.6.0 R308: ceil($x) of 2.5 came back the
         # text '3' under intersystems-irispython 5.4.1, ceil(2.5) the integer 3)

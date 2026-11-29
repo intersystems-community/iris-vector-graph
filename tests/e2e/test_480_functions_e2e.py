@@ -1,0 +1,113 @@
+"""4.8.0, live: the answers of the Cypher function and expression fixes (unit counterparts: tests/unit/test_480_functions*.py).
+
+Written without a container (the laptop had none to spare) and not yet run: the first run is the lead's, on
+`IVG_NAMESPACE` an IVG470*/IVG463* scratch namespace. The known answers are openCypher's, by hand:
+
+- m07: `left('ab', 1) + left('cd', 1)` is 'ac' and `toString(1) + toString(2)` is '12' (string `+` concatenates); at
+  4.7.2 the translation was SQL addition, which IRIS reads as 0 for text.
+- m01: `round(3.14159, 2)` is 3.14, `round(1234.5, -2)` is 1200.0; modes: 2.5 is 2.0 HALF_EVEN and 3.0 HALF_UP, 3.5 is 4.0
+  HALF_EVEN, -2.5 is -3.0 UP and FLOOR, -2.0 DOWN and CEILING, 2.0 HALF_DOWN.
+- m08: `WITH date('2020-01-01') AS d RETURN duration.between(d, date('2020-02-01'))` is P1M; a property argument is the
+  named error UnsupportedFunction, not a null.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from tests.e2e import ns463
+
+pytestmark = [pytest.mark.e2e, *ns463.requires_namespace]
+
+LABEL = "T480F"
+
+
+@pytest.fixture(scope="module")
+def engines():
+    conn = ns463.connect()
+    engs = ns463.engines(conn)
+    ns463.rows(engs["sql"], f"MATCH (n:{LABEL}) DETACH DELETE n")
+    ns463.rows(
+        engs["sql"],
+        f"CREATE (:{LABEL} {{id: 't480f:p', first: 'ab', last: 'cd', a: 1, b: 2, x: 3.14159, born: '2020-01-01'}})",
+    )
+    conn.commit()
+    yield engs
+    ns463.rows(engs["sql"], f"MATCH (n:{LABEL}) DETACH DELETE n")
+    conn.commit()
+    conn.close()
+
+
+def _one(engines, route, q):
+    rows = ns463.typed(ns463.rows(engines[route], q))
+    assert len(rows) == 1 and len(rows[0]) == 1, rows
+    return rows[0][0]
+
+
+P = f"MATCH (n:{LABEL}) "
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_480_m07_plus_of_string_functions_concatenates(engines, route):
+    assert _one(engines, route, "RETURN left('ab', 1) + left('cd', 1) AS r") == ("ac", "str")
+    assert _one(engines, route, P + "RETURN left(n.first, 1) + left(n.last, 1) AS r") == ("ac", "str")
+    assert _one(engines, route, P + "RETURN toString(n.a) + toString(n.b) AS r") == ("12", "str")
+    assert _one(engines, route, P + "RETURN toUpper(n.first) + trim(' ' + n.last) AS r") == ("ABcd", "str")
+    assert _one(engines, route, P + "RETURN toString(n.a) + 1 AS r") == ("11", "str")
+    assert _one(engines, route, "WITH 'ab' AS a, 'cd' AS b RETURN right(a, 1) + right(b, 1) AS r") == ("bd", "str")
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_480_m07_numeric_plus_still_adds(engines, route):
+    assert _one(engines, route, P + "RETURN size(n.first) + size(n.last) AS r") == (4, "int")
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+@pytest.mark.parametrize(
+    "q,answer",
+    [
+        ("round(3.14159, 2)", 3.14),
+        ("round(3.14159)", 3.0),
+        ("round(1234.5, -2)", 1200.0),
+        ("round(2.5, 0, 'HALF_EVEN')", 2.0),
+        ("round(3.5, 0, 'HALF_EVEN')", 4.0),
+        ("round(2.5, 0, 'HALF_UP')", 3.0),
+        ("round(2.5, 0, 'HALF_DOWN')", 2.0),
+        ("round(-2.5, 0, 'UP')", -3.0),
+        ("round(-2.5, 0, 'DOWN')", -2.0),
+        ("round(-2.5, 0, 'FLOOR')", -3.0),
+        ("round(-2.5, 0, 'CEILING')", -2.0),
+        ("round(2.25, 1, 'HALF_EVEN')", 2.2),
+        ("round(2.35, 1, 'CEILING')", 2.4),
+    ],
+)
+def test_480_m01_round_precision_and_mode(engines, route, q, answer):
+    got = _one(engines, route, f"RETURN {q} AS r")
+    assert got == (answer, "float"), (q, got)
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_480_m01_round_of_a_property_and_a_parameter(engines, route):
+    assert _one(engines, route, P + "RETURN round(n.x, 2) AS r") == (3.14, "float")
+    assert _one(engines, route, P + "RETURN round(n.x, 3, 'FLOOR') AS r") == (3.141, "float")
+    rows = ns463.rows(engines[route], "RETURN round($v, $p) AS r", {"v": 2.345, "p": 2})
+    assert rows == [[2.35]] or rows == [[2.34]], rows  # a double 2.345 is 2.34499999...: either spelling of it, never 2.0
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_480_m08_duration_of_a_with_bound_date(engines, route):
+    q = "WITH date('2020-01-01') AS d RETURN duration.{f}(d, date('{to}')) AS r"
+    assert _one(engines, route, q.format(f="between", to="2020-02-01")) == ("P1M", "str")
+    assert _one(engines, route, q.format(f="inDays", to="2020-02-01")) == ("P31D", "str")
+    assert _one(engines, route, q.format(f="inMonths", to="2020-04-15")) == ("P3M", "str")
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_480_m08_duration_of_a_stored_value_is_a_named_error(engines, route):
+    with pytest.raises(Exception, match="UnsupportedFunction"):
+        ns463.rows(engines[route], P + "RETURN duration.between(n.born, date('2020-02-01')) AS r")
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_480_m08_duration_of_null_is_null(engines, route):
+    assert _one(engines, route, "RETURN duration.between(null, date('2020-02-01')) AS r") == (None, "NoneType")

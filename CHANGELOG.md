@@ -37,6 +37,34 @@ SET n += row.props`, `WITH {a: 1} AS m MATCH (n) SET n += m` and the same on a r
   index until `BulkLoader.rebuild_all_indices()` runs, as `load_edges` documents; run it after a bulk load so an
   indexed read (a Cypher `MATCH`, a ledger commit that names one of those edges) sees them too.
 
+**Fixed: Cypher functions and expressions**
+
+- **`+` of two string-function results concatenates.** `RETURN left(n.first, 1) + left(n.last, 1)`,
+  `toString(a) + toString(b)`, `trim(a) + trim(b)` and the same with `right`, `ltrim`, `rtrim`, `toUpper`, `toLower`,
+  `upper`, `lower`, `substring` and `replace` answered `0` or a number: the translation was SQL `+`, which IRIS reads
+  as numeric addition (text counts as 0). The translator chose `||` only when an operand was a string literal or
+  another string `+`. A call of any function that always answers a string is now a string operand, so
+  `left('ab', 1) + left('cd', 1)` is `'ac'`, `toString(1) + toString(2)` is `'12'` and `toString(n.a) + 1` is a string.
+  Sums of numbers (`size(a) + size(b)`) are unchanged.
+- **`round(x, precision)` and `round(x, precision, mode)` use the precision and the mode.** `round(3.14159, 2)` answered
+  `3.0`: the translator wrote `ROUND(x, 0)` whatever the call said. The precision (an integer, negative to round left
+  of the point, a parameter allowed) is now the scale of `ROUND`, so `round(3.14159, 2)` is `3.14` and
+  `round(1234.5, -2)` is `1200.0`. `HALF_UP` is the default mode. `UP`, `DOWN`, `CEILING`, `FLOOR`, `HALF_DOWN` and
+  `HALF_EVEN` scale by 10^precision, round as the mode says and scale back; they take a literal integer precision (up
+  to 15 digits) and a literal mode name, and the value is named once in a derived table of its own. A precision that is
+  not an integer, an unknown mode, a mode that is not a string literal or a fourth argument is a named error
+  (`InvalidArgumentType`, `InvalidArgumentValue`, `InvalidNumberOfArguments`, `NumberOutOfRange`). The scaling works
+  on doubles, so a half that a double cannot hold (`2.675`) rounds as the double does.
+- **`duration.between`, `inMonths`, `inDays` and `inSeconds` of a value the query holds answer it; of a value only
+  the row knows, they refuse.** `WITH date('2020-01-01') AS d RETURN duration.between(d, date('2020-02-01'))` and
+  `duration.inDays(a.born, b.born)` translated to `SELECT NULL`: every row answered null whatever it held. Only two
+  literal constructors were folded. A name a WITH bound to a constant temporal constructor (`date`, `datetime`,
+  `localdatetime`, `localtime`, `time` of literal text or a literal map, carried through later WITHs) now folds as the
+  literal does (`P1M` for the example). A property, a column, an UNWIND element or a parameter raises
+  `UnsupportedFunction: duration.between() takes temporal values known when the query is translated`; IVG has no SQL
+  that computes a duration between two stored values yet. A null argument still answers null. The same change stops a
+  temporal constructor that fails to fold from leaving its parameters in the statement's binds.
+
 ### v4.7.2 (2026-11-29)
 
 Fixes wrong answers, failed writes and setup refusals in 4.7.1, and makes Bolt transactions, the ledger's `verify()`,
