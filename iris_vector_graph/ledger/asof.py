@@ -257,3 +257,6 @@ def read_state(ledger, at):
         redacted_seqs=tuple(sorted(redacted)),
         unreadable_items=tuple(state.unreadable_items()),
     )
+
+
+from .asof_statement import check_statement, unreadable_dependencies  # noqa: E402,F401
