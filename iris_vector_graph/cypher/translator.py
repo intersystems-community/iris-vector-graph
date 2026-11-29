@@ -18501,14 +18501,14 @@ def _boolean_expr_logical(op, expr, context):
             del context.where_conditions[_wc0:]
             return "(1=0)"
         # Unwrap nested nullable CASE WHEN parts (produced by inner 3VL AND/OR):
-        # "CASE WHEN NOT (cond) THEN (1=0) ELSE NULL END" means: false if NOT cond, else NULL.
+        # "((CASE WHEN NOT (cond) THEN 0 ELSE NULL END) = 1)" means: false if NOT cond, else NULL.
         # For AND, we need cond to hold (it's already nullable → mark has_null).
-        # "CASE WHEN (cond) THEN (1=1) ELSE NULL END" means: true if cond, else NULL.
+        # "((CASE WHEN (cond) THEN 1 ELSE NULL END) = 1)" means: true if cond, else NULL.
         import re as _re_and
 
         unwrapped = []
         for p in parts:
-            m_not = _re_and.match(r"^CASE WHEN NOT \((.+)\) THEN \(1=0\) ELSE NULL END$", p)
+            m_not = _re_and.match(r"^\(\(CASE WHEN NOT \((.+)\) THEN 0 ELSE NULL END\) = 1\)$", p)
             if m_not:
                 has_null = True
                 unwrapped.append(m_not.group(1))
@@ -18524,7 +18524,7 @@ def _boolean_expr_logical(op, expr, context):
             return "(1=1)"
         combined = "(" + " AND ".join(non_trivial) + ")"
         if has_null:
-            return f"CASE WHEN NOT ({combined}) THEN (1=0) ELSE NULL END"
+            return _tri_where_predicate(f"CASE WHEN NOT ({combined}) THEN 0 ELSE NULL END", context)
         return combined
     if op == ast.BooleanOperator.OR:
         # Type validation: OR requires boolean operands
@@ -18574,7 +18574,7 @@ def _boolean_expr_logical(op, expr, context):
 
             unwrapped_or = []
             for p in parts_or:
-                m_or = _re_or.match(r"^CASE WHEN \((.+)\) THEN \(1=1\) ELSE NULL END$", p)
+                m_or = _re_or.match(r"^\(\(CASE WHEN \((.+)\) THEN 1 ELSE NULL END\) = 1\)$", p)
                 if m_or:
                     has_null_or = True
                     unwrapped_or.append(m_or.group(1))
@@ -18590,7 +18590,7 @@ def _boolean_expr_logical(op, expr, context):
                 return "(1=0)"
             combined_or = "(" + " OR ".join(non_trivial_or) + ")"
             if has_null_or:
-                return f"CASE WHEN ({combined_or}) THEN (1=1) ELSE NULL END"
+                return _tri_where_predicate(f"CASE WHEN ({combined_or}) THEN 1 ELSE NULL END", context)
             return combined_or
         finally:
             context._null_guarded_props = _prev_null_guarded
@@ -18735,6 +18735,18 @@ def _null_in_predicate(in_expr: str, context) -> str:
     required): the predicate compares it with 1, so a WHERE keeps the match and drops the null, and NOT of it stays
     null. A RETURN item reads the value itself (tri_valued_predicates, as _json_list_membership's)."""
     tri = f"CASE WHEN {in_expr} THEN 1 ELSE NULL END"
+    pred = f"(({tri}) = 1)"
+    if not hasattr(context, "tri_valued_predicates"):
+        context.tri_valued_predicates = {}
+    context.tri_valued_predicates[pred] = tri
+    return pred
+
+
+def _tri_where_predicate(tri: str, context) -> str:
+    """A three-valued value (`CASE WHEN c THEN 1 ELSE NULL END`, `... THEN 0 ELSE NULL END`) as a predicate.
+
+    A WHERE cannot take the CASE itself (and IRIS reads `THEN (1=1)` as a value, not a condition: SQLCODE -1), so the
+    predicate compares it with 1, as `_null_in_predicate` does. A RETURN item reads the value (tri_valued_predicates)."""
     pred = f"(({tri}) = 1)"
     if not hasattr(context, "tri_valued_predicates"):
         context.tri_valued_predicates = {}

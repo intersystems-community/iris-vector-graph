@@ -101,6 +101,9 @@ MATCH (c:Entity {uuid: $c})-[:R]-(n:Entity {uuid: i}) RETURN n.uuid` failed with
   creates, the relationship takes the fast path, which read a property's value from a literal or a `FOREACH` binding
   and read a `$parameter` as null, which means "not stored". Now it reads the parameter's value, as every other path
   does.
+- **`WHERE $p IS NULL OR k.p = $p` with `$p = null` no longer fails with SQLCODE -1** (nor does any `AND` / `OR` with a
+  null operand in a `WHERE`, read or `SET`): the three-valued result was written with a `(1=1)` CASE value IRIS refuses,
+  and is now compared with 1 as `x IN [a, null]` is.
 
 **Fixed: the revision ledger**
 
