@@ -1754,6 +1754,9 @@ class QueryMixin:
         self, cypher_query: str, parameters: Dict[str, Any] = None,
         read_only: bool = False, procedures: Dict[str, Any] = None,
         raise_on_error: bool = False,
+        *,
+        as_of=None,
+        unreadable: str = "fail",
     ) -> "IVGResult":
         """
         Run a Cypher query and return its rows as an ``IVGResult``. A read the native executor
@@ -1775,6 +1778,18 @@ class QueryMixin:
                 :func:`iris_vector_graph.cypher.writes_cypher`, which the servers'
                 ``IVG_READ_ONLY`` applies too.
             procedures: Optional dict of test procedures (for TCK harness): {name: {args, outputs, rows}}
+            as_of: Read the graph as of a revision or a time instead of now (spec 265, 4.8.0): a revision id
+                (``str``), a ``seq`` (``int``), a timezone-aware ``datetime``, or an
+                :class:`~iris_vector_graph.ledger.AsOf` (``AsOf.time("2026-11-29T12:00:00Z")``). The statement must be a
+                read; it is answered from the revision's reconstruction, never the live graph, and
+                ``result.as_of`` says which revision served it. A write, a procedure call, a variable-length or
+                shortest-path pattern and a temporal edge are refused by name; a time before the first revision, an
+                unknown revision and a graph over the reconstruction bound raise (``NoGraphYetError``,
+                ``UnknownRevisionError``, ``AsOfTooLargeError``). See the User Guide, "Reading the graph as of a
+                revision". With ``as_of=None`` (the default) nothing of this runs and no ledger is read.
+            unreadable: With ``as_of``: ``"fail"`` (default) raises ``AsOfUnreadableError`` when the answer depends on
+                an item the ledger recorded as unreadable; ``"marker"`` returns the unreadable value
+                (``iris_vector_graph.ledger.state_root.UNREADABLE``) where one would be.
             raise_on_error: If True, a statement whose SQL failed (the store answers
                 with ``IVGResult.error`` set and no rows) raises ``RuntimeError``
                 instead of coming back as an empty result. Default False, because
@@ -1786,6 +1801,12 @@ class QueryMixin:
         Returns:
             ``IVGResult`` with ``columns``, ``rows``, ``metadata`` and ``error``.
         """
+        if as_of is not None:
+            from iris_vector_graph.ledger.asof_run import run_as_of
+
+            return run_as_of(
+                self, cypher_query, parameters, as_of, unreadable=unreadable, raise_on_error=raise_on_error
+            )
         CypherInput(cypher_query=cypher_query)
         writes = writes_cypher(cypher_query)
         if read_only and writes:

@@ -796,6 +796,39 @@ class GraphLedger:
         )
         return export_ndjson(state, path)
 
+    def resolve_as_of(self, at):
+        """The revision that serves a read as of ``at`` (spec 265 story 3), as an
+        :class:`~iris_vector_graph.ledger.asof.AsOfServed`. ``at`` is a revision id (``str``), a ``seq`` (``int``), a
+        timezone-aware ``datetime`` or an :class:`~iris_vector_graph.ledger.asof.AsOf` (the form that takes an ISO
+        time as text). A time is served by the revision just before the first revision, in sequence order, committed
+        later than it. A time before the genesis commit raises ``NoGraphYetError``; a revision id or ``seq`` the
+        ledger does not hold raises ``UnknownRevisionError``. Reads only."""
+        from .asof import resolve
+
+        self._refuse_while_redacting()
+        return resolve(self, at)
+
+    def prepare_as_of(self) -> None:
+        """Make the scratch tables an as-of read loads a reconstruction into (spec 265 story 3), if they are not there.
+
+        It writes: it creates four SQL global temporary tables in the schema ``IVGASOF1`` of this namespace, once. The
+        rows of a read are private to its connection and never reach the live tables, so nothing else is written and
+        nothing is ever left behind. An as-of read makes them itself the first time; run this as a user who may create
+        tables when the users who read may not."""
+        from .asof_scratch import AsOfScratch
+
+        AsOfScratch(self._engine.conn).ensure()
+
+    def read_as_of(self, at):
+        """The graph as it stood at ``at`` (spec 265 story 3): ``(GraphState, AsOfServed)``. ``at`` is as in
+        :meth:`resolve_as_of`. The state is the reconstruction at the revision that serves the read, bounded by the
+        reconstruction bound (``AsOfTooLargeError`` over it, never a truncated graph); ``AsOfServed`` says which
+        revision served it, which revisions a redaction touched at or before it, and which items could not be read."""
+        from .asof import read_state
+
+        self._refuse_while_redacting()
+        return read_state(self, at)
+
     def unreadable_items(self) -> List[Dict[str, Any]]:
         """What the ledger holds as unreadable now (spec 265): one dict per item, ``kind`` (``node`` or ``rel``), ``id``
         (the node id, or the relationship's tuple as canonical JSON), ``attr`` (``""`` the node or relationship,

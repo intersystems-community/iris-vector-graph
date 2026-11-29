@@ -15,6 +15,8 @@ class IVGResult(BaseModel):
     params: Optional[list] = None
     # Parallel to columns: "scalar", "node", or "relationship" for Bolt encoding.
     bolt_column_types: list = Field(default_factory=list)
+    # Spec 265 (an as-of read): which revision served the read (an ``AsOfServed``); None for every other read.
+    as_of: Optional[Any] = None
 
     model_config = {"arbitrary_types_allowed": True}
 

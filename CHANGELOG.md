@@ -57,6 +57,24 @@
 - **`ledger.diff_report(from_id, to_id)` reports what changed between two revisions in review terms.** It groups each net change into one of `added`, `changed`, `missing`, `unreadable` (a value or nothing became unreadable) and `resolved` (an unreadable item got a value or was removed), in `diff()`'s order, with the number of redacted records in the range, `inverse()` for the pair the other way, and a byte-stable `to_json()`.
 - **A diff of a node or relationship that could not be read, was created again and was then deleted now says it resolved to absent.** It reported no change; `rel_info` on a diff entry of a relationship that became unreadable, or never seen and could not be read, now names the relationship instead of returning `None`.
 
+**Added: reading the graph as of a revision or a time**
+
+- **`engine.execute_cypher(query, as_of=...)` reads the graph as it stood at a revision.** `as_of` is a revision id, a
+  `seq`, a timezone-aware `datetime`, or an `iris_vector_graph.ledger.AsOf`; the result's `as_of` says which revision
+  served it, and the live graph, its history and the head are not touched. A time is served by the revision just before
+  the first one committed after it, a time before the first revision raises `NoGraphYetError`, and an unknown revision
+  raises `UnknownRevisionError`.
+- **An as-of read is one read statement and says what it cannot answer.** A write raises `AsOfWriteRefusedError` (a
+  `PermissionError`) before anything is read; a procedure call, a variable-length or shortest-path pattern, a temporal
+  edge (`r.ts`) and a mapped label raise `AsOfUnsupportedError`, and a graph larger than the reconstruction bound raises
+  `AsOfTooLargeError`. None is answered from the live graph.
+- **A read that depends on an item the ledger could not read fails naming it.** `AsOfUnreadableError` lists the items;
+  `unreadable="marker"` returns `UNREADABLE` where the item was instead. A statement that does not read the item runs.
+- **`ledger.resolve_as_of(at)`, `ledger.read_as_of(at)` and `ledger.prepare_as_of()`.** The first names the serving
+  revision, the second returns its reconstructed state, and the third creates the four scratch tables an as-of read
+  loads the state into (schema `IVGASOF1`, global temporary tables); the first as-of read creates them itself when the
+  user may.
+
 **Added: Cypher syntax**
 
 - **`||` joins two strings or two lists**, binding like `+`; a number, a boolean or a map beside it is `InvalidArgumentType`.
