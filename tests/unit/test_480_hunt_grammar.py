@@ -39,9 +39,9 @@ ROOT_CAUSES = [
         "MATCH (n) RETURN n LIMIT toInteger($pint)",
     ),
     (
-        "set-from-map-value",
+        "set-from-graph-map",
         "unsupported-feature",
-        "UNWIND $rows AS row MATCH (n {id: row.a}) SET n += row.props",
+        "MATCH (m:L), (n:L) SET n += properties(m)",
     ),
     (
         "empty-unwind-scope",

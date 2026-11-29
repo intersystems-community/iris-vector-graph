@@ -85,8 +85,6 @@ TRANSLATE_CASES = [
     ("list-propref-crash", "MATCH (n:X) SET n.x = [n.y]", {}),
     # refused on purpose today; the SET value is an ordinary expression, so a parameter inside one is plain Cypher
     ("set-param-in-expression", "MATCH (n:X {id: 1}) SET n.k = coalesce($v, n.k)", {"v": 1}),
-    # refused on purpose (4.6.0 R305); the TCK's Set4/Set5 use map literals only, a map read from a row is not covered
-    ("set-map-computed", "UNWIND $rows AS row MERGE (n:X {id: row.id}) SET n += row.props", {"rows": [{"id": 1, "props": {"a": 1}}]}),
     # refused on purpose (docs/KNOWN_ISSUES.md); the TCK's Create2 stores relationship properties
     ("rel-prop-computed", "MATCH (a:X), (b:X) CREATE (a)-[:R {at: datetime()}]->(b)", {}),
     # the guard refuses a write after a WITH when an earlier SET changed the rows; here the SET writes `title`, and

@@ -28,7 +28,7 @@
   "note": ""
  },
  {
-  "id": "set-from-map-value",
+  "id": "set-from-graph-map",
   "kind": "root-cause",
   "classification": "unsupported-feature",
   "rank": 2,
@@ -37,9 +37,9 @@
   "query": null,
   "tier": null,
   "ext": false,
-  "title": "SET n = / += with a map held in a variable, a row property or properties(m): `SET n += row.props`",
-  "witness": "UNWIND $rows AS row MATCH (n {id: row.a}) SET n += row.props",
-  "note": ""
+  "title": "SET n = / += with a map read from the graph (`SET n += properties(m)`): the map is not known before the query runs",
+  "witness": "MATCH (m:L), (n:L) SET n += properties(m)",
+  "note": "4.8.0 reads a row property, a WITH-bound map and a key of a map parameter; a map held in a node is still refused"
  },
  {
   "id": "empty-unwind-scope",
