@@ -447,6 +447,7 @@ def test_the_export_lists_one_line_per_id_whatever_the_graphs(tmp_path):
     path = tmp_path / "out.ndjson"
     summary = export_ndjson(st, str(path))
     assert path.read_text().splitlines() == [
+        '{"format":"ivg-ledger-export","type":"header","version":1}',  # spec 263: the first line is the header
         '{"id":"both","labels":["L"],"props":{"k":"default"},"type":"node"}',
         '{"id":"only_g","labels":[],"props":{"j":"v"},"type":"node"}',
     ]

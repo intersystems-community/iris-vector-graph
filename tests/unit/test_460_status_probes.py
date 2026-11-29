@@ -69,7 +69,8 @@ def _native(kg_edges=0, fail=None, out=None):
     def value(cls, method, *args):
         if fail and method in fail:
             raise fail[method]
-        return {"KGEdgeCount": kg_edges, "NKGPopulated": 0}.get(method, "")
+        # Meta answers like the server's: ok, and the state (a Meta that is not ok is a failed read, 4.8.0)
+        return {"KGEdgeCount": kg_edges, "NKGPopulated": 0, "Meta": '{"ok":true,"state":"never-enabled"}'}.get(method, "")
 
     def next_subscript(reverse, name, *subs):
         if fail and "nextSubscript" in fail:
