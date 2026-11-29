@@ -4710,6 +4710,101 @@ def _to_sql_handle_with(part, context: TranslationContext, i: int, cypher_query=
     _register_stage_bool_flags(context, new_stage)
 
 
+def _mask_quoted(sql: str) -> str:
+    """`sql` with the inside of each '...' literal and "..." identifier blanked: the same length, so an index into the
+    result is an index into `sql`, and what it finds is outside a quote."""
+    out, quote, i = [], None, 0
+    while i < len(sql):
+        c = sql[i]
+        if quote:
+            if c == quote and sql[i + 1 : i + 2] == quote:
+                out.append("  ")
+                i += 2
+                continue
+            if c == quote:
+                quote = None
+                out.append(c)
+            else:
+                out.append(" ")
+        else:
+            if c in "'\"":
+                quote = c
+            out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def _split_leading_with(sql: str):
+    """`([(name, "AS (...)")...], select)` for `WITH a AS (...), b AS (...) SELECT ...`, else None."""
+    if not sql.startswith("WITH "):
+        return None
+    masked = _mask_quoted(sql)
+    defs, i = [], 5
+    while True:
+        m = re.compile(r"\s*([A-Za-z_]\w*)( AS \()").match(masked, i)
+        if m is None:
+            return None
+        depth, j = 0, m.end(2) - 1
+        while j < len(masked):
+            depth += (masked[j] == "(") - (masked[j] == ")")
+            if depth == 0:
+                break
+            j += 1
+        else:
+            return None
+        defs.append((m.group(1), sql[m.end(1) : j + 1]))
+        rest = re.compile(r"\s*,").match(masked, j + 1)
+        if rest is None:
+            return defs, sql[j + 1 :].lstrip()
+        i = rest.end()
+
+
+def _rename_sql_name(sql: str, old: str, new: str) -> str:
+    """`sql` with the name `old` (a CTE's) spelled `new` wherever it stands outside a quote."""
+    masked = _mask_quoted(sql)
+    out, last = [], 0
+    for m in re.finditer(rf"(?<![\w.]){re.escape(old)}(?!\w)", masked):
+        out.append(sql[last : m.start()])
+        out.append(new)
+        last = m.end()
+    out.append(sql[last:])
+    return "".join(out)
+
+
+def _hoist_union_ctes(sqls, param_lists):
+    """`(sql, params)` of the branches' statements as one UNION, when a branch leads with `WITH`, else None.
+
+    IRIS takes no WITH inside a UNION branch's parentheses (SQLCODE -30: the CTE's name is read as a table), and no
+    parenthesis after a WITH's CTEs, so the branches' CTEs lead the statement and the selects follow unparenthesised.
+    A name two branches use (`Stage1`) is told apart in the later one. Markers bind in text order: every branch's CTE
+    markers, then every select's."""
+    split = [_split_leading_with(s) for s in sqls]
+    if all(x is None for x in split):
+        return None
+    taken, ctes, cte_params, bodies, body_params = set(), [], [], [], []
+    for k, (x, sql, plist) in enumerate(zip(split, sqls, param_lists)):
+        if x is None:
+            bodies.append(sql)
+            body_params.extend(plist)
+            continue
+        defs, body = x
+        n_cte = sum(_mask_quoted(text).count("?") for _, text in defs)
+        texts = list(defs)
+        for name, _ in defs:
+            new = name
+            while new in taken:
+                new = f"{new}_u{k}"
+            taken.add(new)
+            if new != name:
+                texts = [(new if n == name else n, _rename_sql_name(t, name, new)) for n, t in texts]
+                body = _rename_sql_name(body, name, new)
+        ctes.extend(f"{name}{text}" for name, text in texts)
+        cte_params.extend(plist[:n_cte])
+        bodies.append(body)
+        body_params.extend(plist[n_cte:])
+    return "WITH " + ",\n".join(ctes) + "\n", bodies, cte_params + body_params
+
+
 def _tts_union_branches(cypher_query, params, engine=None, procedures=None):
     """Handle UNION/UNION ALL. Returns SQLQuery or None."""
     if not getattr(cypher_query, "union_queries", None):
@@ -4784,10 +4879,15 @@ def _tts_union_branches(cypher_query, params, engine=None, procedures=None):
             return s.rstrip() + "\nFROM (SELECT 1) __dual"
         return s
 
-    combined = sep.join(f"({_ensure_from(s)})" for s in sqls)
-    flat_params = []
-    for p_list in all_params:
-        flat_params.extend(p_list)
+    hoisted = _hoist_union_ctes([_ensure_from(s) for s in sqls], all_params)
+    if hoisted is not None:
+        lead, bodies, flat_params = hoisted
+        combined = lead + sep.join(bodies)
+    else:
+        combined = sep.join(f"({_ensure_from(s)})" for s in sqls)
+        flat_params = []
+        for p_list in all_params:
+            flat_params.extend(p_list)
     # A column is boolean only when it is boolean in every branch.
     bool_cols = [
         c for c in branch_bool_cols[0] if all(c in other for other in branch_bool_cols[1:])
@@ -22579,8 +22679,8 @@ def _expr_reduce(expr, context, segment):
 
     source_sql = translate_expression(expr.source, context, segment=segment)
     alias = context.next_alias("re")
-    # Map the variable to the alias.var reference for JSON_TABLE column access
-    context.variable_aliases[expr.variable] = f"{alias}.{var}"
+    # Map the variable to the JSON_TABLE alias, the table alone: a scalar variable reads as `{alias}.{name}`, so `{alias}.{name}` here made `re4.x.x` (-23)
+    context.variable_aliases[expr.variable] = alias
     # Mark as scalar variable so property access uses JSON_VALUE
     context.scalar_variables.add(expr.variable)
     context.variable_aliases[acc] = "__acc__"
@@ -24067,7 +24167,7 @@ def _expr_map_projection(expr, context, segment):
             continue
         p_alias = context.next_alias("p")
         context.join_clauses.append(
-            f"LEFT JOIN {_table('rdf_props')} {p_alias} ON {p_alias}.s = {alias}.node_id AND {p_alias}.\"key\" = {context.add_join_param(prop)}"
+            f"LEFT JOIN {_table('rdf_props')} {p_alias} ON {p_alias}.s = {_bound_node_id_ref(alias, expr.variable)} AND {p_alias}.\"key\" = {context.add_join_param(prop)}"
         )
         safe_prop = prop.replace("'", "''")
         # the value's JSON text: escaped, and typed by what the row holds (R253: it was put between quotes as it was,

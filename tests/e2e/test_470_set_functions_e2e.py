@@ -78,8 +78,6 @@ def test_keys(engines):
     assert isinstance(got, list) and set(got) == KEYS
 
 
-@pytest.mark.xfail(strict=True, reason="reduce(s = 0, x IN <list> | s + x) fails SQLCODE -23 in a RETURN too "
-                                       "(the translation names re<N>.x.x); listed for 4.7.1")
 def test_reduce(engines):
     ns463.rows(engines["sql"], f"MATCH (n:{LABEL} {{id: 'f1'}}) SET n.p = reduce(s = 0, x IN n.l | s + x)")
     assert _read(engines, "sql", "n.p") == [[(15, "int")]]

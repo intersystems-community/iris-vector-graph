@@ -101,7 +101,10 @@ def plan_row_merge(q: ast.CypherQuery, params: Optional[Dict[str, Any]]) -> Opti
     if q.pattern_param_maps or q.creates_named_path:
         return None  # `CREATE (n $props)`, `CREATE p = (…)`: the translator binds what this plan does not read
     params = params or {}
-    if q.union_queries or q.subsequent_queries or q.procedure_call is not None:
+    if q.union_queries or q.subsequent_queries:
+        return None
+    q = _call_head(q)
+    if q is None:
         return None
     if q.order_by_clause is not None or q.skip is not None or q.limit is not None:
         return None
@@ -109,6 +112,8 @@ def plan_row_merge(q: ast.CypherQuery, params: Optional[Dict[str, Any]]) -> Opti
     if loc is None:
         return None
     k, j = loc
+    if q.procedure_call is not None and j != 0:
+        return None  # a MATCH between the call and the MERGE: the static statements
     part = q.query_parts[k]
     # The suffix is MERGEs only, and the query ends with them.
     if k != len(q.query_parts) - 1 or part.with_clause is not None:
@@ -123,6 +128,8 @@ def plan_row_merge(q: ast.CypherQuery, params: Optional[Dict[str, Any]]) -> Opti
     bound_by_suffix = set()
     for c in suffix_clauses:
         bound_by_suffix |= _pattern_vars(c)
+    if q.procedure_call is not None and bound_by_suffix & _yielded_names(q.procedure_call):
+        return None  # a yielded node as a MERGE endpoint is that node, which a value inlined in the pattern is not
     used = set()
     for c in suffix_clauses:
         used |= _vars_in(c)
@@ -168,6 +175,7 @@ def plan_row_merge(q: ast.CypherQuery, params: Optional[Dict[str, Any]]) -> Opti
             ),
         )
         prefix.graph_context = q.graph_context
+        prefix.procedure_call = q.procedure_call
         return RowMergePlan(
             prefix=prefix,
             row_vars=row_vars + list(prop_refs),
@@ -272,7 +280,10 @@ def plan_row_create(q: ast.CypherQuery, params: Optional[Dict[str, Any]]) -> Opt
     if q.pattern_param_maps or q.creates_named_path:
         return None  # `CREATE (n $props)`, `CREATE p = (…)`: the translator binds what this plan does not read
     params = params or {}
-    if q.union_queries or q.subsequent_queries or q.procedure_call is not None:
+    if q.union_queries or q.subsequent_queries:
+        return None
+    q = _call_head(q)
+    if q is None:
         return None
     if q.order_by_clause is not None or q.skip is not None or q.limit is not None:
         return None
@@ -288,6 +299,8 @@ def plan_row_create(q: ast.CypherQuery, params: Optional[Dict[str, Any]]) -> Opt
     head, creates = part.clauses[:n_head], part.clauses[n_head:]
     if not creates or not all(isinstance(c, ast.CreateClause) for c in creates):
         return None
+    if q.procedure_call is not None and head:
+        return None  # a clause between the call and the CREATE: the static statements
     if head and k == 0 and all(isinstance(c, ast.UnwindClause) for c in head):
         return None
     if head and not any(isinstance(c, ast.UnwindClause) for c in head) and not _computes_per_row(creates):
@@ -315,6 +328,8 @@ def plan_row_create(q: ast.CypherQuery, params: Optional[Dict[str, Any]]) -> Opt
             bound_by_suffix |= {el.variable for el in list(g.nodes) + list(g.relationships) if el.variable}
     # a pattern node the WITH carries is that node, not one the CREATE makes (4.6.0 R292)
     endpoints = bound_by_suffix & set(aliases)
+    if q.procedure_call is not None and endpoints:
+        return None  # a yielded node as an endpoint is that node, which a value inlined in the pattern is not
     bound_by_suffix -= endpoints
     used = _vars_in(part.clauses) | endpoints
     if ret is not None:
@@ -364,6 +379,7 @@ def plan_row_create(q: ast.CypherQuery, params: Optional[Dict[str, Any]]) -> Opt
         ),
     )
     prefix.graph_context = q.graph_context
+    prefix.procedure_call = q.procedure_call
     clauses = list(part.clauses)
     if node_cols:
         clauses.insert(0, ast.MatchClause(patterns=[
@@ -529,6 +545,23 @@ def _node_prop_vars(parts) -> set:
                 nxt.add(name)
         cols = nxt
     return cols
+
+
+def _call_head(q: ast.CypherQuery) -> Optional[ast.CypherQuery]:
+    """`q` as it is planned: a query that opens with `CALL p() YIELD ...` has its YIELD WHERE as a WITH (the translator
+    reads it so), and the call is the prefix's too (4.8.0). None when a call stands inside the query, between clauses:
+    those keep the static statements."""
+    if q.procedure_call is None:
+        return q
+    if any(part.procedure_call is not None for part in q.query_parts):
+        return None
+    from iris_vector_graph.cypher.translator import yield_where_as_with
+
+    return yield_where_as_with(q)
+
+
+def _yielded_names(proc) -> set:
+    return {item[1] if isinstance(item, tuple) else item for item in proc.yield_items or []}
 
 
 def _item_name(it):

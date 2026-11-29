@@ -841,7 +841,17 @@ class Parser:
                 line=tok.line,
                 column=tok.column,
             )
-        q = ast.CypherQuery(query_parts=parts, return_clause=ret)
+        proc = None
+        if (
+            len(parts) == 1
+            and parts[0].procedure_call is not None
+            and not parts[0].clauses
+            and parts[0].with_clause is None
+        ):
+            # a branch that is `CALL p() YIELD ...` and a RETURN is the query that opens with the call (the form the
+            # translator reads its rows in; as a clause of its own the branch had no FROM, SQLCODE -30)
+            proc, parts = parts[0].procedure_call, []
+        q = ast.CypherQuery(query_parts=parts, return_clause=ret, procedure_call=proc)
         q.union_queries = []
         q.skip = skip_val
         q.limit = limit_val
@@ -1564,9 +1574,14 @@ class Parser:
             elif self.peek().kind == TokenType.DOT:
                 self.eat()
                 prop_tok = self.expect_property_key()
-                base = ast.PropertyAccessExpression(
-                    expression=base, property_name=prop_tok.value or ""
-                )
+                if isinstance(base, ast.Variable) and not base.is_parameter:
+                    # `(n).v` is `n.v` (4.8.0): as a property of the value the variable's column holds it was read
+                    # by JSON_VALUE of a node id, which fails when run
+                    base = ast.PropertyReference(variable=base.name, property_name=prop_tok.value or "")
+                else:
+                    base = ast.PropertyAccessExpression(
+                        expression=base, property_name=prop_tok.value or ""
+                    )
         return base
 
     def parse_string_list_null_expression(self) -> Any:
