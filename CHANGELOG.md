@@ -20,6 +20,20 @@ SET n += row.props`, `WITH {a: 1} AS m MATCH (n) SET n += m` and the same on a r
   to the same statements as 4.7.2. Not covered: `UNWIND $rows AS row WITH row MATCH ... SET n += row.props` (the
   UNWIND row passed through a WITH) still raises.
 
+**Fixed: Cypher syntax**
+
+- **A reserved word is a property key after a dot.** `RETURN n.end`, `n.order`, `n.match`, `SET n.limit = 1`,
+  `REMOVE n.in`, `m {.order}`, `{a: 1}.end` and `properties(n).end` raised "Expected IDENTIFIER, got END" (or the
+  word); 44 words the lexer turns into keyword tokens failed after a dot. openCypher's property key is a schema name,
+  which is a symbolic name or a reserved word, so any word is a key there (`MATCH (n) RETURN n.end` is a property
+  read). The parser now takes an identifier or any keyword token as the key after a dot, in a read, a `SET` target, a
+  `REMOVE` target, a map projection's `.key` and after a function call; the key keeps its spelling (`n.Order` is
+  stored under `Order`). A dot followed by a number, a string, a parameter or nothing is the same error as before, and
+  a reserved word is still not a variable name (`MATCH (order)` raises as before). The same fix repairs a name the
+  lexer read as a token kind: `n.eof` ended the query, `n.parameter` became a parameter, and a variable called `eof`
+  or `with_kw` did not parse. `WHERE n.ends WITH n RETURN n` reads `ends` as a key and `WITH` as a clause, not as
+  `ENDS WITH`.
+
 **Fixed: the revision ledger**
 
 - **A ledger enabled over edges that `BulkLoader.load_edges` wrote verifies `equal` when nobody has touched it.**

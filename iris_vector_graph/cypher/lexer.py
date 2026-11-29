@@ -90,6 +90,17 @@ class TokenType(enum.Enum):
     EOF = "EOF"
 
 
+#: The words the lexer turns into keyword tokens: the members spelled as their own name. The others are tokens the
+#: lexer builds from something else (a literal, an identifier, the end of the text, punctuation), so a name that
+#: happens to be one of those words (`eof`, `parameter`, `lparen`) is an ordinary identifier.
+_KEYWORDS = frozenset(
+    name
+    for name, member in TokenType.__members__.items()
+    if member.value == name
+    and name not in ("IDENTIFIER", "STRING_LITERAL", "INTEGER_LITERAL", "FLOAT_LITERAL", "PARAMETER", "EOF", "WITH_KW")
+)
+
+
 @dataclass(slots=True, frozen=True)
 class Token:
     kind: TokenType
@@ -462,29 +473,16 @@ class Lexer:
             self.column += 1
 
         upper_value = value.upper()
-        try:
-            # Check for STARTS WITH
-            if upper_value == "STARTS" and self._peek_keyword("WITH"):
-                self.tokens.append(
-                    Token(TokenType.STARTS, value, start_pos, self.line, start_col)
-                )
-                self._consume_keyword("WITH", TokenType.WITH_KW)
-                return
-
-            # Check for ENDS WITH
-            if upper_value == "ENDS" and self._peek_keyword("WITH"):
-                self.tokens.append(
-                    Token(TokenType.ENDS, value, start_pos, self.line, start_col)
-                )
-                self._consume_keyword("WITH", TokenType.WITH_KW)
-                return
-
-            kind = TokenType[upper_value]
-            self.tokens.append(Token(kind, value, start_pos, self.line, start_col))
-        except KeyError:
+        # Check for STARTS WITH / ENDS WITH
+        if upper_value in ("STARTS", "ENDS") and self._peek_keyword("WITH"):
             self.tokens.append(
-                Token(TokenType.IDENTIFIER, value, start_pos, self.line, start_col)
+                Token(TokenType[upper_value], value, start_pos, self.line, start_col)
             )
+            self._consume_keyword("WITH", TokenType.WITH_KW)
+            return
+
+        kind = TokenType[upper_value] if upper_value in _KEYWORDS else TokenType.IDENTIFIER
+        self.tokens.append(Token(kind, value, start_pos, self.line, start_col))
 
     def _peek_keyword(self, keyword: str) -> bool:
         # Simple peek for multi-word keywords

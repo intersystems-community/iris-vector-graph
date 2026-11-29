@@ -6,7 +6,7 @@ Replaces the temporary regex-based implementation.
 """
 
 from typing import List, Optional, Any, Dict
-from .lexer import Lexer, Token, TokenType
+from .lexer import _KEYWORDS, Lexer, Token, TokenType
 from . import ast
 import copy
 import logging
@@ -77,6 +77,32 @@ class Parser:
             tok.value and tok.value.replace("_", "").isalnum()
         ):
             return self.eat()
+        raise CypherParseError(
+            f"Expected IDENTIFIER, got {tok.kind.value if tok.kind.value else tok.kind}",
+            line=tok.line,
+            column=tok.column,
+        )
+
+    def expect_property_key(self) -> Token:
+        """The key after a dot (`n.end`, `SET n.limit = 1`, `m {.order}`): an identifier or any word at all.
+
+        openCypher's property key is a schema name, which is a symbolic name or a reserved word, so `n.match` is a
+        property read; only a position that needs a variable keeps reserved words out. A number, a string, a
+        parameter or punctuation is not a key and gives the same error as before.
+        """
+        tok = self.peek()
+        if tok.kind == TokenType.IDENTIFIER:
+            return self.eat()
+        if tok.kind.name in _KEYWORDS and tok.value:
+            self.eat()
+            if tok.kind in (TokenType.STARTS, TokenType.ENDS) and self.peek().kind == TokenType.WITH_KW:
+                # `WHERE n.ends WITH n ...`: the lexer joined `ends WITH` into one operator; here it is a key and a
+                # WITH clause
+                nxt = self.peek()
+                self.lexer.tokens[self.lexer.token_index] = Token(
+                    TokenType.WITH, nxt.value, nxt.pos, nxt.line, nxt.column
+                )
+            return tok
         raise CypherParseError(
             f"Expected IDENTIFIER, got {tok.kind.value if tok.kind.value else tok.kind}",
             line=tok.line,
@@ -1339,7 +1365,7 @@ class Parser:
                         base = ast.SubscriptExpression(expression=base, index=first)
             elif self.peek().kind == TokenType.DOT:
                 self.eat()
-                prop_tok = self.expect(TokenType.IDENTIFIER)
+                prop_tok = self.expect_property_key()
                 base = ast.PropertyAccessExpression(
                     expression=base, property_name=prop_tok.value or ""
                 )
@@ -1604,7 +1630,7 @@ class Parser:
                 else:
                     call = ast.FunctionCall(name.lower(), args)
                 if self.matches(TokenType.DOT):
-                    prop_tok = self.expect(TokenType.IDENTIFIER)
+                    prop_tok = self.expect_property_key()
                     if (
                         call.function_name == "properties"
                         and len(args) == 1
@@ -1621,7 +1647,7 @@ class Parser:
                 return call
 
             if self.matches(TokenType.DOT):
-                prop_tok = self.expect(TokenType.IDENTIFIER)
+                prop_tok = self.expect_property_key()
                 if prop_tok.value is None:
                     raise CypherParseError(
                         "Expected property name", prop_tok.line, prop_tok.column
@@ -1649,7 +1675,7 @@ class Parser:
                     while not self.matches(TokenType.RBRACE):
                         if self.peek().kind == TokenType.DOT:
                             self.eat()
-                            k = self.expect(TokenType.IDENTIFIER)
+                            k = self.expect_property_key()
                             keys.append(("." + k.value, None))
                         elif self.peek().kind == TokenType.IDENTIFIER:
                             k = self.eat().value

@@ -252,20 +252,6 @@
   "note": ""
  },
  {
-  "id": "keyword-after-dot",
-  "kind": "root-cause",
-  "classification": "parse error",
-  "rank": 16,
-  "stage": "PARSE",
-  "message": "Expected IDENTIFIER, got [A-Z]+$",
-  "query": null,
-  "tier": null,
-  "ext": false,
-  "title": "A reserved word as a property key after a dot, in a map projection, or after a map literal: `n.order`, `n.end`, `{a: 1}.end`, `n {.end}` (the known bug, 69 words)",
-  "witness": "MATCH (n) RETURN n.end",
-  "note": "known bug: MATCH (n) RETURN n.order"
- },
- {
   "id": "create-named-path",
   "kind": "root-cause",
   "classification": "parse error",
