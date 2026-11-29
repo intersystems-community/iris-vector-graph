@@ -165,6 +165,36 @@ def test_a_marker_is_not_a_string_and_the_empty_string_is_not_a_marker(tmp_path)
         root({"unreadable": True, "extra": 1})
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        {"type": "node", "id": "a", "labels": {"unreadable": False}, "props": {}},
+        {"type": "node", "id": "a", "labels": {"unreadable": True, "x": 1}, "props": {}},
+        {"type": "node", "id": "a", "labels": {}, "props": {}},
+        {"type": "node", "id": "a", "labels": [], "props": {"k": {"unreadable": 1}}},
+        {"type": "node", "id": "a", "unreadable": True, "labels": ["L"]},
+        {"type": "node", "id": "a", "unreadable": True, "props": {"k": "v"}},
+        {"type": "rel", "s": "a", "p": "R", "o": "b", "graph": None, "unreadable": True, "quals": {"w": "1"}},
+        {"type": "rel", "s": "a", "p": "R", "o": "b", "graph": None, "unreadable": "yes"},
+    ],
+    ids=["false", "extra key", "empty dict", "int", "node with labels", "node with props", "rel with quals", "not true"],
+)
+def test_a_marker_that_is_not_exactly_the_marker_is_refused_not_read_as_something_else(tmp_path, line):
+    path = tmp_path / "bad.ndjson"
+    path.write_text("\n".join([V2, json.dumps(line)]) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        SR.state_root_from_export(str(path))
+
+
+@pytest.mark.parametrize("version", [2.0, True, 1.0, "2"], ids=["2.0", "true", "1.0", "str"])
+def test_the_reader_takes_a_version_as_the_importer_does_an_integer_1_or_2(tmp_path, version):
+    path = tmp_path / "v.ndjson"
+    header = json.dumps({"format": "ivg-ledger-export", "type": "header", "version": version})
+    path.write_text(header + "\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        SR.state_root_from_export(str(path))
+
+
 def test_a_version_1_file_does_not_know_markers(tmp_path):
     path = tmp_path / "v1.ndjson"
     path.write_text(
@@ -203,6 +233,9 @@ def test_every_line_of_a_version_2_export_is_a_valid_export_line_and_a_bad_marke
         {"type": "node", "id": "a", "labels": {"unreadable": False}},
         {"type": "node", "id": "a", "labels": {"unreadable": True, "reason": "error"}},
         {"type": "header", "format": "ivg-ledger-export", "version": 3},
+        {"type": "node", "id": "a", "props": {"k": {"unreadable": False}}},
+        {"type": "node", "id": "a", "props": {"k": {"unreadable": True, "reason": "error"}}},
+        {"type": "rel", "s": "a", "p": "R", "o": "b", "quals": {"w": {"unreadable": False}}},
     ):
         assert list(validator.iter_errors(bad)) != [], bad
 

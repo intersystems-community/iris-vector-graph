@@ -347,7 +347,9 @@ def state_root_from_export(path: str) -> str:
             kind = line.get("type")
             where = f"{path}:{line_no}"
             if kind == "header":
-                if line.get("format") != EXPORT_FORMAT or line.get("version") not in EXPORT_VERSIONS:
+                v = line.get("version")
+                # an integer, as the importer reads it: 2.0 and True are not versions
+                if line.get("format") != EXPORT_FORMAT or type(v) is not int or v not in EXPORT_VERSIONS:
                     raise ValueError(
                         f"{where}: export format {line.get('format')!r} version {line.get('version')!r} "
                         f"is not one this reader knows (version {EXPORT_VERSIONS} of {EXPORT_FORMAT!r})"
@@ -357,6 +359,10 @@ def state_root_from_export(path: str) -> str:
             if kind not in ("node", "rel"):
                 raise ValueError(f"{where}: unknown line type {kind!r}")
             marked = _marked(line, version, where)
+            if marked:
+                extra = [k for k in ("labels", "props", "quals") if line.get(k)]
+                if extra:
+                    raise ValueError(f"{where}: an unreadable {kind} line holds no {', '.join(extra)}")
             if kind == "node":
                 nodes[str(line["id"])] = (
                     UNREADABLE
@@ -378,7 +384,7 @@ def state_root_from_export(path: str) -> str:
 
 
 def _is_marker(v: Any) -> bool:
-    return isinstance(v, dict) and v == {"unreadable": True}
+    return isinstance(v, dict) and list(v) == ["unreadable"] and v["unreadable"] is True
 
 
 def _marked(line: Dict[str, Any], version: Any, where: str) -> bool:
@@ -397,6 +403,8 @@ def _labels_of(v: Any, version: Any, where: str) -> Any:
         if version != 2:
             raise ValueError(f"{where}: an unreadable marker in a file that is not export version 2")
         return UNREADABLE
+    if v is not None and not isinstance(v, list):
+        raise ValueError(f"{where}: labels must be a list or the unreadable marker, got {v!r}")
     return [str(x) for x in v or []]
 
 

@@ -96,6 +96,21 @@ def test_a_changeset_of_only_marks_is_not_empty():
     _cs().mark_node_unreadable("n", "error").validate()
 
 
+def test_a_mark_record_and_a_resolving_record_validate_against_the_published_record_schema():
+    jsonschema = pytest.importorskip("jsonschema")
+    from iris_vector_graph.ledger.replay import MutationRecord
+    from tests.unit.test_ledger_changeset import SCHEMA_PATH
+
+    with open(SCHEMA_PATH, encoding="utf-8") as f:
+        schema = json.load(f)
+    validator = jsonschema.Draft202012Validator({"$ref": "#/$defs/MutationRecord", "$defs": schema["$defs"]})
+    new = json.dumps({"detail": None, "reason": "timeout"}, sort_keys=True, separators=(",", ":"))
+    marked = MutationRecord(2, 1, "mark_unreadable", "node", "n", "prop:k", "v", new, None, [])
+    resolved = MutationRecord(3, 1, "set_prop", "node", "n", "k", None, "x", None, ["prior_unreadable"])
+    for r in (marked, resolved):
+        assert [e.message for e in validator.iter_errors(r.to_wire())] == []
+
+
 def test_every_mark_builder_validates_against_the_published_changeset_schema():
     jsonschema = pytest.importorskip("jsonschema")
     from tests.unit.test_ledger_changeset import SCHEMA_PATH

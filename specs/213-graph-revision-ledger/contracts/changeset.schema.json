@@ -271,7 +271,8 @@
             "create_rel",
             "delete_rel",
             "set_qual",
-            "remove_qual"
+            "remove_qual",
+            "mark_unreadable"
           ]
         },
         "entity_kind": { "enum": ["node", "rel"] },
@@ -282,7 +283,7 @@
         "graph": { "type": ["string", "null"] },
         "flags": {
           "type": "array",
-          "items": { "enum": ["cascade", "assigned_stmt", "genesis", "adoption"] }
+          "items": { "enum": ["cascade", "assigned_stmt", "genesis", "adoption", "prior_unreadable"] }
         }
       }
     },
@@ -368,7 +369,7 @@
             "labels": {
               "oneOf": [{ "type": "array", "items": { "type": "string" } }, { "$ref": "#/$defs/UnreadableMarker" }]
             },
-            "props": { "type": "object" },
+            "props": { "type": "object", "additionalProperties": { "oneOf": [{ "type": "string" }, { "$ref": "#/$defs/UnreadableMarker" }] } },
             "unreadable": { "const": true }
           }
         },
@@ -381,7 +382,7 @@
             "p": { "type": "string" },
             "o": { "type": "string" },
             "graph": { "type": ["string", "null"] },
-            "quals": { "type": "object" },
+            "quals": { "type": "object", "additionalProperties": { "oneOf": [{ "type": "string" }, { "$ref": "#/$defs/UnreadableMarker" }] } },
             "unreadable": { "const": true }
           }
         }
