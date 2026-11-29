@@ -1689,6 +1689,12 @@ def _raise_if_error(result, raise_on_error) -> None:
         raise RuntimeError(error)
 
 
+def _row_column(row, name):
+    """The prefix's value for `name`: a node it returns (a yielded node, `CALL p() YIELD node`) is three columns, and the
+    value is the first, its id."""
+    return row[name] if name in row else row.get(f"{name}_id")
+
+
 def _raise_if_step_failed(result, wrote: bool = False) -> None:
     """A step of a write that runs in steps (a per-row CREATE or MERGE, a CREATE pipeline) answered `error`: raise.
 
@@ -2003,7 +2009,7 @@ class QueryMixin:
             rows = [dict(zip(cols, r)) for r in (prefix.rows or [])]
             rows = [
                 {
-                    v: _numeric_value(row.get(v)) if v in plan.typed_cols else _prefix_value(row.get(v))
+                    v: _numeric_value(_row_column(row, v)) if v in plan.typed_cols else _prefix_value(_row_column(row, v))
                     for v in plan.row_vars
                 }
                 for row in rows

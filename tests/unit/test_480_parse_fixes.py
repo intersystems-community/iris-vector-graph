@@ -1229,3 +1229,200 @@ def test_a_non_ascii_comprehension_variable_is_the_one_the_body_reads():
 def test_a_comprehension_variable_that_is_not_a_name_is_still_refused(name):
     with pytest.raises(Exception, match="(?i)unsupportedname|invalid characters|unexpected|expected"):
         _translate(f"MATCH (n:L) RETURN ALL(`{name}` IN n.xs WHERE true) AS v")
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# 4.8.0 live fixes (tests/e2e/test_480_parse_e2e.py found them against a database): the translations below parsed and
+# translated, then failed or answered wrongly when run.
+
+
+def test_a_map_projection_of_a_node_a_with_carried_reads_the_stage_column():
+    # the stage holds the node's id under the variable's name; `Stage1.node_id` is not a column of it (SQLCODE -29)
+    for query in (
+        "MATCH (n:L) WITH n, 7 AS seven RETURN n {.name, seven}",
+        "MATCH (n:L) WITH n RETURN n {.name}",
+        "MATCH (n:L) WITH n AS m RETURN m {.name}",
+    ):
+        sql = _sql(query)
+        assert "Stage1.node_id" not in sql, query
+        assert re.search(r"\.s = Stage1\.\w+\b", sql), query
+
+
+def test_a_parenthesised_variable_has_properties_like_an_unparenthesised_one():
+    # `(n).v` was a property of the value the column n holds (JSON_VALUE(n0.node_id, '$.v'), which fails at run time)
+    plain = parse_query("MATCH (n:L) RETURN [n.v, 2]").return_clause.items[0].expression.value[0]
+    wrapped = parse_query("MATCH (n:L) RETURN [(n).v, 2]").return_clause.items[0].expression.value[0]
+    assert isinstance(plain, ast.PropertyReference) and wrapped == plain
+    for query in ("MATCH (n:L) RETURN (n).v", "MATCH (n:L) WHERE (n).v = 4 RETURN n.k"):
+        assert "JSON_VALUE(n0.node_id" not in _sql(query), query
+
+
+def test_a_parenthesised_parameter_or_expression_keeps_its_property_access():
+    assert isinstance(parse_query("RETURN ($m).k").return_clause.items[0].expression, ast.PropertyAccessExpression)
+    assert isinstance(
+        parse_query("RETURN (n.m).k").return_clause.items[0].expression, ast.PropertyAccessExpression
+    )
+
+
+@pytest.mark.parametrize("var", ["x", "名前"])
+def test_reduce_reads_its_variable_as_the_json_table_column(var):
+    # the variable was mapped to `re4.x` and then read as `re4.x.x` (SQLCODE -23)
+    sql = _sql(f"MATCH (n:L) RETURN reduce(s = 0, {var} IN n.xs | s + {var}) AS v")
+    assert not re.search(r"\b(re\d+)\.(\w+)\.\2\b", sql), sql
+    assert re.search(rf"\bre\d+\.{var}\b", sql), sql
+
+
+_CALL_SRC = "CALL ivg.neighbors($src, null, 'out') YIELD neighbor"
+
+
+def _flat(r):
+    out = []
+
+    def walk(v):
+        if isinstance(v, (list, tuple)):
+            for x in v:
+                walk(x)
+        else:
+            out.append(v)
+
+    walk(r.parameters)
+    return out
+
+
+def _all_sql(r):
+    return "\n".join(r.sql if isinstance(r.sql, list) else [r.sql])
+
+
+def test_create_after_call_yield_runs_once_per_yielded_row():
+    # the static statements gave every row one node id: the second row's property insert failed (SQLCODE -119). The
+    # plan reads the yielded rows, then runs the CREATE for each with the row's value in it (as after a WITH, R120)
+    from iris_vector_graph.cypher.merge_rows import plan_row_create
+
+    plan = plan_row_create(parse_query(f"{_CALL_SRC} CREATE (:T {{k: neighbor}})"), {"src": ["a"]})
+    assert plan is not None and plan.row_vars == ["neighbor"]
+    assert plan.prefix.procedure_call is not None and plan.prefix.procedure_call.procedure_name == "ivg.neighbors"
+    assert "rdf_edges" in _all_sql(translate_to_sql(plan.prefix, {"src": ["a"]}))
+    for row in ("b", "c"):
+        bound = _flat(translate_to_sql(plan.bind({"neighbor": row}), {}))
+        assert row in bound and not any("Variable(" in str(v) for v in bound), bound
+
+
+def test_merge_after_call_yield_runs_once_per_yielded_row():
+    # `MERGE (:T {k: neighbor})` compared the key with the text of the variable's AST
+    from iris_vector_graph.cypher.merge_rows import plan_row_merge
+
+    plan = plan_row_merge(parse_query(f"{_CALL_SRC} MERGE (:T {{k: neighbor}})"), {"src": ["a"]})
+    assert plan is not None and plan.row_vars == ["neighbor"] and plan.prefix.procedure_call is not None
+    for row in ("b", "c"):
+        bound = _flat(translate_to_sql(plan.bind({"neighbor": row}), {}))
+        assert row in bound and not any("Variable(" in str(v) for v in bound), bound
+
+
+def test_a_filtered_yield_is_read_filtered_and_then_written_per_row():
+    from iris_vector_graph.cypher.merge_rows import plan_row_create
+
+    plan = plan_row_create(parse_query(f"{_CALL_SRC} WHERE neighbor <> 'b' CREATE (:T {{k: neighbor}})"), {"src": ["a"]})
+    assert plan is not None and plan.row_vars == ["neighbor"]
+    assert plan.prefix.procedure_call.yield_where is None
+    assert "<>" in _all_sql(translate_to_sql(plan.prefix, {"src": ["a"]}))
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        f"{_CALL_SRC} CREATE (neighbor)-[:R]->(:H)",  # the yielded node is an endpoint, not a value
+        f"{_CALL_SRC} MERGE (neighbor)-[:R]->(:H)",
+        "CALL ivg.neighbors($src, null, 'out') YIELD * CREATE (:T)",
+        "MATCH (m:L) CALL ivg.neighbors($src, null, 'out') YIELD neighbor CREATE (:T {k: neighbor})",
+    ],
+)
+def test_a_call_yield_write_that_reads_more_than_values_keeps_the_static_statements(query):
+    from iris_vector_graph.cypher.merge_rows import plan_row_create, plan_row_merge
+
+    parsed = parse_query(query)
+    assert plan_row_create(parsed, {"src": ["a"]}) is None and plan_row_merge(parsed, {"src": ["a"]}) is None
+
+
+def test_a_yielded_node_is_read_from_the_prefix_as_its_id():
+    # the prefix returns a node as three columns (`neighbor_id`, `neighbor_labels`, `neighbor_props`); the row's value
+    # is the id, as the static statements stored it. It was looked up under the name `neighbor`: null, so every node
+    # the CREATE made held no value
+    from unittest.mock import MagicMock
+
+    from iris_vector_graph.cypher.merge_rows import plan_row_create
+    from iris_vector_graph.engine import IRISGraphEngine
+    from iris_vector_graph.result import IVGResult
+
+    e = IRISGraphEngine(MagicMock(), store=MagicMock())
+    plan = plan_row_create(parse_query(f"{_CALL_SRC} CREATE (:T {{k: neighbor}})"), {"src": ["a"]})
+    seen = []
+
+    def run(parsed, parameters, procedures=None):
+        seen.append(parsed)
+        if len(seen) == 1:
+            return IVGResult(
+                columns=["neighbor_id", "neighbor_labels", "neighbor_props"],
+                rows=[["pf_b", '["PF"]', "[]"], ["pf_c", '["PF"]', "[]"]],
+            )
+        return IVGResult(columns=[], rows=[])
+
+    e._execute_parsed = run
+    e._execute_row_merge(plan, {"src": ["a"]})
+    assert len(seen) == 3  # the prefix, then one CREATE for each yielded row
+    for query, node in zip(seen[1:], ("pf_b", "pf_c")):
+        assert node in _flat(translate_to_sql(query, {}))
+
+
+def test_a_union_branch_that_is_a_call_reads_the_rows_the_call_yields():
+    # the branch had its CALL as a clause of its own and no FROM: `FROM (SELECT 1) __dual` over a select list that read
+    # the call's rows (SQLCODE -30, table NEIGHBORS not found)
+    q = parse_query(f"{_CALL_SRC} RETURN neighbor AS v UNION ALL {_CALL_SRC.replace('$src', '$other')} RETURN neighbor AS v")
+    branch = q.union_queries[0]["query"]
+    assert branch.procedure_call is not None and branch.query_parts == []
+    sql = _all_sql(translate_to_sql(q, {"src": ["a"], "other": ["b"]}))
+    assert "__dual" not in sql and sql.count("FROM Neighbors") == 2, sql
+
+
+def test_a_call_branch_after_a_plain_branch_reads_its_rows():
+    sql = _all_sql(translate_to_sql(parse_query(f"RETURN 'z' AS v UNION {_CALL_SRC} RETURN neighbor AS v"), {"src": ["a"]}))
+    assert "FROM Neighbors" in sql
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        f"{_CALL_SRC} RETURN neighbor AS v UNION ALL {_CALL_SRC.replace('$src', '$other')} RETURN neighbor AS v",
+        "MATCH (n:L) WITH n RETURN n.k AS v UNION MATCH (m:L) WITH m RETURN m.k AS v",
+        "MATCH (n:L) WITH n RETURN n.k AS v UNION ALL RETURN 1 AS v",
+        "RETURN 1 AS v UNION MATCH (n:L) WITH n RETURN n.k AS v",
+    ],
+)
+def test_union_branches_that_carry_ctes_share_one_with(query):
+    # IRIS takes no WITH inside the parentheses of a UNION branch (SQLCODE -30, the CTE's name read as a table): the
+    # branches' CTEs lead the statement, and a name two branches use is told apart
+    sql = _all_sql(translate_to_sql(parse_query(query), {"src": ["a"], "other": ["b"]}))
+    assert sql.startswith("WITH "), sql
+    assert not re.search(r"\(\s*WITH\b", sql), sql
+    names = re.findall(r"(?:^WITH |,\n)(\w+) AS \(", sql, flags=re.M)
+    assert len(names) == len(set(names)), names
+
+
+def test_a_hoisted_cte_keeps_its_parameters_in_text_order():
+    r = translate_to_sql(
+        parse_query(f"{_CALL_SRC} RETURN neighbor AS v UNION ALL {_CALL_SRC.replace('$src', '$other')} RETURN neighbor AS v"),
+        {"src": ["a"], "other": ["b"]},
+    )
+    assert _flat(r) == ["a", "b"] and _all_sql(r).count("?") == 2
+
+
+def test_a_union_with_one_with_branch_binds_the_cte_parameters_before_the_selects():
+    r = translate_to_sql(
+        parse_query("MATCH (n:L {k: $x}) WITH n RETURN n.k AS v UNION ALL MATCH (m:M {k: $y}) RETURN m.k AS v"),
+        {"x": "xx", "y": "yy"},
+    )
+    sql = _all_sql(r)
+    assert sql.count("?") == len(_flat(r))
+    flat = _flat(r)
+    # the first branch's CTE (its label and key) binds first, then each select's own markers
+    assert flat.index("L") < flat.index("M") and flat.index("xx") < flat.index("yy")
+    assert sql.index("Stage1") < sql.index("UNION")

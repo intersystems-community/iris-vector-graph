@@ -217,6 +217,21 @@ MATCH (c:Entity {uuid: $c})-[:R]-(n:Entity {uuid: i}) RETURN n.uuid` failed with
   underscore, where every other variable is checked against letters of any script. They now take the same names as a
   `MATCH` variable does. Checked by translation here; the live check is `tests/e2e/test_480_parse_e2e.py`.
 
+- **`(n).v` reads the property `v` of `n` as `n.v` does.** `RETURN [(n).v, 2]` and `WHERE (n).v = 4` failed at run
+  time with SQLCODE -149.
+
+- **A map projection of a node a `WITH` carried reads the node.** `MATCH (n) WITH n, 7 AS seven RETURN n {.name,
+seven}` failed with SQLCODE -29 (`Stage1.node_id`).
+
+- **`reduce(s = 0, x IN n.xs | s + x)` over a list property runs.** It failed with SQLCODE -23 for any variable name
+  (the translation read `re4.x.x`), in a `RETURN` and in `SET n.p = reduce(...)`.
+
+- **`CALL p() YIELD x CREATE (...)` and `MERGE (...)` run once per yielded row.** `CREATE (:T {k: x})` over two rows
+  made one node and failed with SQLCODE -119, and `MERGE (:T {k: x})` compared the key with the text of the variable.
+
+- **A `UNION` branch that is a `CALL`, or that has a `WITH`, runs.** The statement failed with SQLCODE -30 (IRIS takes
+  no `WITH` inside the parentheses of a branch), so the branches' CTEs now lead the statement.
+
 **Fixed: the revision ledger**
 
 - **A ledger enabled over edges that `BulkLoader.load_edges` wrote verifies `equal` when nobody has touched it.**

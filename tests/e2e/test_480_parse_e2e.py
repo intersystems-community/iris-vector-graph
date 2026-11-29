@@ -441,8 +441,11 @@ def test_delete_after_call_yield_deletes_the_yielded_nodes(engs, route):
 def test_unwind_and_union_after_call_yield(engs, route):
     e = engs[route]
     _seed_call(e)
-    rows = _run(e, f"{CALL_A} UNWIND [1, 2] AS x RETURN neighbor, x ORDER BY neighbor, x", SRC)
+    # a RETURN of the yielded node itself is its id, labels and properties (three columns); its id is read by name
+    rows = _run(e, f"{CALL_A} UNWIND [1, 2] AS x RETURN neighbor.id AS v, x ORDER BY v, x", SRC)
     assert rows == [["pf480_b", 1], ["pf480_b", 2], ["pf480_c", 1], ["pf480_c", 2]]
+    node_rows = _run(e, f"{CALL_A} UNWIND [1] AS x RETURN neighbor, x ORDER BY x", SRC)
+    assert [(r[0], r[1], r[-1]) for r in node_rows] == [("pf480_b", '["PF"]', 1), ("pf480_c", '["PF"]', 1)]
     both = (
         f"{CALL_A} RETURN neighbor AS v UNION ALL "
         "CALL ivg.neighbors($other, null, 'out') YIELD neighbor RETURN neighbor AS v"
