@@ -49,7 +49,7 @@ MOVED = {
 READER_TOP_LEVEL = {
     "ADMIN_API.md", "ADMIN_GUIDE.md", "API_REFERENCE.md", "BENCHMARKS.md", "COMMUNITIES.md", "FHIR_GRAPH.md",
     "KNOWN_ISSUES.md", "SEMANTIC_LAYER.md", "inventory.json", "USER_GUIDE.md", "iris-sql-quirks.md",
-    "ledger-prometheus-hook.md",
+    "ledger-prometheus-hook.md", "ledger-state-root.md",
     "adr", "architecture", "demos", "migration", "notebooks", "performance", "releases", "setup",
     "dev",
 }
