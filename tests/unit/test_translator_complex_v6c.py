@@ -235,9 +235,10 @@ class TestDurationBetween:
         sql = tr("RETURN duration.between()")
         assert "NULL" in sql
 
-    def test_between_variable_args_returns_null(self):
-        sql = tr("MATCH (n) RETURN duration.between(n.a, n.b)")
-        assert "NULL" in sql
+    def test_between_variable_args_is_a_named_error(self):
+        # 4.8.0 m08: it answered NULL for every row whatever the properties held; no SQL computes it, so it is refused
+        with pytest.raises(SyntaxError, match="UnsupportedFunction: duration.between"):
+            tr("MATCH (n) RETURN duration.between(n.a, n.b)")
 
 
 # ---------------------------------------------------------------------------
@@ -366,10 +367,10 @@ class TestDateTruncate:
         assert "NULL" in sql
 
     def test_truncate_non_literal_unit_returns_none_or_null(self):
-        """Non-literal unit → can't evaluate at compile time → NULL or passthrough."""
-        sql = tr("MATCH (n) RETURN date.truncate(n.unit, date('2017-11-11'))")
-        # returns None at compile-time → NULL or some SQL
-        assert sql is not None
+        """Non-literal unit → can't evaluate at compile time → a named error (4.8.0; it was the bare SQL call
+        DATE.TRUNCATE(...), which IRIS does not have)."""
+        with pytest.raises(SyntaxError, match="UnsupportedFunction: date.truncate"):
+            tr("MATCH (n) RETURN date.truncate(n.unit, date('2017-11-11'))")
 
 
 class TestDatetimeTruncate:

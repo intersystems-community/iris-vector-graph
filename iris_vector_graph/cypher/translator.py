@@ -3961,25 +3961,90 @@ def _to_sql_init_part_from(
         context.from_clauses.append(cte_name)
 
 
-def _to_sql_handle_foreach(clause, context: TranslationContext, metadata) -> bool:
-    if isinstance(clause.source, ast.Literal) and isinstance(clause.source.value, list):
-        for item in clause.source.value:
-            orig_aliases = dict(context.variable_aliases)
-            context.variable_aliases[clause.variable] = "__foreach_literal__"
-            context.foreach_literals = getattr(context, "foreach_literals", {})
-            context.foreach_literals[clause.variable] = (
-                item.value if isinstance(item, ast.Literal) else item
+def _foreach_bindings(clause, context):
+    """What the FOREACH variable is bound to, one entry per element: ("literal", value) for a value known while
+    translating, ("alias", sql alias, "node" | "rel") for a node or a relationship the MATCH already binds. None when
+    the list is only known to the rows (a property, a WITH column, a collect()).
+
+    A literal list, a parameter holding a list, `range(a, b[, step])` of integer literals, a list of bound variables
+    (`[a, b]`) and `nodes(p)` / `relationships(p)` of a fixed-length named path are expanded: the body is translated
+    once per element, as a literal list always was (4.8.0: any other list ran the body once with the variable unbound,
+    `SELECT None.node_id`).
+    """
+    src = clause.source
+    if isinstance(src, ast.Literal) and isinstance(src.value, list):
+        out = []
+        for item in src.value:
+            if (
+                isinstance(item, ast.Variable)
+                and not item.is_parameter
+                and context.variable_aliases.get(item.name) not in (None, "__foreach_literal__")
+                and context.variable_types.get(item.name) in ("node", "relationship")
+            ):
+                kind = "node" if context.variable_types[item.name] == "node" else "rel"
+                out.append(("alias", context.variable_aliases[item.name], kind))
+            else:
+                out.append(("literal", item.value if isinstance(item, ast.Literal) else item))
+        return out
+    if isinstance(src, ast.Variable) and src.is_parameter and isinstance(context.input_params.get(src.name), list):
+        return [("literal", v) for v in context.input_params[src.name]]
+    if isinstance(src, ast.FunctionCall):
+        fn = src.function_name.lower()
+        ints = [a.value for a in src.arguments if isinstance(a, ast.Literal) and isinstance(a.value, int)
+                and not isinstance(a.value, bool)]
+        if fn == "range" and len(src.arguments) in (2, 3) and len(ints) == len(src.arguments):
+            step = ints[2] if len(ints) == 3 else 1
+            if step == 0:
+                raise SyntaxError("InvalidArgumentValue: range() step must not be 0")
+            return [("literal", v) for v in range(ints[0], ints[1] + (1 if step > 0 else -1), step)]
+        if (
+            fn in ("nodes", "relationships")
+            and len(src.arguments) == 1
+            and isinstance(src.arguments[0], ast.Variable)
+            and _is_fixed_named_path(context, src.arguments[0].name)
+            # a variable-length hop holds nodes no alias names: `nodes(p)` of it is not the aliases
+            and not any(
+                a in getattr(context, "_vlp_aliases", set())
+                for a in context.path_edge_aliases.get(src.arguments[0].name, [])
             )
-            for uc in clause.update_clauses:
-                if isinstance(uc, ast.UpdatingClause):
-                    translate_updating_clause(uc, context, metadata)
-            context.variable_aliases = orig_aliases
-            if hasattr(context, "foreach_literals"):
-                context.foreach_literals.pop(clause.variable, None)
-    else:
+        ):
+            path = src.arguments[0].name
+            if fn == "nodes":
+                aliases = context.path_node_aliases.get(path) or []
+            else:
+                aliases = context.path_edge_aliases.get(path) or []
+            if aliases and all(aliases):
+                return [("alias", a, "node" if fn == "nodes" else "rel") for a in aliases]
+    return None
+
+
+def _to_sql_handle_foreach(clause, context: TranslationContext, metadata) -> bool:
+    bindings = _foreach_bindings(clause, context)
+    if bindings is None:
+        raise SyntaxError(
+            "UnsupportedClause: FOREACH takes a list known when the query is translated: a list literal, a parameter, "
+            "range() of integers, a list of bound nodes or relationships, or nodes(p) / relationships(p) of a fixed-length "
+            "path; a property, a WITH column or collect() is not expanded by IVG"
+        )
+    for binding in bindings:
+        orig_aliases = dict(context.variable_aliases)
+        orig_types = dict(context.variable_types)
+        context.foreach_literals = getattr(context, "foreach_literals", {})
+        if binding[0] == "alias":
+            context.variable_aliases[clause.variable] = binding[1]
+            context.variable_types[clause.variable] = "node" if binding[2] == "node" else "relationship"
+            context.foreach_literals.pop(clause.variable, None)
+        else:
+            context.variable_aliases[clause.variable] = "__foreach_literal__"
+            context.foreach_literals[clause.variable] = binding[1]
         for uc in clause.update_clauses:
-            if isinstance(uc, ast.UpdatingClause):
+            if isinstance(uc, ast.ForeachClause):
+                _to_sql_handle_foreach(uc, context, metadata)
+            elif isinstance(uc, ast.UpdatingClause):
                 translate_updating_clause(uc, context, metadata)
+        context.variable_aliases = orig_aliases
+        context.variable_types = orig_types
+        context.foreach_literals.pop(clause.variable, None)
     return True
 
 
@@ -5149,7 +5214,10 @@ def _tts_process_parts(cypher_query, context, metadata):
                     translate_unwind_clause(clause, context)
                     context.optional_match_new_aliases = set()
                 elif isinstance(clause, ast.SubqueryCall):
-                    translate_subquery_call(clause, context, metadata)
+                    if clause.inner_query.return_clause is None:
+                        is_transactional = _translate_unit_subquery(clause, context, metadata) or is_transactional
+                    else:
+                        translate_subquery_call(clause, context, metadata)
                     context.optional_match_new_aliases = set()
                 elif isinstance(clause, ast.ForeachClause):
                     is_transactional = (
@@ -13570,6 +13638,25 @@ def _track_with_constants(with_clause, context) -> None:
         else:
             new[name] = _resolve_set_value(ex, context)
     context.with_constants = new
+    # a name a WITH bound to a temporal constructor of constants (`WITH date('2020-01-01') AS d`): the duration functions
+    # read it as the constant it is (4.8.0)
+    old_t = getattr(context, "with_temporals", None) or {}
+    new_t = {}
+    for item in with_clause.items:
+        ex = item.expression
+        name = item.alias or (ex.name if isinstance(ex, ast.Variable) else None)
+        if name is None:
+            continue
+        if isinstance(ex, ast.Variable) and not ex.is_parameter:
+            if ex.name in old_t:
+                new_t[name] = old_t[ex.name]
+        elif (
+            isinstance(ex, ast.FunctionCall)
+            and ex.function_name.lower() in _TEMPORAL_CONSTRUCTORS
+            and _get_temporal_lit(ex, context)[0] is not None
+        ):
+            new_t[name] = ex
+    context.with_temporals = new_t
 
 
 def _dict_entries(d):
@@ -14966,6 +15053,43 @@ def _subquery_uncorrelated(subquery, inner, context, metadata):
             if alias:
                 context.variable_aliases[alias] = cte_name
                 context.scalar_variables.add(alias)
+
+
+def _translate_unit_subquery(subquery: ast.SubqueryCall, context: TranslationContext, metadata) -> bool:
+    """`CALL { CREATE ... }`, `CALL { WITH a SET a.x = 1 } IN TRANSACTIONS`: a subquery with no RETURN, which writes and
+    leaves the outer rows as they are. Its writes are translated in the outer query, as the same clauses written there
+    are (4.8.0: it translated to `WITH SubQuery0 AS ( SELECT )`, invalid SQL, or raised "requires a RETURN clause").
+    Only a body of writing clauses (CREATE, MERGE, SET, REMOVE, DELETE, FOREACH) is: a body that reads would multiply
+    the outer rows, so it is a named error. IN TRANSACTIONS runs in the statement's one transaction; its batch size
+    changes nothing."""
+    inner = subquery.inner_query
+    parts = inner.query_parts
+    clauses = [c for part in parts for c in part.clauses]
+    plain = (
+        len(parts) == 1
+        and parts[0].with_clause is None
+        and parts[0].procedure_call is None
+        and inner.procedure_call is None
+        and not inner.union_queries
+        and not inner.subsequent_queries
+        and inner.graph_context is None
+        and clauses
+        and all(isinstance(c, (ast.UpdatingClause, ast.ForeachClause)) for c in clauses)
+    )
+    if not plain:
+        raise SyntaxError(
+            "UnsupportedClause: a subquery with no RETURN may hold only CREATE, MERGE, SET, REMOVE, DELETE and FOREACH "
+            "clauses in IVG; add a RETURN, or write the reading clauses in the outer query"
+        )
+    for var in subquery.import_variables:
+        if var not in context.variable_aliases:
+            raise ValueError(f"Imported variable '{var}' is not defined in outer scope")
+    for clause in clauses:
+        if isinstance(clause, ast.ForeachClause):
+            _to_sql_handle_foreach(clause, context, metadata)
+        else:
+            translate_updating_clause(clause, context, metadata)
+    return True
 
 
 def translate_subquery_call(subquery: ast.SubqueryCall, context: TranslationContext, metadata):
@@ -20238,6 +20362,11 @@ def _expr_arith(expr, context, segment):
                 isinstance(arg, ast.FunctionCall)
                 and arg.function_name.startswith("__arith_+")
                 and not _is_list(arg)
+            ) or (
+                # 4.8.0: the answer of a string function is a string whatever its argument: `left(a, 1) + left(b, 1)`
+                # and `toString(a) + toString(b)` were SQL addition, which IRIS reads as numbers (0 for text)
+                isinstance(arg, ast.FunctionCall)
+                and arg.function_name.lower() in _STRING_VALUED_FNS
             )
 
         def _is_list(arg):
@@ -24006,6 +24135,8 @@ def _expr_subscript(expr, context, segment):
                 # use runtime property access.  Otherwise emit TypeError.
                 _bound = getattr(context, "alias_param_values", {})
                 idx_pval = context.input_params.get(idx_var_name, _bound.get(idx_var_name))
+                if idx_pval is None and getattr(context, "with_value_kinds", {}).get(idx_var_name) == "str":
+                    idx_pval = ""  # 4.8.0: bound to a string by a WITH: a map's key, not a list's index
                 base_is_map = False
                 if isinstance(base, ast.Variable):
                     base_pval = context.input_params.get(base.name, _bound.get(base.name))
@@ -24054,6 +24185,20 @@ def _expr_subscript(expr, context, segment):
                     return f"{_fn('JSON_ARRAYGET')}({base_sql}, {pval})"
         idx_sql = translate_expression(idx, context, segment=segment)
         return f"{_fn('JSON_VALUE')}({base_sql}, '$.' || CAST(({idx_sql}) AS VARCHAR(3641144)))"
+    if isinstance(idx, ast.Literal) and isinstance(idx.value, str):
+        # 4.8.0: `{a: 1}['a']` and `n.m['a']` are a map's key, as `m['a']` of a variable is; they were
+        # JSON_ARRAYGET(map, CAST('a' AS INTEGER))
+        if isinstance(base, ast.MapLiteral):
+            entry = base.entries.get(idx.value)
+            return "NULL" if entry is None else translate_expression(entry, context, segment=segment)
+        base_sql = translate_expression(base, context, segment=segment)
+        value = f"{_fn('JSON_VALUE')}({base_sql}, '$.{_jsonpath_key(idx.value)}')"
+        if "?" in base_sql:
+            return value
+        return (
+            f"CASE WHEN {base_sql} IS NULL OR SUBSTRING({base_sql}, 1, 1) <> '[' THEN {value} "
+            f"ELSE {_row_error_sql(_LIST_INDEX_MSG, base_sql)} END"
+        )
     base_sql = translate_expression(base, context, segment=segment)
     if (
         isinstance(idx, ast.Literal)
@@ -24104,6 +24249,15 @@ def _expr_slice(expr, context, segment):
     base_is_string_literal = isinstance(expr.expression, ast.Literal) and isinstance(
         expr.expression.value, str
     )
+    # 4.8.0: a bound known to be no integer (`[..'x']`, `[[]..]`, `[true..]`, `[1.5..]`, `[..{a: 1}]`) is a named error;
+    # int() raised its own ValueError / TypeError out of the translator for some and passed the rest on to SQL
+    for _b in (expr.start, expr.end):
+        if isinstance(_b, ast.MapLiteral) or (
+            isinstance(_b, ast.Literal)
+            and _b.value is not None
+            and (isinstance(_b.value, (bool, float, str, list, dict)) or not isinstance(_b.value, int))
+        ):
+            raise SyntaxError("InvalidArgumentType: a list slice takes integer bounds")
     bound = _bound_param_value_sql(expr, context, segment)
     if bound is not None:
         return bound
@@ -28282,10 +28436,15 @@ def _fold_temporal_literal(expr, context):
     """The ISO string a constant temporal constructor translates to, or None."""
     import re as _re
 
+    # the SQL is read, not run: a marker it added (a map holding a parameter) must not stay in the statement's binds
+    marks = {k: len(getattr(context, k)) for k in ("select_params", "join_params", "where_params")}
     try:
         sql = translate_expression(expr, context)
     except Exception:
         return None
+    finally:
+        for k, n in marks.items():
+            del getattr(context, k)[n:]
     m = _re.fullmatch(r"'([^']*)'", sql.strip())
     return m.group(1) if m else None
 
@@ -28486,6 +28645,49 @@ def _compute_duration_inseconds(lhs_str, lhs_fn, rhs_str, rhs_fn):
     return _format_duration(0, 0, 0, h, m, s, rem_ns)
 
 
+def _get_temporal_lit(expr, context):
+    """(ISO text, constructor name) of a constant temporal value: `date('2020-01-01')`, a constructor the translator
+    folds, or a name a WITH bound to one (`WITH date('2020-01-01') AS d`, 4.8.0); (None, name) for a constructor of
+    null; (None, None) for anything else (a property, a column, a parameter)."""
+    if isinstance(expr, ast.Variable) and not expr.is_parameter:
+        bound = (getattr(context, "with_temporals", None) or {}).get(expr.name)
+        if bound is not None:
+            return _get_temporal_lit(bound, context)
+    if isinstance(expr, ast.FunctionCall):
+        fn_inner = expr.function_name.lower()
+        if fn_inner in _TEMPORAL_CONSTRUCTORS:
+            if not expr.arguments:
+                return _statement_now(fn_inner, context)[1:-1], fn_inner
+            if expr.arguments and isinstance(expr.arguments[0], ast.Literal):
+                return expr.arguments[0].value, fn_inner
+            folded = _fold_temporal_literal(expr, context)
+            if folded is not None:
+                return folded, fn_inner
+    return None, None
+
+
+_TEMPORAL_CONSTRUCTORS = ("date", "datetime", "localdatetime", "localtime", "time")
+
+
+def _duration_unfolded(fn, args_exprs, lhs_str, lhs_fn, rhs_str, rhs_fn):
+    """What `duration.between` / `inMonths` / `inDays` / `inSeconds` answer when `_compute_duration_*` was not run.
+
+    A null argument (`null`, or a constructor of null) propagates: null (TCK Temporal10 [13]). An argument that is not a
+    temporal constructor the translator can fold (a property, a WITH column, a parameter) was translated to `NULL`, an
+    answer every row got whatever it held (4.8.0: a silent wrong answer); it is a named error now, as the translator
+    has no SQL that computes a duration between two stored values.
+    """
+    if any(isinstance(a, ast.Literal) and a.value is None for a in args_exprs[:2]):
+        return "NULL"
+    if lhs_fn is None or rhs_fn is None:
+        raise SyntaxError(
+            f"UnsupportedFunction: {fn}() takes temporal values known when the query is translated "
+            f"(date(...), datetime(...), localdatetime(...), localtime(...) or time(...) of literal text or a literal map); "
+            f"a property, a WITH column or a parameter is not computed by IVG yet"
+        )
+    return "NULL"
+
+
 def _eval_temporal_ns_function(fn, args_exprs, context):
     """Evaluate temporal namespace functions like duration.between, datetime.fromepoch, etc.
 
@@ -28514,105 +28716,52 @@ def _eval_temporal_ns_function(fn, args_exprs, context):
             return "NULL"
         lhs_expr, rhs_expr = args_exprs[0], args_exprs[1]
 
-        # Get temporal type and literal value from each arg
-        def _get_temporal_lit(expr):
-            if isinstance(expr, ast.FunctionCall):
-                fn_inner = expr.function_name.lower()
-                if fn_inner in ("date", "datetime", "localdatetime", "localtime", "time"):
-                    if not expr.arguments:
-                        return _statement_now(fn_inner, context)[1:-1], fn_inner
-                    if expr.arguments and isinstance(expr.arguments[0], ast.Literal):
-                        return expr.arguments[0].value, fn_inner
-                    folded = _fold_temporal_literal(expr, context)
-                    if folded is not None:
-                        return folded, fn_inner
-            return None, None
-
-        lhs_str, lhs_fn = _get_temporal_lit(lhs_expr)
-        rhs_str, rhs_fn = _get_temporal_lit(rhs_expr)
+        lhs_str, lhs_fn = _get_temporal_lit(lhs_expr, context)
+        rhs_str, rhs_fn = _get_temporal_lit(rhs_expr, context)
         if lhs_str is not None and rhs_str is not None:
             result = _compute_duration_between(lhs_str, lhs_fn, rhs_str, rhs_fn)
             if result is not None:
                 return f"'{result}'"
-        return "NULL"
+        return _duration_unfolded(fn, args_exprs, lhs_str, lhs_fn, rhs_str, rhs_fn)
 
     # ---- duration.inMonths(lhs, rhs) ----
     if fn == "duration.inmonths":
         if len(args_exprs) < 2:
             return "NULL"
 
-        def _get_temporal_lit(expr):
-            if isinstance(expr, ast.FunctionCall):
-                fn_inner = expr.function_name.lower()
-                if fn_inner in ("date", "datetime", "localdatetime", "localtime", "time"):
-                    if not expr.arguments:
-                        return _statement_now(fn_inner, context)[1:-1], fn_inner
-                    if expr.arguments and isinstance(expr.arguments[0], ast.Literal):
-                        return expr.arguments[0].value, fn_inner
-                    folded = _fold_temporal_literal(expr, context)
-                    if folded is not None:
-                        return folded, fn_inner
-            return None, None
-
-        lhs_str, lhs_fn = _get_temporal_lit(args_exprs[0])
-        rhs_str, rhs_fn = _get_temporal_lit(args_exprs[1])
+        lhs_str, lhs_fn = _get_temporal_lit(args_exprs[0], context)
+        rhs_str, rhs_fn = _get_temporal_lit(args_exprs[1], context)
         if lhs_str is not None and rhs_str is not None:
             result = _compute_duration_inmonths(lhs_str, lhs_fn, rhs_str, rhs_fn)
             if result is not None:
                 return f"'{result}'"
-        return "NULL"
+        return _duration_unfolded(fn, args_exprs, lhs_str, lhs_fn, rhs_str, rhs_fn)
 
     # ---- duration.inDays(lhs, rhs) ----
     if fn == "duration.indays":
         if len(args_exprs) < 2:
             return "NULL"
 
-        def _get_temporal_lit(expr):
-            if isinstance(expr, ast.FunctionCall):
-                fn_inner = expr.function_name.lower()
-                if fn_inner in ("date", "datetime", "localdatetime", "localtime", "time"):
-                    if not expr.arguments:
-                        return _statement_now(fn_inner, context)[1:-1], fn_inner
-                    if expr.arguments and isinstance(expr.arguments[0], ast.Literal):
-                        return expr.arguments[0].value, fn_inner
-                    folded = _fold_temporal_literal(expr, context)
-                    if folded is not None:
-                        return folded, fn_inner
-            return None, None
-
-        lhs_str, lhs_fn = _get_temporal_lit(args_exprs[0])
-        rhs_str, rhs_fn = _get_temporal_lit(args_exprs[1])
+        lhs_str, lhs_fn = _get_temporal_lit(args_exprs[0], context)
+        rhs_str, rhs_fn = _get_temporal_lit(args_exprs[1], context)
         if lhs_str is not None and rhs_str is not None:
             result = _compute_duration_indays(lhs_str, lhs_fn, rhs_str, rhs_fn)
             if result is not None:
                 return f"'{result}'"
-        return "NULL"
+        return _duration_unfolded(fn, args_exprs, lhs_str, lhs_fn, rhs_str, rhs_fn)
 
     # ---- duration.inSeconds(lhs, rhs) ----
     if fn == "duration.inseconds":
         if len(args_exprs) < 2:
             return "NULL"
 
-        def _get_temporal_lit(expr):
-            if isinstance(expr, ast.FunctionCall):
-                fn_inner = expr.function_name.lower()
-                if fn_inner in ("date", "datetime", "localdatetime", "localtime", "time"):
-                    if not expr.arguments:
-                        return _statement_now(fn_inner, context)[1:-1], fn_inner
-                    if expr.arguments and isinstance(expr.arguments[0], ast.Literal):
-                        return expr.arguments[0].value, fn_inner
-                    folded = _fold_temporal_literal(expr, context)
-                    if folded is not None:
-                        return folded, fn_inner
-            return None, None
-
-        lhs_str, lhs_fn = _get_temporal_lit(args_exprs[0])
-        rhs_str, rhs_fn = _get_temporal_lit(args_exprs[1])
+        lhs_str, lhs_fn = _get_temporal_lit(args_exprs[0], context)
+        rhs_str, rhs_fn = _get_temporal_lit(args_exprs[1], context)
         if lhs_str is not None and rhs_str is not None:
             result = _compute_duration_inseconds(lhs_str, lhs_fn, rhs_str, rhs_fn)
             if result is not None:
                 return f"'{result}'"
-        return "NULL"
+        return _duration_unfolded(fn, args_exprs, lhs_str, lhs_fn, rhs_str, rhs_fn)
 
     # ---- datetime.fromepoch(seconds, nanoseconds) ----
     if fn == "datetime.fromepoch":
@@ -28669,6 +28818,13 @@ def _eval_temporal_ns_function(fn, args_exprs, context):
         "localtime.truncate",
         "time.truncate",
     ):
+        # a name a WITH bound to a constant temporal is that constructor (4.8.0)
+        args_exprs = [
+            (getattr(context, "with_temporals", None) or {}).get(a.name, a)
+            if isinstance(a, ast.Variable) and not a.is_parameter
+            else a
+            for a in args_exprs
+        ]
         return _eval_truncate(fn, args_exprs)
 
     return None
@@ -29009,6 +29165,20 @@ def _scalar_statistical(fn, args, args_exprs, context):
         else:
             var_name = ""
             alias = ""
+        # 4.8.0: the percentile is a number; a null, a string, a list or a map raised float()'s ValueError / TypeError out
+        # of the translator. (A number outside 0..1 is the UDF's NumberOutOfRange at run time, TCK Aggregation6 [3]-[5].)
+        if len(args_exprs) > 1:
+            _pct = args_exprs[1]
+            if isinstance(_pct, ast.Variable) and _pct.is_parameter and _pct.name in context.input_params:
+                _pv = context.input_params[_pct.name]
+            elif isinstance(_pct, ast.Literal):
+                _pv = _pct.value
+            else:
+                _pv = 0.5
+            if isinstance(_pv, bool) or not isinstance(_pv, (int, float)):
+                raise SyntaxError(
+                    f"InvalidArgumentType: {fn}() takes a number from 0.0 to 1.0 as its percentile, not {_pv!r}"
+                )
         # Resolve the percentile value: if the 2nd arg is a named param, inline it
         # so it doesn't create a stray ? placeholder in where_params without a condition.
         if len(args_exprs) > 1 and isinstance(args_exprs[1], ast.Variable):
@@ -29434,6 +29604,24 @@ def _expr_fn_node_funcs(fn, args_exprs, args, context):
             if elem:
                 return elem  # an element of a collected node list: its JSON's _id (R256: -29 as above)
             context_alias = context.variable_aliases.get(var_name, "")
+            if context.variable_types.get(var_name) == "relationship" and context_alias:
+                # 4.8.0: a relationship's id is its edge_id (an identity column); rdf_edges has no node_id (-29)
+                if context_alias.startswith("Stage"):
+                    col = f"__edge_{var_name}_id"
+                    if f"AS {col}" in " ".join(getattr(context, "stages", [])):
+                        context_alias = f"{context_alias}.{col}"
+                    else:
+                        raise SyntaxError(
+                            f"UnsupportedFunction: {fn}() of a relationship `{var_name}` a WITH passed on without its id"
+                        )
+                elif context_alias.startswith("e"):
+                    context_alias = f"{context_alias}.edge_id"
+                else:
+                    raise SyntaxError(
+                        f"InvalidArgumentType: {fn}() takes a node or a relationship, not the list a variable-length "
+                        f"pattern binds to `{var_name}`"
+                    )
+                return context_alias if fn == "id" else f"CAST({context_alias} AS VARCHAR(64))"
             # a node a WITH passed on is its stage's column of ids, which the argument reads (4.6.0 R295:
             # `MATCH (n) WITH n RETURN id(n)` read Stage1.node_id, -29)
             if context_alias and not context_alias.startswith("Stage"):
@@ -29516,6 +29704,72 @@ def _expr_fn_range(args_exprs):
     except TypeError:
         pass
     return _EMPTY_JSON_ARRAY
+
+
+#: round()'s third argument: how a value on the boundary of the precision rounds (openCypher: functions, mathematical).
+_ROUND_MODES = ("UP", "DOWN", "CEILING", "FLOOR", "HALF_UP", "HALF_DOWN", "HALF_EVEN")
+
+
+def _round_sql(args, args_exprs):
+    """`round(x)`, `round(x, precision)` and `round(x, precision, mode)`: a float, as the one-argument form always was.
+
+    4.8.0: the precision and the mode were dropped (`round(3.14159, 2)` was `ROUND(x, 0)`, 3.0). The default mode,
+    HALF_UP, is ROUND(x, precision). Any other mode scales by 10^precision, rounds as the mode says and scales back, so
+    it needs a literal integer precision and a literal mode name, and `x` named once (a derived table of its own: a
+    marker binds once).
+    """
+    if not args:
+        return "CAST(ROUND(0, 0) AS DOUBLE)"
+    if len(args) > 3:
+        raise SyntaxError("InvalidNumberOfArguments: round() takes a value, a precision and a mode: at most 3 arguments")
+    x = args[0]
+    if len(args) == 1:
+        return f"CAST(ROUND({x}, 0) AS DOUBLE)"
+
+    def _int_literal(e):
+        if isinstance(e, ast.Literal) and isinstance(e.value, int) and not isinstance(e.value, bool):
+            return e.value
+        return None
+
+    prec_e = args_exprs[1]
+    if isinstance(prec_e, ast.Literal) and prec_e.value is not None and _int_literal(prec_e) is None:
+        raise SyntaxError("InvalidArgumentType: round() takes an integer precision")
+    mode = "HALF_UP"
+    if len(args) == 3:
+        mode_e = args_exprs[2]
+        if not (isinstance(mode_e, ast.Literal) and isinstance(mode_e.value, str)):
+            raise SyntaxError("InvalidArgumentType: round() takes its mode as a literal string: " + ", ".join(_ROUND_MODES))
+        mode = mode_e.value.upper()
+        if mode not in _ROUND_MODES:
+            raise SyntaxError(
+                f"InvalidArgumentValue: round() mode '{mode_e.value}' is none of " + ", ".join(_ROUND_MODES)
+            )
+    if mode == "HALF_UP":
+        return f"CAST(ROUND({x}, {args[1]}) AS DOUBLE)"
+    prec = _int_literal(prec_e)
+    if prec is None:
+        raise SyntaxError(f"InvalidArgumentType: round() with the mode {mode} takes a literal integer precision")
+    if abs(prec) > 15:
+        raise SyntaxError(f"NumberOutOfRange: round() with the mode {mode} takes a precision from -15 to 15")
+    scale = f"{10.0 ** prec:.{max(0, -prec)}f}"
+    v = "__rnd.v"
+    a = f"(ABS({v}) * {scale})"
+    if mode == "UP":
+        n = f"SIGN({v}) * CEILING({a})"
+    elif mode == "DOWN":
+        n = f"SIGN({v}) * FLOOR({a})"
+    elif mode == "CEILING":
+        n = f"CEILING({v} * {scale})"
+    elif mode == "FLOOR":
+        n = f"FLOOR({v} * {scale})"
+    elif mode == "HALF_DOWN":
+        n = f"SIGN({v}) * CASE WHEN {a} - FLOOR({a}) > 0.5 THEN FLOOR({a}) + 1 ELSE FLOOR({a}) END"
+    else:  # HALF_EVEN
+        n = (
+            f"SIGN({v}) * CASE WHEN {a} - FLOOR({a}) > 0.5 THEN FLOOR({a}) + 1 WHEN {a} - FLOOR({a}) < 0.5 THEN FLOOR({a}) "
+            f"WHEN MOD(FLOOR({a}), 2) = 0 THEN FLOOR({a}) ELSE FLOOR({a}) + 1 END"
+        )
+    return f"(SELECT CAST(({n}) / {scale} AS DOUBLE) FROM (SELECT CAST({x} AS DOUBLE) AS v) __rnd)"
 
 
 def _expr_fn_list_ops(fn, args, args_exprs):
@@ -29614,7 +29868,7 @@ def _expr_fn_list_ops(fn, args, args_exprs):
             return "1"
         return f"CASE WHEN {args[0]} IS NULL OR {args[0]} = '' OR {args[0]} = '[]' OR {args[0]} = '{{}}' THEN 1 ELSE 0 END"
     if fn == "round":
-        return f"CAST(ROUND({args[0] if args else '0'}, 0) AS DOUBLE)"
+        return _round_sql(args, args_exprs)
     if fn in ("ceil", "floor") and len(args) == 1:
         # openCypher's ceil() and floor() answer a float, as round() does (4.6.0 R308: ceil($x) of 2.5 came back the
         # text '3' under intersystems-irispython 5.4.1, ceil(2.5) the integer 3)
@@ -29639,6 +29893,16 @@ def _expr_function_call(expr, context, segment):
     return sql
 
 
+#: Names the translator accepts (`_PASSTHROUGH_FUNCTION_NAMES`) that no SQL function of IRIS or of IVG is behind: they
+#: were emitted as `TOINTEGERLIST(...)` and failed in IRIS with SQLCODE -359 (4.8.0: a named error at translation).
+_UNIMPLEMENTED_FUNCTIONS = frozenset(
+    {
+        "tobooleanlist", "tointegerlist", "tofloatlist", "tostringlist", "tolist", "valuetype", "point", "distance",
+        "normalize",
+    }
+)
+
+
 def _expr_function_body(expr, context, segment):
     fn = expr.function_name.lower()
 
@@ -29647,6 +29911,27 @@ def _expr_function_body(expr, context, segment):
         result = _eval_temporal_ns_function(fn, expr.arguments, context)
         if result is not None:
             return result
+        base, _, variant = fn.partition(".")
+        if base in ("date", "datetime", "localdatetime", "time", "localtime") and variant in (
+            "statement",
+            "transaction",
+            "realtime",
+        ):
+            # 4.8.0: the clocks are the one statement clock IVG has (it was the bare SQL call DATE.STATEMENT())
+            return translate_expression(ast.FunctionCall(base, expr.arguments), context, segment=segment)
+        if variant == "truncate" and base in ("date", "datetime", "localdatetime", "time", "localtime"):
+            raise SyntaxError(
+                f"UnsupportedFunction: {expr.function_name}() truncates a value known when the query is translated "
+                f"(a unit and a date(...), datetime(...) ... of literal text); a property, a column or a parameter is not "
+                f"truncated by IVG yet"
+            )
+        raise SyntaxError(f"UnknownFunction: Unknown function '{expr.function_name}'")
+
+    if fn in _UNIMPLEMENTED_FUNCTIONS or (fn == "btrim" and len(expr.arguments) != 1):
+        raise SyntaxError(
+            f"UnsupportedFunction: {expr.function_name}() is a Cypher function IVG does not implement"
+            + (" (btrim takes no character set)" if fn == "btrim" else "")
+        )
 
     result = _expr_fn_shortestpath(fn, expr, context)
     if result is not None:
@@ -30634,7 +30919,35 @@ def _expr_references_variable(expr) -> bool:
     return False
 
 
+def _is_star_item(item) -> bool:
+    return isinstance(item.expression, ast.Literal) and item.expression.value == "*"
+
+
+def _expand_return_star(ret, context):
+    """`RETURN *, expr` as the RETURN it means: the star's variables (alphabetical, as a lone `RETURN *` lists them), each
+    as `RETURN name` would project it, in the star's place among the other items (4.8.0: the star was projected as the
+    text '*')."""
+    star_paths = {p for p in context.named_paths if p in (context.path_node_aliases or {})}
+    names = [
+        n
+        for n in sorted(set(context.variable_aliases) | star_paths)
+        if not n.startswith("__") and not n.startswith(_MERGE_PATH_PREFIX)
+        and (n in star_paths or context.variable_aliases.get(n))
+    ]
+    if not names:
+        raise SyntaxError("NoVariablesInScope: RETURN * is not allowed when there are no variables in scope.")
+    items = []
+    for item in ret.items:
+        if _is_star_item(item):
+            items.extend(ast.ReturnItem(expression=ast.Variable(n), alias=None, source_text=n) for n in names)
+        else:
+            items.append(item)
+    return ast.ReturnClause(items=items, distinct=ret.distinct)
+
+
 def translate_return_clause(ret, context):
+    if len(ret.items) > 1 and any(_is_star_item(i) for i in ret.items):
+        ret = _expand_return_star(ret, context)
     # RETURN * — star is parsed as Literal('*') or as a special ReturnStar item.
     is_return_star = (
         len(ret.items) == 1

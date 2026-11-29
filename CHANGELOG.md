@@ -119,6 +119,108 @@ MATCH (c:Entity {uuid: $c})-[:R]-(n:Entity {uuid: i}) RETURN n.uuid` failed with
   index until `BulkLoader.rebuild_all_indices()` runs, as `load_edges` documents; run it after a bulk load so an
   indexed read (a Cypher `MATCH`, a ledger commit that names one of those edges) sees them too.
 
+**Fixed: Cypher functions and expressions**
+
+- **`+` of two string-function results concatenates.** `RETURN left(n.first, 1) + left(n.last, 1)`,
+  `toString(a) + toString(b)`, `trim(a) + trim(b)` and the same with `right`, `ltrim`, `rtrim`, `toUpper`, `toLower`,
+  `upper`, `lower`, `substring` and `replace` answered `0` or a number: the translation was SQL `+`, which IRIS reads
+  as numeric addition (text counts as 0). The translator chose `||` only when an operand was a string literal or
+  another string `+`. A call of any function that always answers a string is now a string operand, so
+  `left('ab', 1) + left('cd', 1)` is `'ac'`, `toString(1) + toString(2)` is `'12'` and `toString(n.a) + 1` is a string.
+  Sums of numbers (`size(a) + size(b)`) are unchanged.
+- **`round(x, precision)` and `round(x, precision, mode)` use the precision and the mode.** `round(3.14159, 2)` answered
+  `3.0`: the translator wrote `ROUND(x, 0)` whatever the call said. The precision (an integer, negative to round left
+  of the point, a parameter allowed) is now the scale of `ROUND`, so `round(3.14159, 2)` is `3.14` and
+  `round(1234.5, -2)` is `1200.0`. `HALF_UP` is the default mode. `UP`, `DOWN`, `CEILING`, `FLOOR`, `HALF_DOWN` and
+  `HALF_EVEN` scale by 10^precision, round as the mode says and scale back; they take a literal integer precision (up
+  to 15 digits) and a literal mode name, and the value is named once in a derived table of its own. A precision that is
+  not an integer, an unknown mode, a mode that is not a string literal or a fourth argument is a named error
+  (`InvalidArgumentType`, `InvalidArgumentValue`, `InvalidNumberOfArguments`, `NumberOutOfRange`). The scaling works
+  on doubles, so a half that a double cannot hold (`2.675`) rounds as the double does.
+- **`duration.between`, `inMonths`, `inDays` and `inSeconds` of a value the query holds answer it; of a value only
+  the row knows, they refuse.** `WITH date('2020-01-01') AS d RETURN duration.between(d, date('2020-02-01'))` and
+  `duration.inDays(a.born, b.born)` translated to `SELECT NULL`: every row answered null whatever it held. Only two
+  literal constructors were folded. A name a WITH bound to a constant temporal constructor (`date`, `datetime`,
+  `localdatetime`, `localtime`, `time` of literal text or a literal map, carried through later WITHs) now folds as the
+  literal does (`P1M` for the example). A property, a column, an UNWIND element or a parameter raises
+  `UnsupportedFunction: duration.between() takes temporal values known when the query is translated`; IVG has no SQL
+  that computes a duration between two stored values yet. A null argument still answers null. The same change stops a
+  temporal constructor that fails to fold from leaving its parameters in the statement's binds.
+- **A list slice takes a variable as its start: `l[i..]`, `l[i..j]`, `l[i .. size(l)]`.** `WITH [1, 2, 3] AS l, 1 AS i
+RETURN l[i..]` raised `Expected IDENTIFIER, got .`: the parser read `i..` as the property access `i.` followed by a
+  dot. A dot that begins `..` (the lexer's DOT DOT, or DOT and a `.5` float) is no longer taken as a property access
+  after a name or a function call, so a name, a property (`n.xs[n.i..n.j]`) or a call (`l[head(l)..]`) can be either
+  bound. The slice translation itself was already there (`l[$s..]`, `l[0..i]` worked).
+- **A list slice bound that can be no integer is a named error.** `[1, 2, 3][..'x']` and `[1, 2, 3][[]..]` raised
+  Python's `ValueError` / `TypeError` out of the translator, and `[true..]`, `[1.5..]` and `[..{a: 1}]` were passed on
+  to SQL. A literal bound that is a string, a list, a map, a boolean or a float raises `InvalidArgumentType: a list
+slice takes integer bounds`. Integers and `null` (a null bound answers null) are unchanged. The openCypher manual
+  does not say what a float bound does; the TCK slices only integers and null.
+- **`FOREACH` over `nodes(p)`, `range()`, a parameter's list or a list of bound nodes runs its body once per element.**
+  The manual's own `MATCH p = (a)-[:R]->(b) FOREACH (n IN nodes(p) | SET n.v = 1)` translated to `SELECT
+None.node_id`: only a literal list was expanded, and any other list ran the body once with the variable unbound.
+  `FOREACH (i IN range(1, 3) | ...)` and `FOREACH (i IN $l | ...)` raised "Undefined variable: i". Now the body is
+  translated once per element, as it always was for a literal list, for: a literal list (a list of bound nodes or
+  relationships, `[a, b]`, binds the loop variable to them); a parameter holding a list; `range(a, b[, step])` of
+  integer literals; and `nodes(p)` / `relationships(p)` of a fixed-length named path. A list only the rows know (a
+  property, a WITH column, `collect()`, an UNWIND element, `nodes(p)` of a variable-length path) raises
+  `UnsupportedClause: FOREACH takes a list known when the query is translated` and writes nothing, in place of the run
+  with the variable unbound.
+- **A `FOREACH` inside a `FOREACH` writes.** `FOREACH (i IN [1, 2] | FOREACH (j IN [1] | CREATE (:P {i: i, j: j})))`
+  translated to no statement: the inner FOREACH was not an updating clause to the translator and was skipped, so the
+  query wrote nothing and said nothing. It is expanded in each outer iteration, with both variables bound.
+- **`id(r)` and `elementId(r)` of a relationship read the relationship's `edge_id`.** `MATCH (a)-[r:KNOWS]->(b) RETURN
+id(r)` translated to `e3.node_id`; `rdf_edges` has no `node_id` column (its key is the identity column `edge_id`), so
+  the statement failed with SQLCODE -29. `id(r)` is now the integer `edge_id` (the same column `WHERE id(r) = 5` already
+  read) and `elementId(r)` is its text, for a directed or an undirected relationship and for one a WITH passed on
+  (`WITH r RETURN id(r)`, also after a grouping). `id()` of the list a variable-length pattern binds is a named
+  `InvalidArgumentType` error instead of SQL that names a column of no table.
+- **`RETURN *, expr` projects the variables and the expression.** `MATCH (n) RETURN *, 1 AS x` answered a column named
+  `___` holding the text `*` beside `x`: only a lone `RETURN *` was expanded. The star is now replaced, where it was
+  written, by the variables in scope (alphabetical, nodes, relationships, paths and the columns a WITH projected, each
+  as `RETURN name` would project it). A name listed twice (`RETURN n, *`) is the usual `ColumnNameConflict`; no
+  variable in scope is `NoVariablesInScope`. A lone `RETURN *` is unchanged. `WITH *, expr` still does not parse.
+- **A subquery with no `RETURN` writes.** `CALL { CREATE (:X) } IN TRANSACTIONS` and `CALL { CREATE (:X) } RETURN 1 AS
+x` translated to `WITH SubQuery0 AS ( SELECT ) ...`, invalid SQL, and the write was never emitted; with an imported
+  variable (`MATCH (a) CALL { WITH a SET a.v = 1 }`) the translator raised "Correlated subquery requires a RETURN
+  clause". A subquery whose body is CREATE, MERGE, SET, REMOVE, DELETE and FOREACH clauses is now translated as those
+  clauses written in the outer query, the outer rows left as they are, so it writes what the same clauses write. `IN
+TRANSACTIONS [OF n ROWS]` runs in the statement's one transaction; the batch size changes nothing. A body that reads
+  (`CALL { MATCH (b) DELETE b }`) would multiply the outer rows and is a named error, `UnsupportedClause: a subquery
+with no RETURN may hold only CREATE, MERGE, SET, REMOVE, DELETE and FOREACH clauses`. A FOREACH as a subquery's only
+  clause parses (it was "Subquery must contain a RETURN clause").
+- **A function name nothing defines is a named Cypher error, not an IRIS error at run time.** `foo.bar(1)`,
+  `date.truncate('month', n.d)`, `toIntegerList(...)`, `valueType(1)`, `point({x: 1, y: 2})` and `date.realtime()` were
+  emitted as bare SQL calls (`FOO.BAR(1)`, `DATE.TRUNCATE(...)`) for IRIS to refuse with SQLCODE -359. Now:
+  `toIntegerOrNull`, `toFloatOrNull`, `toBooleanOrNull` and `toStringOrNull` are `toInteger`, `toFloat`, `toBoolean` and
+  `toString` (those conversions answer null for a value they cannot convert); `btrim(x)` is `trim(x)`; `date.statement()`,
+  `date.transaction()` and `date.realtime()` (and the same on `datetime`, `localdatetime`, `time` and `localtime`) are the
+  statement's clock, as `date()` is; `date.truncate`, `datetime.truncate` and the others fold for a literal value or a name a
+  WITH bound to one (`WITH date('2020-05-17') AS d RETURN date.truncate('month', d)` is `2020-05-01`) and raise
+  `UnsupportedFunction` for a property, a column or a unit only the row knows; an unknown namespaced name raises
+  `UnknownFunction`; `toBooleanList`, `toIntegerList`, `toFloatList`, `toStringList`, `toList`, `valueType`, `point`,
+  `distance`, `normalize` and `btrim` with a character set raise `UnsupportedFunction: <name>() is a Cypher function IVG
+does not implement`. Not changed: `point.distance`, `coll.*`, `string.*` and `graph.*` are unknown names (`UnknownFunction`),
+  and a name of three parts (`apoc.text.join`) is still a parse error.
+- **`count(DISTINCT *)`, `sum(*)` and the other uses of `*` as an argument are syntax errors.** They were emitted as
+  `COUNT(DISTINCT *)` and `SUM(*)`, invalid SQL. `*` is the whole argument of `count(*)` only; elsewhere it raises
+  an `InvalidArgumentType` error that names `count(*)`.
+- **A scalar function called with the wrong number of arguments is an `InvalidNumberOfArguments` error.**
+  `toString(1, 2)` dropped its 2, `abs()` and `substring('a')` became invalid SQL, `coalesce()` and `split('a')`
+  answered NULL, `range(1)` answered `[]`, and `substring()`, `toString()`, `toInteger()`, `toFloat()` and `toBoolean()`
+  raised a Python `IndexError`. Each function now has the signature the manual gives it, and a call that fits none is
+  refused at compile time: `InvalidNumberOfArguments: toString() takes 1 argument, got 2`. The TCK names that error for
+  procedures only, so for functions the manual's signature decides.
+- **`percentileCont(x, $p)` and `percentileDisc(x, $p)` with a `$p` that is no number are an `InvalidArgumentType`
+  error.** A null, a string, a list, a map or a boolean raised Python's `ValueError` or `TypeError` out of the
+  translator. A number outside 0.0 to 1.0 is unchanged: the percentile function raises `NumberOutOfRange` when a row
+  is aggregated (TCK Aggregation6), not at compile time.
+- **A map read by a string subscript reads the map.** `RETURN {a: 1}['a']` and `n.m['a']` were
+  `JSON_ARRAYGET(map, CAST('a' AS INTEGER))`, a list's index read of a map; they are now the entry (a missing key is
+  NULL). `WITH {a: 1} AS m, 'a' AS k RETURN m[k]` was an unconditional type error because the WITH-bound key was read as
+  a list index; it reads the map. A list read by a string key is still the `InvalidArgumentType` error, raised at run
+  time.
+
 ### v4.7.2 (2026-11-29)
 
 Fixes wrong answers, failed writes and setup refusals in 4.7.1, and makes Bolt transactions, the ledger's `verify()`,
