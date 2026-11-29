@@ -29,9 +29,9 @@ def tr(q, params=None):
 # ---------------------------------------------------------------------------
 
 def test_isnan_no_args():
-    """isnan() with no args returns 0."""
-    sql = tr("RETURN isNaN() AS r")
-    assert "0" in sql
+    """4.8.0: isNaN() takes one argument; with none it answered 0 (a silent wrong answer), now InvalidNumberOfArguments."""
+    with pytest.raises(Exception, match="InvalidNumberOfArguments: isNaN\\(\\) takes 1 argument, got 0"):
+        tr("RETURN isNaN() AS r")
 
 
 def test_isnan_with_arg():
@@ -63,9 +63,9 @@ def test_haversin_with_arg():
 
 
 def test_haversin_no_args():
-    """haversin() with no args returns NULL."""
-    sql = tr("RETURN haversin() AS r")
-    assert "NULL" in sql
+    """4.8.0: haversin() takes one argument; with none it answered NULL, now InvalidNumberOfArguments."""
+    with pytest.raises(Exception, match="InvalidNumberOfArguments: haversin\\(\\) takes 1 argument, got 0"):
+        tr("RETURN haversin() AS r")
 
 
 def test_e_function():
