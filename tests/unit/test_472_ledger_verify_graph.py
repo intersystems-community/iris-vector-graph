@@ -426,7 +426,7 @@ def _genesis_source() -> str:
 
 def test_the_genesis_reads_graph_id_of_every_node_label_and_property_and_records_it():
     lines = [ln.strip() for ln in _genesis_source().splitlines()]
-    scans = [ln for ln in lines if ".Run(" in ln and any(t in ln for t in (".nodes ", ".rdf_labels ", ".rdf_props "))]
+    scans = [ln for ln in lines if "..Scan(" in ln and any(t in ln for t in (".nodes\"", ".rdf_labels\"", ".rdf_props\""))]
     assert len(scans) == 3 and all("graph_id" in ln for ln in scans), scans
     recs = [ln for ln in lines if ln.startswith("Do ##class(Graph.KG.LedgerApply).Rec(") and '"node"' in ln]
     assert len(recs) == 3 and all("..GraphOf(" in ln for ln in recs), recs
