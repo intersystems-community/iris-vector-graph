@@ -348,6 +348,62 @@ engine.execute_cypher("MATCH (a {node_id: 'alice'}) RETURN count(a)").rows
 # → [[1]]
 ```
 
+### Syntax from openCypher 25 and GQL
+
+4.8.0 reads these forms. Each is the plain construct it spells, so it answers what the plain form answers, on either
+route. Where IVG cannot answer a form, the error names it (`UnsupportedFeature: ...`, `InvalidArgumentType: ...`)
+and nothing runs.
+
+- **`||`** joins two strings or two lists: `RETURN n.first || ' ' || n.last`, `RETURN n.tags || ['new']`. It binds like
+  `+`. A number, a boolean or a map written beside it (`1 || 2`, `'a' || 1`) is `InvalidArgumentType`: write
+  `toString(1)`. A stored number is not checked, because IVG reads what a property holds when the query runs, not when
+  it is translated.
+- **A trailing `;`** ends the statement. A second statement after it is `MultipleStatements`.
+- **A `WHERE` inside a pattern** is the `WHERE` of its `MATCH`: `MATCH (a:Person WHERE a.born > 1990)-[r:KNOWS WHERE
+r.since > 2010]->(b)`. It is taken in the patterns of `MATCH` and `OPTIONAL MATCH`, not in `CREATE`, `MERGE` or on a
+  variable-length hop.
+- **Label expressions**: `(n:A&B)`, `(n:A|B)`, `(n:!A)`, `(n:%)` (any label), parentheses (`(n:(A|B)&!C)`), the same
+  after `WHERE n:` and on a relationship type (`-[r:KNOWS|LIKES]->`, `-[r:!KNOWS]->`, `-[r:%]->`). Where a pattern
+  writes, in `CREATE` and `MERGE`, only plain names are taken (`A:B`, or `A&B`, which is the same): `!`, `%` and `|` are
+  refused by name (`UnsupportedFeature: label expression`), and so is a label expression in a pattern predicate, an
+  `EXISTS { }` or a pattern comprehension.
+- **The type predicate** `x IS :: INTEGER`, `x IS NOT :: STRING`, `x IS TYPED LIST<INTEGER | STRING>`. It knows
+  `INTEGER`, `FLOAT`, `STRING`, `BOOLEAN`, `LIST`, `LIST<T>`, `MAP`, `NODE`, `RELATIONSHIP`, `PATH`, `NULL`, `ANY`, a
+  union with `|`, and `NOT NULL`. `null` is a member of every type that is not `NOT NULL`, so `n.missing IS :: INTEGER`
+  is true. A stored property is read by the type IRIS recorded: an integer, a double, a boolean or text that spells
+  one, a list, a map. `DATE`, `DATETIME`, `DURATION`, `POINT`, `VECTOR`, `DECIMAL` and `BYTES` are refused by name,
+  because IVG stores no marker for them. `LIST<T>` of a stored property is refused too (a stored list's elements are
+  not typed).
+- **Dynamic labels and property keys**: `MATCH (n:$($label))`, `CREATE (n:$($label))`, `SET n:$($label)`,
+  `REMOVE n:$($label)`, `SET n[$key] = $value`, `RETURN n[$key]`. The name is a string, or a list of strings for a
+  label, held by a `$parameter`, known when the query is translated; a name read from a row
+  (`$(n.label)`, `n[n.k]`) is refused by name. A missing or non-string parameter raises `MissingParameter` or
+  `InvalidArgumentType`.
+- **`COUNT { pattern }` and `COLLECT { MATCH pattern RETURN x }`** over one relationship pattern, with an optional
+  `WHERE` (`RETURN COUNT { (n)-[:KNOWS]->(m) WHERE m.age > 30 }`). They are the pattern comprehension that already
+  worked. A pattern with no relationship, several comma-separated patterns, `DISTINCT`, `WITH`, an aggregate, `ORDER
+BY`, `SKIP` and `LIMIT` inside the braces are refused by name.
+- **A scoped `CALL`**: `CALL (a, b) { ... }` imports `a` and `b`, `CALL () { ... }` none, and `CALL (*) { ... }` every
+  variable in scope. It is `CALL { WITH a, b ... }`. A subquery that reads a variable it did not import fails with
+  `UndefinedVariable`. A column the subquery aggregates comes first, as in [Known issues](KNOWN_ISSUES.md#a-call---subquerys-column-comes-first-whatever-return-says).
+- **A quantifier on one relationship**: `-[:KNOWS]->+(b)` (one or more hops), `->*` (zero or more), `->?` (zero or
+  one), `->{2}`, `->{1,3}`, `->{2,}`, `->{,3}`, and the undirected and left forms (`<-[:KNOWS]-{1,2}`,
+  `-[:KNOWS]-+`). It is the variable-length hop `-[:KNOWS*1..]->`, so an open end stops at the limit `*` has, and
+  the relationship variable is the list of the hops. A quantifier together with `*` on one relationship, or on a
+  parenthesised path pattern (`((a)-[:R]->(b)){1,3}`), is refused by name: IVG answers a quantifier on one
+  relationship only.
+- **`exists((a)-[:R]->())`** is the pattern predicate `(a)-[:R]->()`; `exists(n.prop)` is unchanged.
+- **A `FOREACH` variable in a `SET` value**: `FOREACH (x IN [1, 2, 3] | SET n.v = x)` and `SET n.v = x + 1` run the body
+  once per element, of a list known when the query is translated.
+- **Refused by name**: `OPTIONAL CALL name(...)` of a procedure (`OPTIONAL CALL { ... }` is taken), and a function
+  named with three or more parts (`a.b.c(1)`), because IRIS has no SQL function with such a name; `schema.name(1)` is
+  passed to SQL as it was.
+
+```cypher
+MATCH (a:Person&!Retired WHERE a.born > 1990)-[:KNOWS]->{1,2}(b:(Person|Company))
+RETURN a.name || ' knows ' || b.name AS line, COUNT { (b)-[:KNOWS]->() } AS fans
+```
+
 ### Where a query runs
 
 A read that IVG's native executor supports (a `MATCH` chain from a node's ID, with or without a label, a property or a
