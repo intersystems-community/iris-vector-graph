@@ -37,6 +37,10 @@ Property RejDisabled As %Integer [ InitialExpression = 0, SqlFieldName = rej_dis
 
 Property RejLockTimeout As %Integer [ InitialExpression = 0, SqlFieldName = rej_lock_timeout ];
 
+/// Spec 265 FR-038: commits that changed nothing and so created no revision, counted apart from commits_ok. A row
+/// written before 4.8.0 holds NULL until the first one is counted.
+Property UnchangedCommits As %Integer [ InitialExpression = 0, SqlFieldName = unchanged_commits ];
+
 Property LastVerifyMs As %Integer [ SqlFieldName = last_verify_ms ];
 
 Property LastVerifyResult As %String(MAXLEN = 32) [ SqlFieldName = last_verify_result ];
@@ -95,6 +99,7 @@ ClassMethod PropertyFor(pKind As %String) As %String
     Set tMap("rej_unknown_head") = "RejUnknownHead"
     Set tMap("rej_idem_conflict") = "RejIdemConflict"
     Set tMap("replays_idem") = "ReplaysIdem"
+    Set tMap("unchanged_commits") = "UnchangedCommits"
     Set tMap("rej_failed_op") = "RejFailedOp"
     Set tMap("rej_strict_block") = "RejStrictBlock"
     Set tMap("rej_size_limit") = "RejSizeLimit"

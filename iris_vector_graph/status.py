@@ -117,6 +117,7 @@ class LedgerStatus:
     head_id: Optional[str] = None
     commits_ok: int = 0
     replays_idem: int = 0
+    unchanged_commits: int = 0
     rejections: Dict[str, int] = field(default_factory=dict)
     last_verify_ms: Optional[int] = None
     last_verify_result: Optional[str] = None
@@ -129,6 +130,7 @@ class LedgerStatus:
             "head_id": self.head_id,
             "commits_ok": self.commits_ok,
             "replays_idem": self.replays_idem,
+            "unchanged_commits": self.unchanged_commits,
             "rejections": dict(self.rejections),
             "last_verify_ms": self.last_verify_ms,
             "last_verify_result": self.last_verify_result,

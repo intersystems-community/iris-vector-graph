@@ -569,6 +569,7 @@ ClassMethod CommitInTxn(pPayload As %String, pMetaJson As %String, ByRef pBump A
 
     // 3b. Spec 265 FR-006: a ledger written before 4.8.0 is sealed once, here, in this transaction, so the changeset
     // below is chained. expected_head was checked against the head the caller saw; the seal then moves it by one.
+    Set tSealed = 0, tCallerHeadSeq = tHeadSeq
     If ##class(Graph.KG.LedgerChain).NeedsSeal() {
         Set tErr = ##class(Graph.KG.LedgerChain).SealInLock("system:ledger-seal", .tSealed)
         If tErr '= "" Return tErr
@@ -590,6 +591,15 @@ ClassMethod CommitInTxn(pPayload As %String, pMetaJson As %String, ByRef pBump A
         Set pBump = "rej_failed_op"
         Return tErr
     }
+    // Spec 265 story 6 (FR-035, FR-036, FR-039): a changeset every operation of which left the graph as it was wrote
+    // no record. It is judged here, against the head this transaction holds the lock on, and it creates nothing: no
+    // revision, no idempotency binding, no chain or state-root entry. pOk stays 0, so Commit rolls the transaction
+    // back, which also takes back what the operations did without recording it (a statement identity assigned to a
+    // relationship the ledger had not yet named) and a seal made above. The answer is the head the caller saw.
+    If (tKind = "changeset") && (+tRecords = 0) && (tCallerHeadSeq > 0) {
+        Set pBump = "unchanged_commits"
+        Return ..UnchangedResponse(tCallerHeadSeq, tSealed)
+    }
     // Spec 256 Decision 3: while a redaction runs, nothing may be written into its target.
     If $Data(^IVG.Ledger("redacting")) {
         Set tErr = ##class(Graph.KG.LedgerRedact).BlocksCommit(.tRecords)
@@ -604,6 +614,26 @@ ClassMethod CommitInTxn(pPayload As %String, pMetaJson As %String, ByRef pBump A
     If tKey '= "" Set ^IVG.Ledger("idem", tKey) = $ListBuild(tSeq, tFp)
     Set pOk = 1
     Return ..RevisionResponse(tSeq, 0, tStmtIds)
+}
+
+/// The answer to a commit that changed nothing (spec 265 FR-035): the head as the caller saw it, flagged unchanged. When
+/// a seal was made in the same transaction (pSealed), the transaction is rolled back with it, so the head's chain
+/// hash and root are not reported: the seal they came from does not exist afterwards.
+ClassMethod UnchangedResponse(pSeq As %Integer, pSealed As %Boolean) As %String
+{
+    Set tRev = ..RevisionObj(pSeq)
+    If '$IsObject(tRev) Return ..Err("inconsistent", "revision row missing for seq " _ pSeq)
+    If pSealed {
+        Do tRev.%Set("chain_hash", "", "null")
+        Do tRev.%Set("state_root", "", "null")
+    }
+    Set tObj = {}
+    Do tObj.%Set("ok", 1, "boolean")
+    Do tObj.%Set("revision", tRev)
+    Do tObj.%Set("replayed", 0, "boolean")
+    Do tObj.%Set("unchanged", 1, "boolean")
+    Do tObj.%Set("stmt_ids", {})
+    Return tObj.%ToJSON()
 }
 
 /// Write mutation records, the LedgerRevision row, head pointer and id maps, and bump
