@@ -153,7 +153,7 @@ predicate, object, graph and qualifiers; `graph` is `null` for the default graph
 Keys are sorted, separators are compact, non-ASCII text is written as it is, the file is UTF-8 without a byte-order
 mark, and every line ends in `\n` on every operating system. A `rel` line has no `stmt_id`: the ledger's counter
 differs between ledgers, and the subject, predicate, object and graph identify a relationship. The header names the
-format and its version (1) and holds nothing else. `import_graph_ndjson` reads the header without a warning and
+format and its version (1, or 2 when the graph holds an item that could not be read) and holds nothing else. `import_graph_ndjson` reads the header without a warning and
 counts it nowhere. It raises `ValueError`, before writing anything, for a header of another format or a version it does not read. A
 file with no header, as older IVG wrote, imports as before, and so does a `stmt_id` on a `rel` line (it is ignored).
 

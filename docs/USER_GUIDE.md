@@ -1161,6 +1161,23 @@ the ledger head stays locked, so another connection's `commit` waits and then ra
 - **Retries.** Committing the same actor and operations again returns the first revision with `replayed=True`.
 - **Missing endpoints.** A relationship whose endpoint does not exist fails the commit with `NodeNotFoundError`;
   `Changeset(auto_stub_missing_nodes=True)` creates the missing nodes instead.
+- **Could not look.** When a source could not be read, say so instead of leaving the item out or writing an empty
+  value: `cs.mark_property_unreadable(node_id, key, reason, detail=None)`, and the same for
+  `mark_labels_unreadable`, `mark_node_unreadable`, `mark_relationship_unreadable(source, type, target, reason)` and
+  `mark_qualifier_unreadable(ref, key, reason)`. `reason` is `error`, `timeout`, `refused` or `unavailable`
+  (`iris_vector_graph.ledger.UNREADABLE_REASONS`); `detail` is free text for a person. The reconstruction holds the
+  item as `iris_vector_graph.ledger.state_root.UNREADABLE`, never as absent and never as `""`, and the state root tells
+  the three apart; two items that could not be read for different reasons have the same root, because the reason is
+  not state (the reason and the detail are in the record, which the chain covers). A plain read of the live tables
+  shows the item as absent, since they hold values only; `ledger.unreadable_items()` lists what is unreadable now, with
+  the revision that marked it. A later `set_property`, `remove_property`, `upsert_node` (which resolves a node or a
+  label set), `create_relationship`, `delete_relationship`, `set_qualifier` or `remove_qualifier` on the item resolves
+  it, and the record says so (`prior_unreadable`); history keeps the mark. Marking an item that is already unreadable
+  records nothing. A node with live relationships cannot be marked, and an operation on a node that could not be read
+  is refused with `node_unreadable` until it is stated again. `verify()` reports `equal` when the store shows an
+  unreadable item as absent, and a divergence when it holds a value there. `mark_unreadable` needs the 4.8.0 classes:
+  run `initialize_schema()` once in each namespace. Not covered: redaction of a record that names a relationship that
+  could not be read, and a diff or an as-of read of such an item.
 - **Reading the past.** `ledger.reconstruct(revision_id)` returns the graph as of a revision, and
   `ledger.export_reconstruction(revision_id, path)` writes it as NDJSON for `import_graph_ndjson`.
 - **Writes outside the ledger.** `create_node`, `create_edge` and the other methods still work with the ledger on.
@@ -1249,7 +1266,11 @@ The file holds a graph, not its history, so it has no revision id, time or actor
 `stmt_id` (the ledger's own counter, which differs between ledgers): a relationship is identified by its subject,
 predicate, object and graph. The summary's `nodes` and `rels` leave the header out. `import_graph_ndjson` reads the
 file, and reads the files older IVG wrote, which have no header and a `stmt_id` on each relationship. A header whose
-version it does not know, or a header of another format, raises `ValueError`, naming it, before it writes anything. The line shapes are in
+version it does not know, or a header of another format, raises `ValueError`, naming it, before it writes anything.
+A graph that holds an item that could not be read (see "Could not look" above) writes version 2, with
+`{"unreadable":true}` where the value, the label set, the node or the relationship would be; `import_graph_ndjson`
+reads version 1 only and refuses a version 2 file the same way, because the tables cannot hold "could not be read".
+A graph with no such item still writes version 1. The line shapes are in
 [Data formats](setup/DATA_FORMATS.md#3-ndjson).
 
 ---
