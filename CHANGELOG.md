@@ -2,6 +2,24 @@
 
 # Changelog
 
+### Unreleased
+
+**Fixed: Cypher**
+
+- **`SET n += <map>` takes a map that is not a literal or a parameter.** `UNWIND $rows AS row MATCH (n {id: row.id})
+SET n += row.props`, `WITH {a: 1} AS m MATCH (n) SET n += m` and the same on a relationship (`SET r += row.props`,
+  `WITH r, {a: 1} AS m SET r += m`) raised "SET n += takes a map literal or a map parameter"; only a map literal, a
+  parameter and the whole UNWIND row (`SET n += row`) were read as a map. The map is known before the query runs in
+  each of these shapes, so it is read as a parameter's map is: a property of an UNWIND row (`row.props`, `row.o.props`),
+  a name a WITH bound to a map literal or a map parameter (carried through later WITHs, forgotten when one does not
+  project it), a key of a map parameter (`$m.inner`). Its keys are set, the node's or relationship's other keys stay,
+  a key mapped to null is removed, and a null map (`row.props` absent) changes nothing. A right side that is not a map
+  (`row.props` holding `5`) raises "SET n += takes a map literal or a map parameter: 5 is not a map" and writes
+  nothing; a map read from the graph (`SET n += properties(m)`) still raises, with the reason named. The same maps
+  work in `MERGE ... ON CREATE SET` / `ON MATCH SET` and in `SET n = <map>`. The literal and parameter forms translate
+  to the same statements as 4.7.2. Not covered: `UNWIND $rows AS row WITH row MATCH ... SET n += row.props` (the
+  UNWIND row passed through a WITH) still raises.
+
 ### v4.7.2 (2026-11-29)
 
 Fixes wrong answers, failed writes and setup refusals in 4.7.1, and makes Bolt transactions, the ledger's `verify()`,

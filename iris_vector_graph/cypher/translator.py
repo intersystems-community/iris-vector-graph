@@ -13442,16 +13442,104 @@ def _check_property_value_type(expr, context, prop_name: str) -> None:
 _QUALIFIERS_OR_EMPTY = "COALESCE(qualifiers, CAST('{}'  AS VARCHAR(256)))"
 
 
-def _set_map_entries(value, context):
-    """The (key, value expression) pairs of a SET map: a map literal's, or a `$map` parameter's as literals.
+def _resolve_set_value(value, context):
+    """`value` with a name a WITH bound to a constant (`WITH {a: 1} AS m`) put back as that constant."""
+    consts = getattr(context, "with_constants", None) or {}
+    if isinstance(value, ast.Variable):
+        return value if value.is_parameter else consts.get(value.name, value)
+    if isinstance(value, (ast.PropertyAccessExpression, ast.PropertyReference)):
+        # `row.o.props`, `m.inner`: a key of a constant map; a missing key, or a key of null, is null
+        if isinstance(value, ast.PropertyReference):
+            if value.variable not in consts:
+                return value
+            value = ast.PropertyAccessExpression(ast.Variable(value.variable), value.property_name)
+        base = _resolve_set_value(value.expression, context)
+        if isinstance(base, ast.Variable) and isinstance(context.input_params.get(base.name), dict):
+            base = ast.Literal(context.input_params[base.name])
+        if isinstance(base, ast.MapLiteral):
+            return _resolve_set_value(base.entries.get(value.property_name, ast.Literal(None)), context)
+        if isinstance(base, ast.Literal) and isinstance(base.value, dict):
+            return ast.Literal(_extract_literal_value(base.value.get(value.property_name)))
+        if isinstance(base, ast.Literal) and base.value is None:
+            return base
+    return value
 
-    None when `value` is neither (a variable, an expression, a parameter that is not a map).
+
+def _is_set_constant(node, context) -> bool:
+    """True when `node` is known before the query runs, as a SET map must be: a literal or parameter, a map or list of
+    them, or a name a WITH bound to one."""
+    if isinstance(node, ast.Literal):
+        return not isinstance(node.value, (list, dict)) or _is_set_constant(node.value, context)
+    if isinstance(node, ast.MapLiteral):
+        return all(_is_set_constant(v, context) for v in node.entries.values())
+    if isinstance(node, (list, tuple)):
+        return all(_is_set_constant(v, context) for v in node)
+    if isinstance(node, dict):
+        return all(_is_set_constant(v, context) for v in node.values())
+    if isinstance(node, ast.Variable):
+        return node.is_parameter or node.name in (getattr(context, "with_constants", None) or {})
+    return node is None or isinstance(node, (bool, int, float, str))
+
+
+def _track_with_constants(with_clause, context) -> None:
+    """After a WITH, the names it binds to a constant (`WITH {a: 1} AS m`, `WITH $p AS m`, `WITH m AS k`), which a
+    later `SET n += m` reads as the map (4.8.0); a name the WITH does not project, or binds to anything else, is
+    forgotten."""
+    old = getattr(context, "with_constants", None) or {}
+    new = {}
+    for item in with_clause.items:
+        ex = item.expression
+        name = item.alias or (ex.name if isinstance(ex, ast.Variable) else None)
+        if name is None or not _is_set_constant(ex, context):
+            continue
+        if isinstance(ex, ast.Variable) and not ex.is_parameter:
+            new[name] = old[ex.name]
+        else:
+            new[name] = _resolve_set_value(ex, context)
+    context.with_constants = new
+
+
+def _dict_entries(d):
+    return [(k, ast.Literal(_extract_literal_value(v))) for k, v in d.items()]
+
+
+def _set_map_entries(value, context):
+    """The (key, value expression) pairs of a SET map: a map literal's, a `$map` parameter's as literals, the map a
+    name holds that a WITH bound (`WITH {a: 1} AS m`) or an UNWIND row held (`SET n += row.props`, a literal dict by
+    the time it reaches here), and none for a null (`SET n += null` changes nothing).
+
+    None when `value` is none of these (a value that is not a map, or read from the graph).
     """
+    value = _resolve_set_value(value, context)
     if isinstance(value, ast.MapLiteral):
         return list(value.entries.items())
     if isinstance(value, ast.Variable) and isinstance(context.input_params.get(value.name), dict):
         return [(k, ast.Literal(v)) for k, v in context.input_params[value.name].items()]
+    if isinstance(value, ast.Literal):
+        if isinstance(value.value, dict):
+            return _dict_entries(value.value)
+        if value.value is None:
+            return []
     return None
+
+
+def _set_map_error(var, op, value, context) -> SyntaxError:
+    """The error `SET var op value` raises when `value` gave no map: what it is, when known, else why it is not read."""
+    value = _resolve_set_value(value, context)
+    prefix = f"SET {var} {op} takes a map literal or a map parameter"
+    if isinstance(value, ast.Variable) and value.is_parameter and value.name in context.input_params:
+        held = context.input_params[value.name]
+        return SyntaxError(f"{prefix}: the parameter ${value.name} is not a map ({type(held).__name__})")
+    if isinstance(value, ast.Literal):
+        return SyntaxError(f"{prefix}: {_expr_to_cypher_text(value)} is not a map")
+    try:
+        text = _expr_to_cypher_text(value)
+    except Exception:  # only the wording of the message depends on it
+        text = type(value).__name__
+    return SyntaxError(
+        f"{prefix}, or a name a WITH bound to one, or a property of an UNWIND row that holds one, known before the "
+        f"query runs: `{text}` is not known before the query runs"
+    )
 
 
 def _set_target_edge_id(var, alias, context):
@@ -13909,9 +13997,7 @@ def translate_set_clause(set_cl, context, metadata):
             alias = context.variable_aliases.get(var)
             if entries is None:
                 # `SET n = $m` reached the label branch below and added a label spelling the parameter
-                raise SyntaxError(
-                    f"SET {var} {'+=' if item.merge else '='} takes a map literal or a map parameter"
-                )
+                raise _set_map_error(var, "+=" if item.merge else "=", item.value, context)
             edge_id = _set_target_edge_id(var, alias, context)
             if edge_id is not None:
                 _set_rel_map(context, edge_id, entries, replace=not item.merge, var=var)
@@ -31074,6 +31160,8 @@ def translate_with_clause(with_clause, context):
         _wvk = getattr(context, "with_value_kinds", {})
         for _name in [n for n in _wvk if n not in _projected]:
             del _wvk[_name]
+    if not with_clause.star:
+        _track_with_constants(with_clause, context)
     if with_clause.star:
         for var, alias in context.variable_aliases.items():
             if alias.startswith("e"):
