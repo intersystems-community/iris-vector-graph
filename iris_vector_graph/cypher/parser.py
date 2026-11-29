@@ -515,7 +515,7 @@ class Parser:
             inner_return = self.parse_return_clause()
 
         has_updating = any(
-            isinstance(c, ast.UpdatingClause)
+            isinstance(c, (ast.UpdatingClause, ast.ForeachClause))
             for part in inner_parts
             for c in part.clauses
         )

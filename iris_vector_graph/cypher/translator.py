@@ -5197,7 +5197,10 @@ def _tts_process_parts(cypher_query, context, metadata):
                     translate_unwind_clause(clause, context)
                     context.optional_match_new_aliases = set()
                 elif isinstance(clause, ast.SubqueryCall):
-                    translate_subquery_call(clause, context, metadata)
+                    if clause.inner_query.return_clause is None:
+                        is_transactional = _translate_unit_subquery(clause, context, metadata) or is_transactional
+                    else:
+                        translate_subquery_call(clause, context, metadata)
                     context.optional_match_new_aliases = set()
                 elif isinstance(clause, ast.ForeachClause):
                     is_transactional = (
@@ -14977,6 +14980,43 @@ def _subquery_uncorrelated(subquery, inner, context, metadata):
             if alias:
                 context.variable_aliases[alias] = cte_name
                 context.scalar_variables.add(alias)
+
+
+def _translate_unit_subquery(subquery: ast.SubqueryCall, context: TranslationContext, metadata) -> bool:
+    """`CALL { CREATE ... }`, `CALL { WITH a SET a.x = 1 } IN TRANSACTIONS`: a subquery with no RETURN, which writes and
+    leaves the outer rows as they are. Its writes are translated in the outer query, as the same clauses written there
+    are (4.8.0: it translated to `WITH SubQuery0 AS ( SELECT )`, invalid SQL, or raised "requires a RETURN clause").
+    Only a body of writing clauses (CREATE, MERGE, SET, REMOVE, DELETE, FOREACH) is: a body that reads would multiply
+    the outer rows, so it is a named error. IN TRANSACTIONS runs in the statement's one transaction; its batch size
+    changes nothing."""
+    inner = subquery.inner_query
+    parts = inner.query_parts
+    clauses = [c for part in parts for c in part.clauses]
+    plain = (
+        len(parts) == 1
+        and parts[0].with_clause is None
+        and parts[0].procedure_call is None
+        and inner.procedure_call is None
+        and not inner.union_queries
+        and not inner.subsequent_queries
+        and inner.graph_context is None
+        and clauses
+        and all(isinstance(c, (ast.UpdatingClause, ast.ForeachClause)) for c in clauses)
+    )
+    if not plain:
+        raise SyntaxError(
+            "UnsupportedClause: a subquery with no RETURN may hold only CREATE, MERGE, SET, REMOVE, DELETE and FOREACH "
+            "clauses in IVG; add a RETURN, or write the reading clauses in the outer query"
+        )
+    for var in subquery.import_variables:
+        if var not in context.variable_aliases:
+            raise ValueError(f"Imported variable '{var}' is not defined in outer scope")
+    for clause in clauses:
+        if isinstance(clause, ast.ForeachClause):
+            _to_sql_handle_foreach(clause, context, metadata)
+        else:
+            translate_updating_clause(clause, context, metadata)
+    return True
 
 
 def translate_subquery_call(subquery: ast.SubqueryCall, context: TranslationContext, metadata):

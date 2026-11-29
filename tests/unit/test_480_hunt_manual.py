@@ -56,15 +56,6 @@ def _translates_or_clean_error(query, params=None):
         return None
 
 
-@pytest.mark.xfail(strict=True, reason="m06")
-def test_480_m06_unit_subquery_translates_to_invalid_sql():
-    """clauses/call-subquery: `CALL { CREATE (:X) }` (a subquery with no RETURN) emits `WITH SubQuery0 AS ( SELECT )`."""
-    for q in ("CALL { CREATE (:X) } IN TRANSACTIONS", "CALL { CREATE (:X) } RETURN 1 AS x"):
-        sql = _translates_or_clean_error(q)
-        if sql is not None:
-            assert not re.search(r"SELECT\s*\)", sql), sql
-
-
 @pytest.mark.xfail(strict=True, reason="m09")
 def test_480_m09_temporal_truncate_with_a_non_literal_is_a_bare_sql_call():
     """functions/temporal-instant: `date.truncate('month', n.d)` emits DATE.TRUNCATE(...), which IRIS does not have."""

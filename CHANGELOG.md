@@ -98,6 +98,15 @@ id(r)` translated to `e3.node_id`; `rdf_edges` has no `node_id` column (its key 
   written, by the variables in scope (alphabetical, nodes, relationships, paths and the columns a WITH projected, each
   as `RETURN name` would project it). A name listed twice (`RETURN n, *`) is the usual `ColumnNameConflict`; no
   variable in scope is `NoVariablesInScope`. A lone `RETURN *` is unchanged. `WITH *, expr` still does not parse.
+- **A subquery with no `RETURN` writes.** `CALL { CREATE (:X) } IN TRANSACTIONS` and `CALL { CREATE (:X) } RETURN 1 AS
+x` translated to `WITH SubQuery0 AS ( SELECT ) ...`, invalid SQL, and the write was never emitted; with an imported
+  variable (`MATCH (a) CALL { WITH a SET a.v = 1 }`) the translator raised "Correlated subquery requires a RETURN
+  clause". A subquery whose body is CREATE, MERGE, SET, REMOVE, DELETE and FOREACH clauses is now translated as those
+  clauses written in the outer query, the outer rows left as they are, so it writes what the same clauses write. `IN
+TRANSACTIONS [OF n ROWS]` runs in the statement's one transaction; the batch size changes nothing. A body that reads
+  (`CALL { MATCH (b) DELETE b }`) would multiply the outer rows and is a named error, `UnsupportedClause: a subquery
+with no RETURN may hold only CREATE, MERGE, SET, REMOVE, DELETE and FOREACH clauses`. A FOREACH as a subquery's only
+  clause parses (it was "Subquery must contain a RETURN clause").
 
 ### v4.7.2 (2026-11-29)
 

@@ -218,3 +218,17 @@ def test_480_m03_return_star_with_an_expression(engines, chain, route):
     assert len(res.rows) == 1 and res.rows[0][-2:] == ["g:a", 1], res.rows
     assert len(res.rows[0]) == 3, res.rows  # the node n, nid and x; no '*' column
     assert "*" not in res.rows[0], res.rows
+
+
+# --- m06: a subquery with no RETURN ----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_480_m06_unit_subquery_writes(engines, chain, route):
+    e = engines[route]
+    ns463.rows(e, "CALL { CREATE (:T480H {i: 1}) } IN TRANSACTIONS")
+    ns463.rows(e, "CALL { CREATE (:T480H {i: 2}) } IN TRANSACTIONS OF 10 ROWS")
+    assert ns463.rows(e, "CALL { CREATE (:T480H {i: 3}) } RETURN 1 AS x") == [[1]]
+    ns463.rows(e, "MATCH (n:T480G {id: 'g:a'}) CALL { WITH n SET n.v = 5 } RETURN n.id")
+    assert ns463.rows(chain, "MATCH (n:T480H) RETURN n.i ORDER BY n.i") == [[1], [2], [3]]
+    assert ns463.rows(chain, "MATCH (n:T480G {id: 'g:a'}) RETURN n.v") == [[5]]
