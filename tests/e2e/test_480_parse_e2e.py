@@ -60,24 +60,64 @@ def _typed(rows):
 def test_a_reserved_word_is_a_property_key(engs, route):
     """`n.end`, `n.order`, `n.limit`, `n.match` are written, read, filtered on and removed like any key."""
     e = engs[route]
-    _run(e, "CREATE (:PF {id: 'a', name: 'x'}), (:PF {id: 'b', name: 'y'})")
-    _run(e, "MATCH (n:PF {id: 'a'}) SET n.end = 5, n.order = 'o', n.limit = 1.5, n.match = true")
-    assert _typed(_run(e, "MATCH (n:PF {id: 'a'}) RETURN n.end, n.order, n.limit, n.match")) == _typed(
+    _run(e, "CREATE (:PF {k: 'a', name: 'x'}), (:PF {k: 'b', name: 'y'})")
+    _run(e, "MATCH (n:PF {k: 'a'}) SET n.end = 5, n.order = 'o', n.limit = 1.5, n.match = true")
+    assert _typed(_run(e, "MATCH (n:PF {k: 'a'}) RETURN n.end, n.order, n.limit, n.match")) == _typed(
         [[5, "o", 1.5, True]]
     )
-    assert _run(e, "MATCH (n:PF) WHERE n.end = 5 RETURN n.id") == [["a"]]
-    assert _run(e, "MATCH (n:PF) RETURN n.id, n.end ORDER BY n.id") == [["a", 5], ["b", None]]
-    _run(e, "MATCH (n:PF {id: 'a'}) SET n.end = n.end + 1")
-    assert _run(e, "MATCH (n:PF {id: 'a'}) RETURN n.end") == [[6]]
-    _run(e, "MATCH (n:PF {id: 'a'}) REMOVE n.end")
-    assert _run(e, "MATCH (n:PF {id: 'a'}) RETURN n.end, n.order") == [[None, "o"]]
+    assert _run(e, "MATCH (n:PF) WHERE n.end = 5 RETURN n.k") == [["a"]]
+    assert _run(e, "MATCH (n:PF) RETURN n.k, n.end ORDER BY n.k") == [["a", 5], ["b", None]]
+    _run(e, "MATCH (n:PF {k: 'a'}) SET n.end = n.end + 1")
+    assert _run(e, "MATCH (n:PF {k: 'a'}) RETURN n.end") == [[6]]
+    _run(e, "MATCH (n:PF {k: 'a'}) REMOVE n.end")
+    assert _run(e, "MATCH (n:PF {k: 'a'}) RETURN n.end, n.order") == [[None, "o"]]
 
 
 @pytest.mark.parametrize("route", ns463.ROUTES)
 def test_a_reserved_word_key_of_a_relationship_a_map_and_a_projection(engs, route):
     e = engs[route]
-    _run(e, "CREATE (:PF {id: 'a', `in`: 3})-[:PFR {`is`: 7}]->(:PF {id: 'b'})")
-    assert _run(e, "MATCH (:PF {id: 'a'})-[r:PFR]->() RETURN r.is") == [[7]]
-    assert _run(e, "MATCH (n:PF {id: 'a'}) RETURN n.in") == [[3]]
+    _run(e, "CREATE (:PF {k: 'a', `in`: 3})-[:PFR {`is`: 7}]->(:PF {k: 'b'})")
+    assert _run(e, "MATCH (:PF {k: 'a'})-[r:PFR]->() RETURN r.is") == [[7]]
+    assert _run(e, "MATCH (n:PF {k: 'a'}) RETURN n.in") == [[3]]
     assert _run(e, "RETURN {end: 1, a: 2}.end") == [[1]]
-    assert _run(e, "MATCH (n:PF {id: 'a'}) RETURN n {.in, .id}") == [[{"in": 3, "id": "a"}]]
+    assert _run(e, "MATCH (n:PF {k: 'a'}) RETURN n {.in, .k}") == [[{"in": 3, "k": "a"}]]
+
+
+# --- map-projection ------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_a_map_projection_reads_selectors_values_and_variables(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (:PF {k: 'a', name: 'x', n: 3}), (:PF {k: 'b'})")
+    assert _run(e, "MATCH (n:PF {k: 'a'}) RETURN n {.name, .n}") == [[{"name": "x", "n": 3}]]
+    assert _run(e, "MATCH (n:PF {k: 'a'}) RETURN n {.name, extra: 1 + 1, s: 'v', flag: true}") == [
+        [{"name": "x", "extra": 2, "s": "v", "flag": True}]
+    ]
+    assert _run(e, "MATCH (n:PF {k: 'a'}) WITH n, 7 AS seven RETURN n {.name, seven}") == [
+        [{"name": "x", "seven": 7}]
+    ]
+    assert _run(e, "MATCH (n:PF {k: 'a'}) RETURN n {.name, k: n.n * 2}") == [[{"name": "x", "k": 6}]]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_a_map_projection_of_every_property(engs, route):
+    """`.*` is every property of the node; an entry after it adds a key or overrides one."""
+    e = engs[route]
+    _run(e, "CREATE (:PF {k: 'a', name: 'x', n: 3}), (:PF {k: 'b'})")
+    assert _run(e, "MATCH (n:PF {k: 'a'}) RETURN n {.*}") == [[{"k": "a", "name": "x", "n": 3}]]
+    assert _run(e, "MATCH (n:PF {k: 'a'}) RETURN n {.*, extra: 'e'}") == [
+        [{"k": "a", "name": "x", "n": 3, "extra": "e"}]
+    ]
+    assert _run(e, "MATCH (n:PF {k: 'a'}) RETURN n {.*, n: 99}") == [[{"k": "a", "name": "x", "n": 99}]]
+    # a node with one property: the star adds that one key and no stray comma
+    assert _run(e, "MATCH (n:PF {k: 'b'}) RETURN n {.*, k: 1}") == [[{"k": "b", "k": 1}]]
+    assert _run(e, "MATCH (n:PF {k: 'a'}) WITH n {.*} AS m RETURN m.name") == [["x"]]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_a_map_projection_of_a_relationship(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (:PF {k: 'a'})-[:PFR {w: 2, kind: 'k'}]->(:PF {k: 'b'})")
+    assert _run(e, "MATCH ()-[r:PFR]->() RETURN r {.w, tag: 't'}") == [[{"w": 2, "tag": "t"}]]
+    assert _run(e, "MATCH ()-[r:PFR]->() RETURN r {.*}") == [[{"w": 2, "kind": "k"}]]

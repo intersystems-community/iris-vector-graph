@@ -154,20 +154,6 @@
   "note": ""
  },
  {
-  "id": "map-projection",
-  "kind": "root-cause",
-  "classification": "parse error",
-  "rank": 11,
-  "stage": "PARSE",
-  "message": "Expected \\}, got :|Expected IDENTIFIER, got \\*|Expected EOF, got \\{",
-  "query": "\\w\\s*\\{",
-  "tier": null,
-  "ext": false,
-  "title": "Map projection other than `n {.a, .b}`: `n {.*}`, `n {a: expr}`, `n {x}` (a bare variable)",
-  "witness": "MATCH (n) RETURN n {.*}",
-  "note": ""
- },
- {
   "id": "set-computed-from-with-scalar",
   "kind": "root-cause",
   "classification": "unknown-variable-or-type-conflict",

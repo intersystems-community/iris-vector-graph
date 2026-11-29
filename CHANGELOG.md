@@ -34,6 +34,14 @@ SET n += row.props`, `WITH {a: 1} AS m MATCH (n) SET n += m` and the same on a r
   or `with_kw` did not parse. `WHERE n.ends WITH n RETURN n` reads `ends` as a key and `WITH` as a clause, not as
   `ENDS WITH`.
 
+- **Map projections take `.*`, `key: value` and a variable.** `RETURN n {.*}`, `n {.a, b: 1}` and `n {x}` raised
+  "Expected }, got :" or "Expected EOF, got {"; only `.property` selectors parsed, and a bare name was read as a
+  property, not as the variable. All four openCypher elements now work, mixed in one projection and on a node or a
+  relationship: `.k` (the property), `.*` (every property, as `properties(n)` reads them), `k: expr` (any word is a
+  key; the value is spelled as a map literal's is) and `x` (the key `x` with the variable's value). A later entry
+  overrides an earlier key. `n {x}` now answers the value of the variable `x` (it read a property named `x`); a
+  malformed element (`n {1}`, `n {a:}`) is still a syntax error.
+
 **Fixed: the revision ledger**
 
 - **A ledger enabled over edges that `BulkLoader.load_edges` wrote verifies `equal` when nobody has touched it.**

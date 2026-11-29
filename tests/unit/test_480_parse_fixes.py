@@ -145,3 +145,88 @@ def test_a_reserved_word_is_still_not_a_variable_name(word):
 def test_slice_ranges_are_not_property_lookups():
     for query in ("RETURN [1, 2, 3][1..2]", "RETURN [1, 2, 3][..2]", "RETURN [1, 2, 3][1..]", "RETURN [1, 2, 3][..]"):
         parse_query(query)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# map-projection: `n {.*}`, `n {.a, b: 1}`, `n {x}` (openCypher: <map projection element> is a literal map field, a
+# field selector, a variable selector or the all-fields selector)
+
+
+def _projection(query):
+    ret = parse_query(query).return_clause
+    proj = ret.items[0].expression
+    assert isinstance(proj, ast.MapProjection), proj
+    return proj
+
+
+def test_map_projection_elements_parse_to_their_kinds():
+    proj = _projection("MATCH (n) WITH 1 AS x RETURN n {.a, .*, b: 1 + 1, x, .end, end: 'k'}")
+    assert proj.variable == "n"
+    kinds = [(k, type(v).__name__) for k, v in proj.keys]
+    assert kinds == [
+        (".a", "NoneType"),
+        (".*", "NoneType"),
+        ("b", "FunctionCall"),
+        ("x", "Variable"),
+        (".end", "NoneType"),
+        ("end", "Literal"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "MATCH (n) RETURN n {.*}",
+        "MATCH (n) RETURN n {.a, b: 1}",
+        "MATCH (n) RETURN n {.a, b: n.a + 1, c: [1, 2], d: {e: 1}} AS m",
+        "MATCH (n) RETURN n {}",
+        "MATCH (n) RETURN n {.*, b: 1} AS m, count(*) AS c",
+        "MATCH (n) WITH n {.*} AS m RETURN m.a",
+        "MATCH (n) WITH n {.a, extra: 1} AS m RETURN m.extra",
+        "MATCH (n) RETURN [x IN [1, 2] | n {.a, k: x}]",
+        "MATCH (n)-[r]->(m) RETURN r {.*}, m {.*, rel: 1}",
+        "MATCH (n)-[r]->(m) RETURN r {.w, k: 2}",
+        "MATCH (n) RETURN n {.a, k: $p} AS m",
+        "MATCH (n) WITH n, 1 AS x RETURN n {.a, x}",
+        "MATCH (n) RETURN n {.a,} AS m",
+    ],
+)
+def test_map_projection_translates(query):
+    _translate(query, {"p": 3})
+
+
+def test_star_reads_every_property_and_later_entries_follow_it():
+    sql = _sql("MATCH (n:L) RETURN n {.*, b: 1} AS m")
+    assert "CY_PROPS_MAP(n0.node_id" in sql
+    assert sql.index("CY_PROPS_MAP") < sql.index("'b'")
+    assert "TRIM(TRAILING ','" in sql
+
+
+def test_a_key_value_entry_is_spelled_as_a_map_literal_spells_it():
+    sql = _sql("MATCH (n:L) RETURN n {.a, b: 'text', c: 7} AS m")
+    assert "'\"'||'b'||'\":\"'||'text'||'\"'" in sql
+    assert "'\"'||'c'||'\":'||CAST(7 AS" in sql
+    assert _bound("MATCH (n:L) RETURN n {.a, b: 'text', c: 7} AS m") == ["L", "a"]
+
+
+def test_a_variable_selector_is_the_variable_not_a_property():
+    sql = _sql("MATCH (n:L) WITH n, 5 AS x RETURN n {x} AS m")
+    assert "'x'" in sql and "Stage1.x" in sql
+    # the property `x` is not read from the graph: no property key is bound
+    assert "x" not in _bound("MATCH (n:L) WITH n, 5 AS x RETURN n {x} AS m")
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "MATCH (n) RETURN n {1}",
+        "MATCH (n) RETURN n {'a'}",
+        "MATCH (n) RETURN n {.a b}",
+        "MATCH (n) RETURN n {a:}",
+        "MATCH (n) RETURN n {.}",
+        "MATCH (n) RETURN n {.a",
+    ],
+)
+def test_a_malformed_projection_is_still_a_syntax_error(query):
+    with pytest.raises(CypherParseError):
+        parse_query(query)

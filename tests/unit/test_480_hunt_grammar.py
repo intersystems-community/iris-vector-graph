@@ -89,11 +89,6 @@ ROOT_CAUSES = [
         "UNWIND [1] AS x OPTIONAL MATCH (n)-[:T*1..2]->(m) RETURN m",
     ),
     (
-        "map-projection",
-        "parse error",
-        "MATCH (n) RETURN n {.*}",
-    ),
-    (
         "set-map-literal-expression",
         "unsupported-feature",
         "MATCH (c:L) SET c = {v: c.a + 1}",

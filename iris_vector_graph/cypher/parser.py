@@ -109,6 +109,43 @@ class Parser:
             column=tok.column,
         )
 
+    def _parse_map_projection(self, variable: str) -> ast.MapProjection:
+        """`variable {...}` with the opening brace next. Each element is a pair `(key, value)`: `('.k', None)` for a
+        property selector `.k`, `('.*', None)` for `.*` (every property), `('k', expr)` for `k: expr`, and
+        `('x', Variable('x'))` for the variable selector `x`."""
+        self.expect(TokenType.LBRACE)
+        keys = []
+        while not self.matches(TokenType.RBRACE):
+            tok = self.peek()
+            if tok.kind == TokenType.DOT:
+                self.eat()
+                if self.matches(TokenType.STAR):
+                    keys.append((".*", None))
+                else:
+                    keys.append(("." + self.expect_property_key().value, None))
+            elif self.lexer.peek_ahead(1).kind == TokenType.COLON and (
+                tok.kind == TokenType.IDENTIFIER or tok.kind.name in _KEYWORDS
+            ):
+                key = self.eat().value
+                self.eat()  # the colon
+                keys.append((key, self.parse_expression()))
+            elif tok.kind == TokenType.IDENTIFIER or tok.kind.name in _KEYWORDS:
+                # a keyword-named variable (`WITH 1 AS asc RETURN n {asc}`) is read as the expression `asc` is
+                keys.append((self.eat().value, ast.Variable(tok.value)))
+            else:
+                # a number, a string, the end of the text: a syntax error, not an element (4.6.0: it was left
+                # unconsumed and the loop never ended)
+                raise CypherParseError(
+                    f"Expected a map projection element (.key, .*, key: value or a variable), got "
+                    f"{tok.kind.value if tok.kind.value else tok.kind}",
+                    line=tok.line,
+                    column=tok.column,
+                )
+            if not self.matches(TokenType.COMMA):
+                self.expect(TokenType.RBRACE)
+                break
+        return ast.MapProjection(variable=variable, keys=keys)
+
     def expect_identifier_or_keyword(self) -> Token:
         """Accept an IDENTIFIER or any keyword token as an identifier.
 
@@ -1667,27 +1704,16 @@ class Parser:
                 return ast.PropertyReference(name, prop_tok.value)
             if self.peek().kind == TokenType.LBRACE:
                 lookahead = self.lexer.peek_ahead(1)
-                if lookahead.kind == TokenType.DOT or (
-                    lookahead.kind == TokenType.IDENTIFIER and self.lexer.peek_ahead(2).kind == TokenType.COLON
-                ) or lookahead.kind == TokenType.RBRACE:
-                    self.eat()
-                    keys = []
-                    while not self.matches(TokenType.RBRACE):
-                        if self.peek().kind == TokenType.DOT:
-                            self.eat()
-                            k = self.expect_property_key()
-                            keys.append(("." + k.value, None))
-                        elif self.peek().kind == TokenType.IDENTIFIER:
-                            k = self.eat().value
-                            keys.append((k, None))
-                        if self.peek().kind == TokenType.COMMA:
-                            self.eat()
-                        else:
-                            # anything else (`a: 1`, a number, the end of the text) is a syntax error: it was left
-                            # unconsumed and the loop never ended (4.6.0)
-                            self.expect(TokenType.RBRACE)
-                            break
-                    return ast.MapProjection(variable=name, keys=keys)
+                after = self.lexer.peek_ahead(2)
+                if lookahead.kind in (TokenType.DOT, TokenType.RBRACE) or (
+                    # `n {k: expr}` (any word is a key) and `n {x}` / `n {x, ...}` (a variable selector)
+                    (lookahead.kind == TokenType.IDENTIFIER or lookahead.kind.name in _KEYWORDS)
+                    and after.kind == TokenType.COLON
+                ) or (
+                    (lookahead.kind == TokenType.IDENTIFIER or lookahead.kind.name in _KEYWORDS)
+                    and after.kind in (TokenType.COMMA, TokenType.RBRACE)
+                ):
+                    return self._parse_map_projection(name)
             return ast.Variable(name)
 
         if tok.kind == TokenType.PARAMETER:

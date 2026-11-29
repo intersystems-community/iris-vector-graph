@@ -23429,25 +23429,42 @@ def _expr_property_reference(expr, context, segment):
 def _expr_map_projection(expr, context, segment):
     alias = context.variable_aliases.get(expr.variable, "")
     parts = []
-    if _is_relationship_alias(expr.variable, alias, context):
-        # 4.6.0 R286: a relationship's keys are its properties as `r.k` reads them (CY_REL_PROP), each as JSON text
-        # typed as a list element's is; the node form read rdf_props by `<edge alias>.node_id` (-29)
-        for key_spec, _ in expr.keys:
-            ref = ast.PropertyReference(variable=expr.variable, property_name=key_spec.lstrip("."))
-            val = translate_expression(ref, context, segment=segment)
-            text = _list_element_text(ref, val, context) or _json_scalar_text(val)
-            key = json.dumps(ref.property_name).replace("'", "''")
-            parts.append(f"'{key}:'||{text}")
-        if not parts:
-            return "'{}'"
-        return "('{'||" + "||','||".join(parts) + "||'}')"
-    elem = (
+    stars = []  # the `.*` pieces: the node's or relationship's own properties, each followed by a comma
+    is_rel = _is_relationship_alias(expr.variable, alias, context)
+    elem = None if is_rel else (
         _path_element_column(expr.variable, context, "node")
         or _collected_node_id(expr.variable, context)
         or getattr(context, "_in_place_nodes", {}).get(expr.variable)
     )
-    for key_spec, _ in expr.keys:
+    for key_spec, value in expr.keys:
+        if value is not None:
+            # 4.8.0 `key: expr` and the variable selector `x`: spelled as a map literal's entry is
+            parts.extend(_expr_map_literal(ast.MapLiteral(entries={key_spec: value}), context, segment, parts_only=True))
+            continue
+        if key_spec == ".*":
+            # 4.8.0 `n {.*}`: every property, as properties(n) reads them. Later entries override (JSON's last key wins
+            # where the engine decodes the text)
+            props = translate_expression(
+                ast.FunctionCall("properties", [ast.Variable(expr.variable)]), context, segment=segment
+            )
+            if "?" in props:
+                raise ValueError("A map projection's .* cannot be translated for this variable")
+            inner = (
+                f"CASE WHEN LENGTH({props}) > 2 THEN SUBSTRING({props}, 2, LENGTH({props}) - 2) || ',' ELSE '' END"
+            )
+            parts.append(inner)
+            stars.append(inner)
+            continue
         prop = key_spec.lstrip(".")
+        if is_rel:
+            # 4.6.0 R286: a relationship's keys are its properties as `r.k` reads them (CY_REL_PROP), each as JSON
+            # text typed as a list element's is; the node form read rdf_props by `<edge alias>.node_id` (-29)
+            ref = ast.PropertyReference(variable=expr.variable, property_name=prop)
+            val = translate_expression(ref, context, segment=segment)
+            text = _list_element_text(ref, val, context) or _json_scalar_text(val)
+            key = json.dumps(prop).replace("'", "''")
+            parts.append(f"'{key}:'||{text}")
+            continue
         if elem:
             # An element of nodes(p) or of a collected node list inside a comprehension, or a pattern comprehension's
             # node: read the row in place. A LEFT JOIN on the comprehension's alias lands outside it (R228, R256:
@@ -23466,6 +23483,11 @@ def _expr_map_projection(expr, context, segment):
         parts.append(f"'\"'||'{safe_prop}'||'\":'||{_node_value_json_text(p_alias + '.val')}")
     if not parts:
         return "'{}'"
+    if stars:
+        # the `.*` piece is empty for a variable with no properties, so each piece carries its own trailing comma
+        # and the last one is trimmed (a value's JSON never ends in a comma)
+        body = "||".join(p if any(p is s for s in stars) else f"{p}||','" for p in parts)
+        return f"('{{'||TRIM(TRAILING ',' FROM {body})||'}}')"
     return "('{'||" + "||','||".join(parts) + "||'}')"
 
 
@@ -23654,12 +23676,14 @@ def _mixed_graph_list_sql(items, context, segment):
     return _json_array_sql(sql_items)
 
 
-def _expr_map_literal(expr, context, segment):
+def _expr_map_literal(expr, context, segment, parts_only=False):
+    """A map literal as JSON text. `parts_only` answers the list of `"key":value` fragments instead, for a map
+    projection's `key: expr` and `variable` entries, which are spelled as a map literal's are."""
     if not expr.entries:
         # Typed: a bare '{}' is literal-substituted by the IRIS statement cache
         # and can inherit the column type of an earlier `SELECT 0 AS x`.
-        return "CAST('{}' AS VARCHAR(256))"
-    if _is_fully_literal(expr):
+        return [] if parts_only else "CAST('{}' AS VARCHAR(256))"
+    if not parts_only and _is_fully_literal(expr):
         import json as _json
 
         py_val = _literal_to_python(expr)
@@ -23720,6 +23744,8 @@ def _expr_map_literal(expr, context, segment):
                 # 4.6.0 R307: a stored list or map is the JSON its text is, not a JSON string
                 typed_val = f"COALESCE({_fn('CY_JSON_LISTMAP')}({val_sql}), {typed_val})"
             parts.append(f"'\"'||'{safe_k}'||'\":'||{typed_val}")
+    if parts_only:
+        return parts
     inner = " || ',' || ".join(parts)
     return f"('{{'||{inner}||'}}')"
 

@@ -63,8 +63,6 @@ def _xfail(root_cause, raises):
 # --- translate errors: (root cause, minimal query, parameters, what the grammar sources say) -----------------------
 
 TRANSLATE_CASES = [
-    # grounded: <map projection element> has <literal map field> and <all fields selector>
-    ("map-projection", "MATCH (n:X) RETURN n {.a, b: 1} AS m", {}),
     # grounded: <element pattern where clause>
     ("inline-where", "MATCH (n:X WHERE n.a > 1) RETURN n", {}),
     # grounded: <label expression> (and, or, not, wildcard)
