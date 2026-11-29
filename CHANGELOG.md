@@ -2,7 +2,12 @@
 
 # Changelog
 
-### Unreleased
+### v4.7.2 (2026-11-29)
+
+Fixes wrong answers, failed writes and setup refusals in 4.7.1, and makes Bolt transactions, the ledger's `verify()`,
+erase and `kg_RRF_FUSE` do what their documentation says. Seven ObjectScript classes changed: run
+`initialize_schema()` once in each namespace after you upgrade
+([Upgrading from an older release](docs/migration/upgrading-from-older-releases.md)).
 
 **Fixed: setup**
 
