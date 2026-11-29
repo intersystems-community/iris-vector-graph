@@ -84,12 +84,12 @@ class _AsOfEngineView:
             )
         return None
 
-    def get_rel_mapping(self, name):
-        mapped = self._engine.get_rel_mapping(name)
+    def get_rel_mapping(self, source_label, predicate, target_label):
+        mapped = self._engine.get_rel_mapping(source_label, predicate, target_label)
         if mapped is not None:
             raise AsOfUnsupportedError(
-                f"the relationship type {name!r} is mapped to a live SQL table, which is not part of the ledger's "
-                "history; an as-of read cannot read it"
+                f"the relationship ({source_label})-[:{predicate}]->({target_label}) is mapped to a live SQL table, which "
+                "is not part of the ledger's history; an as-of read cannot read it"
             )
         return None
 

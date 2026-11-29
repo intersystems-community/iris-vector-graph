@@ -27,6 +27,7 @@ STATEMENTS = [
     "MATCH (a:Person) OPTIONAL MATCH (a)-[:KNOWS]->(b) RETURN a.id, collect(b.id)",
     "MATCH p=(a)-[:KNOWS]->(b) RETURN p",
     "MATCH (a:Person) WHERE (a)-[:KNOWS]->() RETURN a.id",
+    "MATCH (p:Person)-[:WORKS_AT]->(:Company) RETURN count(p) AS staff",
     "MATCH (a:Person) WHERE NOT EXISTS { (a)-[:KNOWS]->(:Person) } RETURN a.name",
     "MATCH (a:Person)-[:KNOWS]->(b) WITH b, count(*) AS c WHERE c > 1 RETURN b.id, c",
 ]
@@ -38,7 +39,7 @@ class Engine:
     def get_table_mapping(self, label):
         return None
 
-    def get_rel_mapping(self, name):
+    def get_rel_mapping(self, source_label, predicate, target_label):
         return None
 
 

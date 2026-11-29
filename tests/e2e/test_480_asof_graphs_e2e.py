@@ -73,6 +73,24 @@ def test_parameters_are_bound_as_they_are_on_a_live_read(w):
     assert _rows(res) == [("Bo",)]
 
 
+def test_a_pattern_with_a_label_on_both_ends_is_read_as_of_a_revision(w):
+    """The guide's example: it asks the engine about a relationship mapping with both labels, as a typed pattern does."""
+    e = w.engine
+    for n, lab in (("a", "Person"), ("b", "Person"), ("co", "Company")):
+        e.create_node(f"{P}{n}", labels=[lab], properties={"name": n})
+    e.create_edge(f"{P}a", "WORKS_AT", f"{P}co")
+    genesis = e.ledger.enable()
+    rev = _commit(
+        w,
+        lambda c: (c.create_node(f"{P}d", ["Person"], {"name": "d"}), c.create_relationship(f"{P}d", "WORKS_AT", f"{P}co")),
+    )
+    q = "MATCH (p:Person)-[:WORKS_AT]->(c:Company) WHERE id(c) = $c RETURN count(p) AS staff"
+    then = e.execute_cypher(q, parameters={"c": f"{P}co"}, as_of=genesis.revision_id)
+    now = e.execute_cypher(q, parameters={"c": f"{P}co"}, as_of=rev.seq)
+    assert (_rows(then), _rows(now)) == ([(1,)], [(2,)])
+    assert now.as_of.revision_id == rev.revision_id and now.as_of.selector == "seq"
+
+
 @pytest.fixture()
 def unreadable_world(w):
     """a: a property and a label set that could not be read; b: unreadable as a whole; a KNOWS c, with one qualifier

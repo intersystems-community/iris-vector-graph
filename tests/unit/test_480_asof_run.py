@@ -90,7 +90,7 @@ class Engine:
     def get_table_mapping(self, label):
         return None
 
-    def get_rel_mapping(self, name):
+    def get_rel_mapping(self, source_label, predicate, target_label):
         return None
 
     def _more_than_one_graph(self):
@@ -198,6 +198,21 @@ def test_a_mapped_label_is_refused_because_it_would_read_a_live_table(scratch):
     with pytest.raises(AsOfUnsupportedError, match="mapped"):
         run(eng, Q)
     assert scratch.log == []
+
+
+def test_a_relationship_mapped_to_a_live_table_is_refused_and_the_translator_asks_with_both_labels(scratch):
+    asked = []
+    eng = Engine(_state(), FakeStore())
+    eng.get_rel_mapping = lambda s, p, t: asked.append((s, p, t)) or {"via_table": "Live.Works"}
+    with pytest.raises(AsOfUnsupportedError, match="mapped"):
+        run(eng, "MATCH (p:Person)-[:WORKS_AT]->(c:Company) RETURN count(p) AS n_name")
+    assert asked == [("Person", "WORKS_AT", "Company")] and scratch.log == []
+
+
+def test_a_typed_relationship_with_no_mapping_runs(scratch):
+    eng = Engine(_state(), FakeStore(rows=[(1,)]))
+    res = run(eng, "MATCH (p:Person)-[:WORKS_AT]->(c:Company) RETURN count(p) AS n_name")
+    assert res.rows == [[1]]
 
 
 def test_a_statement_whose_sql_would_name_a_live_table_is_refused_before_loading(scratch, monkeypatch):
