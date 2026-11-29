@@ -104,11 +104,6 @@ ROOT_CAUSES = [
         "MATCH (n) WITH n RETURN [(n)-->(k)-->(j) | j.a]",
     ),
     (
-        "create-named-path",
-        "parse error",
-        "CREATE p = (a:L)-[:T]->(b:M) RETURN p",
-    ),
-    (
         "pattern-comprehension-bound-to-path",
         "unknown-variable-or-type-conflict",
         "MATCH (n) RETURN [q = (n)-->(k) | length(q)]",

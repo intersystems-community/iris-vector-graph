@@ -827,13 +827,24 @@ class Parser:
     def parse_create_clause(self) -> ast.CreateClause:
         self.expect(TokenType.CREATE)
         outer, self._param_maps_ok = self._param_maps_ok, True
+        patterns = []
+        named_paths = []
         try:
-            patterns = [self.parse_graph_pattern()]
-            while self.matches(TokenType.COMMA):
-                patterns.append(self.parse_graph_pattern())
+            while True:
+                # `CREATE p = (a)-[:T]->(b)`: a name and `=` before the pattern bind the path
+                path_var = None
+                if self.peek().kind == TokenType.IDENTIFIER and self.lexer.peek_ahead(1).kind == TokenType.EQUALS:
+                    path_var = self.eat().value
+                    self.eat()
+                pattern = self.parse_graph_pattern()
+                patterns.append(pattern)
+                if path_var:
+                    named_paths.append(ast.NamedPath(variable=path_var, pattern=pattern))
+                if not self.matches(TokenType.COMMA):
+                    break
         finally:
             self._param_maps_ok = outer
-        return ast.CreateClause(patterns=patterns)
+        return ast.CreateClause(patterns=patterns, named_paths=named_paths)
 
     def _parse_pattern_param(self) -> str:
         """`$name` as the whole property map of a pattern (`CREATE (n:L $props)`); the name."""

@@ -441,6 +441,87 @@ def test_a_variable_or_an_alias_with_odd_characters_is_still_refused():
 
 
 # ---------------------------------------------------------------------------------------------------------------------
+# create-named-path: `CREATE p = (a)-[:T]->(b)` (openCypher: a pattern part may bind a path variable; MERGE has taken
+# one since 4.x)
+
+
+def _last(query, params=None):
+    r = _translate(query, params)
+    sql = r.sql if isinstance(r.sql, list) else [r.sql]
+    return _plain(sql[-1]), r
+
+
+def test_create_binds_a_path_variable():
+    c = parse_query("CREATE p = (a:L)-[:T]->(b:M) RETURN p").query_parts[0].clauses[0]
+    assert isinstance(c, ast.CreateClause)
+    assert [n.variable for n in c.named_paths] == ["p"] and c.named_paths[0].pattern is c.patterns[0]
+
+
+def test_a_created_path_is_read_as_a_merged_path_is():
+    created, _ = _last("CREATE p = (a:L)-[:T]->(b:M) RETURN p")
+    merged, _ = _last("MERGE p = (a:L)-[:T]->(b:M) RETURN p")
+    assert created == merged
+    assert '"nodes":' in created and '"rels":' in created
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "CREATE p = (a:L)-[:T]->(b:M) RETURN p",
+        "CREATE p = (:L)-[:T]->(:M) RETURN p",
+        "CREATE p = (a:L)-[r:T {w: 1}]->(b:M {k: 2}) RETURN p, r.w",
+        "CREATE p = (a:L)-[:T]->(b:M)-[:U]->(c:N) RETURN length(p), nodes(p), relationships(p)",
+        "CREATE p = (a:L) RETURN p",
+        "CREATE p = (a:L)-[:T]->(b:M), q = (b)-[:U]->(c:N) RETURN p, q",
+        "CREATE (z:Z), p = (a:L)-[:T]->(b:M) RETURN z, p",
+        "MATCH (x:X) CREATE p = (x)-[:T]->(b:M) RETURN p",
+        "MATCH (x:X) CREATE p = (x)<-[:T]-(b:M) RETURN length(p)",
+        "UNWIND [1, 2] AS i CREATE p = (a:L {i: i})-[:T]->(b:M) RETURN p",
+        "CREATE p = (a:L)-[:T]->(b:M) WITH p RETURN length(p)",
+        "CREATE p = (a:L)-[:T]->(b:M) WITH *, 1 AS one RETURN p, one",
+        "CREATE p = (a:L)-[:T]->(b:M) SET a.k = 1 RETURN p",
+        "CREATE p = (a:L)-[:T]->(b:M) CREATE (b)-[:U]->(c:N) RETURN p",
+        "CREATE p = (a:L)-[:T]->(b:M)",
+    ],
+)
+def test_create_named_path_translates(query):
+    _translate(query)
+
+
+def test_a_path_variable_that_is_already_a_node_is_a_type_conflict():
+    with pytest.raises(Exception, match="VariableTypeConflict"):
+        _translate("MATCH (p) CREATE p = (a)-[:T]->(b) RETURN p")
+
+
+def test_the_cached_tree_keeps_its_anonymous_elements():
+    q = "CREATE p = (:L)-[:T]->(:M) RETURN p"
+    first = parse_query(q)
+    _translate(q)
+    c = parse_query(q).query_parts[0].clauses[0]
+    assert parse_query(q) is first and all(n.variable is None for n in c.patterns[0].nodes)
+
+
+def test_the_row_planners_leave_a_created_path_to_the_translator():
+    from iris_vector_graph.cypher.count_create import plan_count_create
+    from iris_vector_graph.cypher.merge_rows import plan_row_create
+
+    q = parse_query("UNWIND [1, 2] AS i WITH i CREATE p = (:L {i: i})-[:T]->(:M) RETURN p")
+    assert q.creates_named_path and plan_row_create(q, {}) is None
+    q = parse_query("CREATE p = (:L)-[:T]->(:M)")
+    assert q.creates_named_path and plan_count_create(q, {}) is None
+    assert not parse_query("CREATE (:L)-[:T]->(:M)").creates_named_path
+
+
+@pytest.mark.parametrize(
+    "query",
+    ["CREATE p = RETURN p", "CREATE = (a) RETURN a", "CREATE p (a:L)", "CREATE p = (a:L), RETURN p", "CREATE 5 = (a)"],
+)
+def test_a_misplaced_path_binding_is_still_a_syntax_error(query):
+    with pytest.raises(CypherParseError):
+        parse_query(query)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
 # with-star-and-items: `WITH *, n.a AS a` (openCypher: the star carries every variable in scope, the items follow)
 
 

@@ -223,3 +223,25 @@ def test_a_doubled_backtick_is_one_backtick_in_a_label_a_key_and_a_type(engs, ro
     assert _run(e, "MATCH (n:`PFX``q`) RETURN count(n)") == [[0]]
     _run(e, "MATCH (n:PF) WHERE n.k = 'a' SET n:`PFX``q`")
     assert _run(e, "MATCH (n:`PFX``q`) RETURN count(n)") == [[1]]
+
+
+# --- create-named-path ---------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_create_binds_a_path_that_the_query_returns(engs, route):
+    """The created path holds the nodes and the relationship the CREATE made; they are in the graph afterwards."""
+    e = engs[route]
+    rows = _run(e, "CREATE p = (a:PF {k: 'a'})-[r:PFR {w: 3}]->(b:PF {k: 'b'}) RETURN length(p), a.k, r.w, b.k")
+    assert rows == [[1, "a", 3, "b"]]
+    assert _run(e, "MATCH (a:PF)-[r:PFR]->(b:PF) RETURN a.k, r.w, b.k") == [["a", 3, "b"]]
+    names = _run(e, "MATCH (a:PF {k: 'a'}) CREATE p = (a)-[:PFR]->(c:PF {k: 'c'}) RETURN [n IN nodes(p) | n.k]")
+    assert names == [[["a", "c"]]]
+    assert _run(e, "MATCH (n:PF) RETURN count(n)") == [[3]]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_a_created_path_goes_through_with(engs, route):
+    e = engs[route]
+    rows = _run(e, "CREATE p = (:PF {k: 'a'})-[:PFR]->(:PF {k: 'b'})-[:PFR]->(:PF {k: 'c'}) WITH p RETURN length(p)")
+    assert rows == [[2]]

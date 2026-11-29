@@ -71,6 +71,14 @@ variable, alias or parameter name that is not letters, digits and `\_`(R311), so
 at translation (not fixed, on purpose: those names reach SQL identifiers at many sites, and the refusal is pinned by
 tests); a backtick name that is an identifier (``$`a` ``) is the plain parameter.
 
+- **`CREATE p = (a)-[:T]->(b)` binds the path.** It raised "Expected ... got =" on the path name; `MERGE p = (...)` has
+  taken one since 4.x. A name and `=` before a pattern of a `CREATE` now bind the path, and `RETURN p`, `length(p)`,
+  `nodes(p)`, `relationships(p)` and `WITH p` read what the `CREATE` made, as they read a merged path (the translation
+  of the read is the same text). Several named paths and unnamed patterns mix in one `CREATE`; a path name that is
+  already a node is a "VariableTypeConflict". The batch planners that read the parsed tree decline a `CREATE` with a
+  named path, so it takes the translator's statements. Checked by translation only here; the live check is
+  `tests/e2e/test_480_parse_e2e.py`.
+
 **Fixed: the revision ledger**
 
 - **A ledger enabled over edges that `BulkLoader.load_edges` wrote verifies `equal` when nobody has touched it.**

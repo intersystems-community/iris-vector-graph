@@ -8571,8 +8571,12 @@ def translate_updating_clause(upd, context, metadata):
         _bindings_changed(context)
     if isinstance(upd, ast.CreateClause):
         _start = len(context.dml_statements)
+        if upd.named_paths:
+            upd = _name_create_path_elements(upd)
         translate_create_clause(upd, context, metadata, per_row=True)
         _defer_edge_delete_past_create(context, _start)
+        for named in upd.named_paths:
+            _register_path(named.variable, named.pattern, context)
         return
     pending = getattr(context, "_pending_edge_delete", None)
     context._pending_edge_delete = None
@@ -8623,6 +8627,31 @@ def _literal_list_elem_kinds(elems) -> Optional[frozenset]:
 _MERGE_PATH_PREFIX = "__mp_"
 
 
+def _name_create_path_elements(create):
+    """`CREATE p = (…)`: the elements of each named path get hidden names (as `_name_merge_path_elements` gives a
+    MERGE path's), in the clause's patterns and in the path. A copy: `create` is in parse_query's cached tree."""
+    patterns = list(create.patterns)
+    named = []
+    for path in create.named_paths:
+        pattern = path.pattern
+        if not all(e.variable for e in pattern.nodes + pattern.relationships):
+            pv = path.variable
+            pattern = dataclasses.replace(
+                pattern,
+                nodes=[
+                    n if n.variable else dataclasses.replace(n, variable=f"{_MERGE_PATH_PREFIX}{pv}_n{i}")
+                    for i, n in enumerate(pattern.nodes)
+                ],
+                relationships=[
+                    r if r.variable else dataclasses.replace(r, variable=f"{_MERGE_PATH_PREFIX}{pv}_r{i}")
+                    for i, r in enumerate(pattern.relationships)
+                ],
+            )
+            patterns = [pattern if p is path.pattern else p for p in patterns]
+        named.append(dataclasses.replace(path, pattern=pattern))
+    return dataclasses.replace(create, patterns=patterns, named_paths=named)
+
+
 def _name_merge_path_elements(merge):
     """`MERGE p = (…)` needs an alias for every element of p, and only named ones
     get one — so give the anonymous nodes and relationships hidden names.
@@ -8646,16 +8675,15 @@ def _name_merge_path_elements(merge):
 
 def _register_merge_path(merge, context):
     """Bind `p` of `MERGE p = (…)` exactly as MATCH binds a named path."""
-    pv = merge.path_variable
-    np_ = ast.NamedPath(variable=pv, pattern=merge.pattern)
-    context.named_paths[pv] = np_
+    _register_path(merge.path_variable, merge.pattern, context)
+
+
+def _register_path(pv, pattern, context):
+    """Bind the path variable `pv` of a written pattern (`MERGE p = (…)`, `CREATE p = (…)`) as MATCH binds one."""
+    context.named_paths[pv] = ast.NamedPath(variable=pv, pattern=pattern)
     context.bind_variable_type(pv, "path")
-    context.path_node_aliases[pv] = [
-        context.variable_aliases.get(n.variable) for n in merge.pattern.nodes
-    ]
-    context.path_edge_aliases[pv] = [
-        context.variable_aliases.get(r.variable) for r in merge.pattern.relationships
-    ]
+    context.path_node_aliases[pv] = [context.variable_aliases.get(n.variable) for n in pattern.nodes]
+    context.path_edge_aliases[pv] = [context.variable_aliases.get(r.variable) for r in pattern.relationships]
 
 
 def translate_unwind_clause(unwind, context):

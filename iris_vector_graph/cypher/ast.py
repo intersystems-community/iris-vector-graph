@@ -327,6 +327,8 @@ class UpdatingClause:
 @dataclass(slots=True)
 class CreateClause(UpdatingClause):
     patterns: List[GraphPattern]
+    # `CREATE p = (a)-[:T]->(b)` (4.8.0): the named paths; each one's pattern is also in `patterns`
+    named_paths: List[NamedPath] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -518,6 +520,13 @@ class CypherQuery:
             raise ValueError(
                 "Query must have at least one MATCH/WITH stage or CALL clause"
             )
+
+    @property
+    def creates_named_path(self) -> bool:
+        """A `CREATE p = (…)` in the top-level stages: the row planners that read the tree ignore the path."""
+        return any(
+            isinstance(c, CreateClause) and c.named_paths for part in self.query_parts for c in part.clauses
+        )
 
     @property
     def is_mutation(self) -> bool:

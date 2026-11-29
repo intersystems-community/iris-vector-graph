@@ -210,20 +210,6 @@
   "note": ""
  },
  {
-  "id": "create-named-path",
-  "kind": "root-cause",
-  "classification": "parse error",
-  "rank": 17,
-  "stage": "PARSE",
-  "message": "Expected \\(, got IDENTIFIER",
-  "query": "\\b(CREATE|MERGE) \\w+ = \\(",
-  "tier": null,
-  "ext": false,
-  "title": "CREATE p = (a)-[:T]->(b) and MERGE p = ...: a path variable on a write pattern",
-  "witness": "CREATE p = (a:L)-[:T]->(b:M) RETURN p",
-  "note": ""
- },
- {
   "id": "pattern-comprehension-bound-to-path",
   "kind": "root-cause",
   "classification": "unknown-variable-or-type-conflict",
