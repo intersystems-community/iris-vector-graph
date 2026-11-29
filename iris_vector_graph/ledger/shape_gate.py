@@ -631,8 +631,11 @@ def check_changeset(
     *,
     scope_limit: int = DEFAULT_SCOPE_LIMIT,
     unreadable: Iterable[Dict[str, Any]] = (),
+    extra_touched: Iterable[str] = (),
 ) -> CommitReport:
     """Check ``changeset`` against ``shape_set`` on the graph ``reader`` reads, without writing anything.
+    ``extra_touched`` names entities to hold to the shapes besides the ones the changeset names (an adoption, which
+    records what the tables already hold, names them this way and has no operations to apply).
 
     ``unreadable`` is the ledger's list of items recorded as unreadable (``ledger.unreadable_items()``). Returns the
     :class:`CommitReport`; the caller raises :class:`ShapeViolationError` when it does not conform. Anything that stops
@@ -643,6 +646,7 @@ def check_changeset(
     shapes_graph += parsed.graph  # the validator may add to the graph it is given; the cached one stays as parsed
     owner = parsed.owner
     touched, last = touched_nodes(changeset)
+    touched = touched | set(extra_touched)
     before, touched, tied = load_scope(reader, touched, scope_limit)
     blocked = blocking_unreadable(unreadable, changeset.ops, set(before.nodes), parsed)
     if blocked:
@@ -770,6 +774,60 @@ def commit_checked(ledger, changeset: Changeset):
         return result
     assert last_stale is not None
     raise last_stale
+
+
+def adoption_note(ledger, entries) -> Optional[Dict[str, Any]]:
+    """What an adoption's record says about the shapes (spec 265 story 5 scenario 7, FR-032): None when no shape is
+    registered, else ``{"shape_check": {...}}`` for the adoption's ``source``. An adoption records what the tables
+    already hold, so it is never rejected; when that content breaks a shape the violations are in the record, and when
+    the check could not be made the record says that, never that it conformed."""
+    import json
+
+    def note(**kw):
+        return {"shape_check": kw}
+
+    reader = ledger._shape_reader()
+    try:
+        if not reader.has_shapes():
+            return None
+        shape_set = reader.read()
+        if not shape_set:
+            return None
+    except Exception as e:
+        return note(status="could_not_validate", reason="read_failed", message=f"{type(e).__name__}: {e}")
+    ids: Set[str] = set()
+    for e in entries:
+        if e.entity_kind == "node":
+            ids.add(str(e.entity_id))
+            continue
+        for side in (e.after, e.before):
+            try:
+                t = json.loads(side) if isinstance(side, str) and side.startswith("{") else None
+            except ValueError:
+                t = None
+            if isinstance(t, dict) and "s" in t:
+                ids.update((str(t["s"]), str(t["o"])))
+    try:
+        report = check_changeset(
+            Changeset(actor="system:adoption", actor_type="system"),
+            shape_set,
+            ledger._scope_reader(),
+            scope_limit=ledger.shape_scope_limit,
+            unreadable=ledger.unreadable_items(),
+            extra_touched=ids,
+        )
+    except CouldNotValidateError as e:
+        return note(status="could_not_validate", reason=e.reason, message=str(e), shape_set_sha256=shape_set.digest)
+    except Exception as e:
+        return note(
+            status="could_not_validate", reason="validator_error", message=f"{type(e).__name__}: {e}",
+            shape_set_sha256=shape_set.digest,
+        )
+    return note(
+        status="conforms" if report.conforms else "violations",
+        shape_set_sha256=shape_set.digest,
+        violations=[v.to_dict() for v in report.violations],
+    )
 
 
 __all__ = [
