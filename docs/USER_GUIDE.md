@@ -1281,6 +1281,36 @@ the ledger head stays locked, so another connection's `commit` waits and then ra
 - **Concurrency.** `Changeset(expected_head=engine.ledger.head().revision_id, ...)` makes `commit` raise
   `StaleHeadError`, writing nothing, if another writer committed first.
 - **Retries.** Committing the same actor and operations again returns the first revision with `replayed=True`.
+- **Recording the same state again.** Since 4.8.0 a changeset that changes nothing (every label, property, qualifier and
+  relationship it states is already so, or it marks an item unreadable that already is, whatever the reason) creates no
+  revision. `commit` returns `CommitResult(unchanged=True)` with `revision` the current head, `replayed=False`, and no
+  `stmt_ids`; the head, the chain and the state roots stay exactly as they were, and a key you passed is not bound, so
+  it is free for a later changeset that does change something. It is judged at commit, against the head at that
+  moment: if another writer changed the graph first, the same changeset is a change and makes a revision. A changeset
+  that changes some things and not others makes one revision holding the changes only. `expected_head` and a key that
+  is already bound are decided first, as before (a stale `expected_head` still raises `StaleHeadError` for a changeset
+  that would change nothing). `post_commit_properties` belong to a revision and are not written for an unchanged
+  commit, and an observation (below) on it is discarded. `ledger.stats().unchanged_commits` (and `engine.status().ledger`)
+  count these commits apart from `commits_ok`. Needs the 4.8.0 classes: run `initialize_schema()` once in each namespace.
+- **Where a state was read from.** A changeset can say where the state it records was read: `Changeset(...,
+observation={"instance": "plant-a", "connection": {"kind": "native-api", "endpoint": "plant-a-primary", "namespace":
+"PROD"}, "read_ms": 1764000000000})` (or an `iris_vector_graph.ledger.Observation`). Each part is optional. `instance`
+  is a label of up to 256 characters; `connection` is a flat object of at most 16 names, each value text or a number,
+  at most 1,024 characters in all; `read_ms` is the time the caller read the state, in epoch milliseconds. They come
+  back as `revision.observation` from `commit`, `head`, `get_revision` and `history`, and are `None` for a revision
+  without one: nothing is taken from the committing connection (`conn_user` says that). `history(instance="plant-a")`
+  returns the revisions that name it, in sequence order, filtered in the query. The read time orders nothing: history
+  and as-of reads use the commit time the ledger assigned. The observation is metadata, like `message`: it is not
+  chained, not graph state, not in `diff` and not in the state root, and a retry with the same key keeps the first
+  commit's. A redaction clears it from each revision it touches, with that revision's message, source, correlation id
+  and key. **A connection descriptor never holds a credential**: a name such as `password`, `token`, `secret`,
+  `api_key` or `authorization`, or a value that has the shape of one (`user:password@host`, `pwd=...`, a bearer header,
+  a JSON web token, a cloud key id, a private key block, a long opaque key), raises `ObservationCredentialError` from
+  `commit` before anything is sent, and the full rule is the docstring of `iris_vector_graph.ledger.observation`. The
+  instance label is held to the same rule. `iris_vector_graph.ledger.observation.prov_lines(revision_iri, obs)` gives
+  the triples the PROV-O export of revisions adds for an observation: `ivg:instance`, `ivg:readAtTime`,
+  `ivg:connectionKind` and `ivg:connectionEndpoint`, never the rest of the descriptor. Needs the 4.8.0 classes: run
+  `initialize_schema()` once in each namespace (the revision table gains three columns and one index).
 - **Missing endpoints.** A relationship whose endpoint does not exist fails the commit with `NodeNotFoundError`;
   `Changeset(auto_stub_missing_nodes=True)` creates the missing nodes instead.
 - **Could not look.** When a source could not be read, say so instead of leaving the item out or writing an empty

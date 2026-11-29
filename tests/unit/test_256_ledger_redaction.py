@@ -353,7 +353,8 @@ class TestReadersHonourTheMarker:
 # the one exemption from immutability is narrow (ADR-0013)
 # --------------------------------------------------------------------------- #
 
-CLEARED = {"message", "source", "correlation_id", "idempotency_key"}
+# spec 265 story 8: the observation is cleared with the free text (FR-047)
+CLEARED = {"message", "source", "correlation_id", "idempotency_key", "obs_instance", "obs_connection", "obs_read_ms"}
 
 
 def _member(src: str, kind: str, name: str) -> str:

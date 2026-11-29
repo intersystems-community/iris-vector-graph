@@ -16,6 +16,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .changeset import Changeset
 from .shapes import SHAPE_LABEL
+from .observation import Observation, from_columns
 from .errors import (
     LedgerError,
     LedgerNotSealedError,
@@ -63,6 +64,9 @@ class RevisionInfo:
     #: Spec 265 FR-009: the state root recorded with the revision (docs/ledger-state-root.md); None when none was
     #: recorded, and for a revision read through SQL, which does not carry it.
     state_root: Optional[str] = None
+    #: Spec 265 story 8: where the recorded state was read from; None when none was recorded (never defaulted from
+    #: the committing connection) and after a redaction cleared the revision's metadata.
+    observation: Optional[Observation] = None
 
     @classmethod
     def from_wire(cls, d: Dict[str, Any]) -> "RevisionInfo":
@@ -88,7 +92,16 @@ class RevisionInfo:
             op_count=int(d.get("op_count") or 0),
             chain_hash=(d.get("chain_hash") or None),
             state_root=(d.get("state_root") or None),
+            observation=_observation_of(d),
         )
+
+
+def _observation_of(d: Dict[str, Any]) -> Optional[Observation]:
+    """The observation of a revision as the server (``observation`` object) or SQL (``obs_*`` columns) gave it."""
+    if "observation" in d:
+        wire = d["observation"]
+        return Observation.from_wire(wire) if wire else None
+    return from_columns(d.get("obs_instance"), d.get("obs_connection"), d.get("obs_read_ms"))
 
 
 @dataclass
@@ -124,6 +137,10 @@ class CommitResult:
             successfully after the main commit.
         post_commit_error: Set to an error string if post_commit_properties
             writes failed; the main commit is unaffected.
+        unchanged: ``True`` when the changeset changed nothing (spec 265 story 6): no revision was created, the
+            head did not move, and ``revision`` is the current head. It is not a replay: a replay answers a request
+            seen before, this answers a new one whose state is already the head state. No idempotency key was
+            bound, and ``post_commit_properties`` were not written (they belong to a revision, and there is none).
     """
 
     revision: RevisionInfo
@@ -134,6 +151,7 @@ class CommitResult:
     #: Spec 265 story 5: what the shape gate found (a :class:`~iris_vector_graph.ledger.shape_gate.CommitReport`: no
     #: violations, since one rejects the commit, and any warnings). None when no shape is registered.
     validation: Optional[Any] = None
+    unchanged: bool = False
 
 
 @dataclass
@@ -154,6 +172,7 @@ class _CommitWireResult:
     error_code: Optional[str]
     reason: Optional[str]
     raw_resp: dict
+    unchanged: bool = False
 
 
 @dataclass
@@ -221,6 +240,8 @@ class LedgerCounters:
     commits_ok: int = 0
     rejections: Dict[str, int] = field(default_factory=dict)
     replays_idem: int = 0
+    #: Spec 265 FR-038: commits that changed nothing and so created no revision (not in ``commits_ok``).
+    unchanged_commits: int = 0
     last_verify_ms: Optional[int] = None
     last_verify_result: Optional[str] = None
     enabled_ms: Optional[int] = None
@@ -416,6 +437,7 @@ class GraphLedger:
             error_code=resp.get("error") if not resp.get("ok", False) else None,
             reason=resp.get("reason"),
             raw_resp=resp,
+            unchanged=bool(resp.get("ok", False) and resp.get("unchanged", False)),
         )
 
     def commit(self, changeset: Changeset, *, kind: str = "changeset") -> CommitResult:
@@ -496,6 +518,11 @@ class GraphLedger:
         resp = wire.raw_resp
         info = RevisionInfo.from_wire(resp["revision"])
         replayed = wire.replayed
+        if wire.unchanged:
+            # spec 265 story 6: nothing was created, so there is nothing to mark stale and no revision for
+            # post_commit_properties to name; the answer is the head
+            self._emit("unchanged", info, changeset, duration_ms)
+            return CommitResult(revision=info, unchanged=True)
         stmt_ids = {int(k): str(v) for k, v in (wire.stmt_ids or {}).items()}
         self._emit("replayed" if replayed else "success", info, changeset, duration_ms)
 
@@ -629,7 +656,7 @@ class GraphLedger:
             try:
                 cur.execute(
                     f"SELECT commits_ok, replays_idem, {', '.join(_REJECTION_COLUMNS)}, "
-                    f"last_verify_ms, last_verify_result, enabled_ms, disabled_ms "
+                    f"last_verify_ms, last_verify_result, enabled_ms, disabled_ms, unchanged_commits "
                     f"FROM {self._schema()}.ledger_stats"
                 )
                 fetched = cur.fetchone()
@@ -657,6 +684,7 @@ class GraphLedger:
             counters.last_verify_result = row[base + 1] or None
             counters.enabled_ms = int(row[base + 2]) if row[base + 2] not in (None, "") else None
             counters.disabled_ms = int(row[base + 3]) if row[base + 3] not in (None, "") else None
+            counters.unchanged_commits = int(row[base + 4] or 0)  # NULL: a row from before the counter, never bumped
         return counters
 
     # -- read side (US6–US9) ---------------------------------------------------
@@ -679,6 +707,7 @@ class GraphLedger:
         descending: bool = False,
         correlation_id: Optional[str] = None,
         source: Optional[str] = None,
+        instance: Optional[str] = None,
     ) -> HistoryPage:
         """Return a page of ledger revisions, newest or oldest first.
 
@@ -696,6 +725,7 @@ class GraphLedger:
                 Useful for per-tenant history in multi-tenant graphs where
                 correlation_id is set to e.g. "acme-health|iris-acme-health".
             source: Filter to revisions tagged with this source string.
+            instance: Filter to revisions whose observation names this instance label (spec 265 story 8).
         """
         from .replay import fetch_history
 
@@ -711,6 +741,7 @@ class GraphLedger:
             descending=descending,
             correlation_id=correlation_id,
             source=source,
+            instance=instance,
         )
 
     # -- redaction (spec 256, ADR-0013) ----------------------------------------

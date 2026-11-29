@@ -189,6 +189,23 @@
         }
       ]
     },
+    "Observation": {
+      "description": "Spec 265 story 8. At least one of instance, connection and read_ms. `connection` is a flat object of at most 16 names ([A-Za-z0-9_.-], at most 64 characters), values text (at most 256 characters) or numbers or booleans, at most 1024 characters in all. A descriptor or label that holds a credential is refused by the client before anything is sent (iris_vector_graph.ledger.observation).",
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": false,
+      "properties": {
+        "instance": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "connection": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 16,
+          "propertyNames": { "pattern": "^[A-Za-z0-9_.-]{1,64}$" },
+          "additionalProperties": { "type": ["string", "number", "boolean"], "maxLength": 256 }
+        },
+        "read_ms": { "type": "integer", "minimum": 0, "description": "When the caller read the state, epoch milliseconds, as the caller says. Orders nothing." }
+      }
+    },
     "Changeset": {
       "type": "object",
       "required": ["actor", "actor_type", "ops"],
@@ -206,6 +223,10 @@
         "correlation_id": { "type": ["string", "null"], "maxLength": 256 },
         "expected_head": { "type": ["string", "null"], "pattern": "^[0-9a-f]{32}$" },
         "idempotency_key": { "type": ["string", "null"], "maxLength": 256 },
+        "observation": {
+          "description": "Spec 265 story 8. Where the state this changeset records was read from. Revision metadata: not chained, not state, not in the fingerprint. Absent when none.",
+          "oneOf": [{ "$ref": "#/$defs/Observation" }, { "type": "null" }]
+        },
         "ops": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/Op" } }
       }
     },
@@ -240,7 +261,11 @@
         "source": { "type": ["object", "null"] },
         "correlation_id": { "type": ["string", "null"] },
         "idempotency_key": { "type": ["string", "null"] },
-        "op_count": { "type": "integer", "minimum": 0 }
+        "op_count": { "type": "integer", "minimum": 0 },
+        "observation": {
+          "description": "Spec 265 story 8: null when none was recorded or a redaction cleared it.",
+          "oneOf": [{ "$ref": "#/$defs/Observation" }, { "type": "null" }]
+        }
       }
     },
     "MutationRecord": {
@@ -294,6 +319,10 @@
         "ok": { "const": true },
         "revision": { "$ref": "#/$defs/RevisionInfo" },
         "replayed": { "type": "boolean" },
+        "unchanged": {
+          "type": "boolean",
+          "description": "Spec 265 story 6. True when the changeset changed nothing: no revision was created, `revision` is the current head, no idempotency key was bound, and `stmt_ids` is empty. Absent otherwise."
+        },
         "stmt_ids": {
           "type": "object",
           "additionalProperties": { "$ref": "#/$defs/StmtId" },

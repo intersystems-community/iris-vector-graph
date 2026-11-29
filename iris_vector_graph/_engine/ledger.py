@@ -68,6 +68,7 @@ class LedgerMixin:
             c = self.ledger.stats()
             st.commits_ok = c.commits_ok
             st.replays_idem = c.replays_idem
+            st.unchanged_commits = c.unchanged_commits
             st.rejections = dict(c.rejections)
             st.last_verify_ms = c.last_verify_ms
             st.last_verify_result = c.last_verify_result

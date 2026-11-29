@@ -513,7 +513,7 @@ def iter_records_sql(
 
 _REV_COLS = (
     "seq, revision_id, parent_id, kind, actor, actor_type, conn_user, committed_ms, "
-    "message, source, correlation_id, idempotency_key, op_count"
+    "message, source, correlation_id, idempotency_key, op_count, obs_instance, obs_connection, obs_read_ms"
 )
 
 
@@ -547,6 +547,7 @@ def fetch_history(
     descending: bool = False,
     correlation_id: Optional[str] = None,
     source: Optional[str] = None,
+    instance: Optional[str] = None,
 ):
     from .client import HistoryPage
 
@@ -577,6 +578,9 @@ def fetch_history(
     if source is not None:
         where.append("source = ?")
         params.append(source)
+    if instance is not None:
+        where.append("obs_instance = ?")
+        params.append(instance)
     sql = f"SELECT TOP {int(limit)} {_REV_COLS} FROM {schema}.ledger_revisions"
     if where:
         sql += " WHERE " + " AND ".join(where)

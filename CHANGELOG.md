@@ -76,6 +76,21 @@
 - **`restore_snapshot` no longer writes an archive's ledger over a ledger that has revisions.** It overwrote the records and moved the head with plain global sets, which the immutability triggers do not see; it now raises `LedgerHistoryExistsError` before anything is erased, in both modes. A restore into a database whose ledger is empty, or of an archive with no ledger, is unchanged.
 - **`ledger.diff_report(from_id, to_id)` reports what changed between two revisions in review terms.** It groups each net change into one of `added`, `changed`, `missing`, `unreadable` (a value or nothing became unreadable) and `resolved` (an unreadable item got a value or was removed), in `diff()`'s order, with the number of redacted records in the range, `inverse()` for the pair the other way, and a byte-stable `to_json()`.
 - **A diff of a node or relationship that could not be read, was created again and was then deleted now says it resolved to absent.** It reported no change; `rel_info` on a diff entry of a relationship that became unreadable, or never seen and could not be read, now names the relationship instead of returning `None`.
+- **A changeset that changes nothing creates no revision.** `commit` returns `CommitResult(unchanged=True)` with the
+  current head as `revision`; the head, the chain and the state roots do not move, and an idempotency key passed with
+  it is not bound. It is judged at commit against the head at that moment, so the same changeset after another writer
+  moved the graph is a change and makes a revision. Before, it made a revision with no records (`op_count` 0).
+  `ledger.stats().unchanged_commits` and `engine.status().ledger.unchanged_commits` count these apart from
+  `commits_ok`. `Graph.KG.Ledger` and `Graph.KG.LedgerStats` changed: run `initialize_schema()` once in each namespace.
+- **A revision can say which instance, over which connection, and when a state was read.** `Changeset(observation=...)`
+  takes an instance label, a short flat connection descriptor and the caller's read time; they come back as
+  `revision.observation`, `history(instance=...)` filters on the label in the query, and a redaction clears them with
+  the revision's free text. They are not chained, not graph state and not in the diff. A descriptor or label that holds
+  a credential (a `password` or `token` name, `user:password@host`, `pwd=...`, a bearer header, a key block) raises
+  `ObservationCredentialError` before anything is sent. `observation.prov_lines` gives the PROV-O triples for it
+  (instance, read time, descriptor kind and endpoint only). `ledger_revisions` gains `obs_instance`, `obs_connection`
+  and `obs_read_ms`; `Graph.KG.LedgerRevision`, `Graph.KG.Ledger` and `Graph.KG.LedgerRedact` changed: run
+  `initialize_schema()` once in each namespace.
 
 **Added: shapes on the ledger**
 

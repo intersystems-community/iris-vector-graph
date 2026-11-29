@@ -63,7 +63,7 @@ def _led_with_cursor(cursor, meta=None):
 # the statistics record
 # --------------------------------------------------------------------------- #
 
-_STATS_ROW = (7, 1, *([0] * len(CL._REJECTION_COLUMNS)), 1700000000000, "equal", 1699999999000, None)
+_STATS_ROW = (7, 1, *([0] * len(CL._REJECTION_COLUMNS)), 1700000000000, "equal", 1699999999000, None, 0)
 
 
 def test_a_statistics_read_that_fails_raises_instead_of_answering_zero_counters():

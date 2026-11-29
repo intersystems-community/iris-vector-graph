@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 from .errors import ChangesetOperationError, EmptyChangesetError
+from .observation import Observation
 
 REVISION_ID_SENTINEL = "$REVISION_ID"
 """Placeholder value for post_commit_properties that is substituted with the
@@ -110,6 +111,10 @@ class Changeset:
     ops: List[Dict[str, Any]] = field(default_factory=list)
     auto_stub_missing_nodes: bool = False
     post_commit_properties: Dict[str, Dict[str, str]] = field(default_factory=dict)
+    #: Where the state this changeset records was read from (spec 265 story 8): an ``Observation`` or a dict with
+    #: ``instance``, ``connection`` and ``read_ms``. Revision metadata only: not in the fingerprint, the diff or the
+    #: state root. A connection descriptor that holds a credential is refused (``ObservationCredentialError``).
+    observation: Optional[Any] = None
 
     # -- internal -----------------------------------------------------------
 
@@ -350,9 +355,12 @@ class Changeset:
     # -- validation / serialization -------------------------------------------
 
     def validate(self) -> None:
-        """Client-side checks that need no server: non-empty, op_ref targets valid."""
+        """Client-side checks that need no server: non-empty, op_ref targets valid, observation well-formed and free of
+        credentials."""
         if not self.ops:
             raise EmptyChangesetError("changeset has no operations")
+        if self.observation is not None:
+            Observation.coerce(self.observation)
         for i, op in enumerate(self.ops):
             ref = op.get("ref")
             if isinstance(ref, dict) and "op_ref" in ref:
@@ -419,6 +427,8 @@ class Changeset:
         }
         if self.post_commit_properties:
             d["post_commit_properties"] = self.post_commit_properties
+        if self.observation is not None:
+            d["observation"] = Observation.coerce(self.observation).to_wire()
         return d
 
     def canonical_json(self) -> str:

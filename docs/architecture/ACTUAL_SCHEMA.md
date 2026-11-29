@@ -220,9 +220,11 @@ columns are in `GraphSchema.get_fhir_graph_schema_sql` and their meaning in [FHI
 - **`ledger_revisions`**: one immutable row per committed revision. `seq` (contiguous from 1), `revision_id`
   (unique), `parent_id`, `kind` (`genesis`, `adoption`, `changeset`, `redaction`), `actor`, `actor_type`, `conn_user`,
   `committed_ms`, `message`, `source` (JSON), `correlation_id`, `idempotency_key`, `op_count`, `stmt_first`,
-  `stmt_last`. Triggers refuse `UPDATE` and `DELETE`.
+  `stmt_last`, and (4.8.0) `obs_instance`, `obs_connection` (JSON) and `obs_read_ms`, the observation of the state the
+  revision recorded (NULL when none, and after a redaction cleared them). Triggers refuse `UPDATE` and `DELETE`.
 - **`ledger_stats`**: one row, `ledger = 'default'`: `state`, `strict`, `head_seq`, `commits_ok` (every revision
-  written, genesis included), `replays_idem`, the refusal counters `rej_stale_head`, `rej_unknown_head`,
+  written, genesis included), `replays_idem`, `unchanged_commits` (4.8.0: commits that changed nothing and so wrote no
+  revision; NULL on a row from before it), the refusal counters `rej_stale_head`, `rej_unknown_head`,
   `rej_idem_conflict`, `rej_failed_op`, `rej_strict_block`, `rej_size_limit`, `rej_disabled`, `rej_lock_timeout`, and
   `last_verify_ms`, `last_verify_result`, `enabled_ms`, `disabled_ms`.
 

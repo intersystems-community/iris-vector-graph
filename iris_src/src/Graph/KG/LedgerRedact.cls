@@ -381,7 +381,7 @@ ClassMethod ClearRevision(pSeq As %Integer) As %String
     Set ^IVG.Ledger("redactedRev", pSeq) = ""
     Set %IVGLedgerRedaction = pSeq
     Try {
-        Set tRS = ##class(%SQL.Statement).%ExecDirect(, "UPDATE Graph_KG.ledger_revisions SET message = NULL, source = NULL, correlation_id = NULL, idempotency_key = NULL WHERE seq = ?", pSeq)
+        Set tRS = ##class(%SQL.Statement).%ExecDirect(, "UPDATE Graph_KG.ledger_revisions SET message = NULL, source = NULL, correlation_id = NULL, idempotency_key = NULL, obs_instance = NULL, obs_connection = NULL, obs_read_ms = NULL WHERE seq = ?", pSeq)
     } Catch ex {
         Kill %IVGLedgerRedaction
         Throw ex

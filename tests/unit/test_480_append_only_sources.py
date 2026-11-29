@@ -103,7 +103,10 @@ def test_the_one_update_of_a_revision_row_is_the_redactions_clearing_of_its_free
     m = re.search(r'"(UPDATE Graph_KG\.ledger_revisions SET [^"]*)"', src)
     assert m, "the clearing statement moved"
     sets = re.findall(r"(\w+) = NULL", m.group(1))
-    assert sorted(sets) == ["correlation_id", "idempotency_key", "message", "source"], "the clearing set names more than free text"
+    # the free text of a revision, and (story 8) where its state was read from: the observation names a system
+    assert sorted(sets) == [
+        "correlation_id", "idempotency_key", "message", "obs_connection", "obs_instance", "obs_read_ms", "source",
+    ], "the clearing set names more than free text and the observation"
     assert "=" not in re.sub(r"\w+ = NULL", "", m.group(1).split(" WHERE ")[0].split(" SET ")[1])
 
 
