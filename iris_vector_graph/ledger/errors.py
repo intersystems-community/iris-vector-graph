@@ -210,6 +210,57 @@ class LedgerNotSealedError(LedgerError):
     """The ledger was written before 4.8.0 and has no hash chain yet. ``ledger.seal()`` gives it one (spec 265 FR-006)."""
 
 
+class ShapeViolationError(LedgerError):
+    """A changeset would leave a registered shape violated, so it was not recorded (spec 265 FR-028).
+
+    ``report`` is a :class:`~iris_vector_graph.ledger.shape_gate.CommitReport`: each violation names the shape, the focus
+    entity, the constraint and the message, and ``operation_index`` where one operation can be named. The head, the
+    history, the live tables and the derived-index staleness signal are as they were.
+    """
+
+    def __init__(self, report, message: str = ""):
+        self.report = report
+        self.violations = list(report.violations)
+        shown = "; ".join(
+            f"{v.focus} violates {v.shape} ({v.constraint}): {v.message}"
+            + (f" [operation {v.operation_index}]" if v.operation_index is not None else "")
+            for v in self.violations[:5]
+        )
+        more = f" and {len(self.violations) - 5} more" if len(self.violations) > 5 else ""
+        super().__init__(message or f"the changeset breaks {len(self.violations)} shape constraint(s): {shown}{more}")
+
+
+class CouldNotValidateError(LedgerError):
+    """Shapes are registered and the changeset could not be checked against them (spec 265 FR-031), so it was not
+    recorded. Not a violation: "could not look" is never "conforms" (story 2).
+
+    ``reason`` is one of ``validator_not_installed``, ``validator_error``, ``malformed_shape``, ``unreadable``,
+    ``scope_too_large``, ``read_failed``, ``unresolved_reference``. ``items`` names what the check needed and could not
+    get (for ``unreadable``, the ``(kind, id, attr)`` triples ``ledger.unreadable_items()`` gives).
+    """
+
+    def __init__(self, message: str, *, reason: str = "validator_error", items=()):
+        self.reason = reason
+        self.items = list(items)
+        super().__init__(message)
+
+
+class ValidatorNotInstalledError(CouldNotValidateError, ImportError):
+    """A shape is registered, or a registration was attempted, and ``pyshacl`` (or ``rdflib``) is not installed. The
+    commit is refused; it is never allowed to pass unvalidated (spec 265 story 5 scenario 5)."""
+
+    def __init__(self, message: str):
+        CouldNotValidateError.__init__(self, message, reason="validator_not_installed")
+
+
+class ShapeMalformedError(LedgerError):
+    """The text offered as a shape is not a shape graph the validator can load. Nothing was recorded."""
+
+
+class UnknownShapeError(LedgerError):
+    """The ledger holds no shape of that name."""
+
+
 # How Graph.KG.LedgerApply spells "the relationship pointed at a node that is not there".
 _MISSING_NODE_PREFIX = "node_not_found: '"
 
@@ -286,5 +337,10 @@ __all__ = [
     "InvalidRedactionTargetError",
     "LedgerVerificationReadError",
     "LedgerNotSealedError",
+    "ShapeViolationError",
+    "CouldNotValidateError",
+    "ValidatorNotInstalledError",
+    "ShapeMalformedError",
+    "UnknownShapeError",
     "from_commit_error",
 ]

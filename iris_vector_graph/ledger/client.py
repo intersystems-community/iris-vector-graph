@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .changeset import Changeset
+from .shapes import SHAPE_LABEL
 from .errors import (
     LedgerError,
     LedgerNotSealedError,
@@ -419,6 +420,10 @@ class GraphLedger:
         stays locked until the caller's transaction ends, so another commit waits for it (up to the lock timeout).
         """
         changeset.validate()
+        return self._commit_plain(changeset, kind)
+
+    def _commit_plain(self, changeset: Changeset, kind: str) -> CommitResult:
+        """:meth:`commit` without the shape gate: the transport, in the caller's transaction when it has one."""
         from iris_vector_graph._write_txn import caller_transaction_level, write_txn
 
         if caller_transaction_level(self._engine.conn) is None:
@@ -855,6 +860,108 @@ class GraphLedger:
         from .replay import verify as _verify
 
         return _verify(self, adopt=adopt, actor=actor, anchor=anchor)
+
+    # -- shapes (spec 265 story 5) ------------------------------------------------
+
+    def _shape_reader(self):
+        from .shapes import LiveShapeReader
+
+        return LiveShapeReader(self._engine.conn, self._schema())
+
+    def shapes(self, at=None):
+        """The shapes registered on this ledger: a :class:`~iris_vector_graph.ledger.shapes.ShapeSet`.
+
+        ``at=None`` is the head. ``at`` may also be anything :meth:`resolve_as_of` takes (a revision id, a ``seq``, a
+        time): the set in force then, read from the reconstruction of that revision, because a shape is a record of the
+        ledger's own state. ``shapes().digest`` is the digest a commit records as the set it was validated against
+        (``RevisionInfo.validated_against``); it is None when no shape is registered. Reads only."""
+        from .shapes import ShapeSet
+
+        if at is None:
+            return self._shape_reader().read()
+        from .asof import read_state
+
+        self._refuse_while_redacting()
+        state, _served = read_state(self, at)
+        return ShapeSet.from_state(state)
+
+    def register_shape(
+        self,
+        name: str,
+        shapes,
+        *,
+        allow_unreadable: bool = False,
+        actor: str = "system:ledger-shapes",
+        message: Optional[str] = None,
+        check_existing: bool = True,
+    ) -> "ShapeRegistration":
+        """Register (or replace) the shape ``name`` on this ledger. From the next commit on, every changeset is
+        validated against the shapes in force before it is recorded (spec 265 FR-028).
+
+        ``shapes`` is SHACL Core as Turtle or JSON-LD text, the path of a file of either, or an ``rdflib.Graph``. The
+        validator is the optional ``pyshacl`` (``pip install 'iris-vector-graph[rdf]'``); without it registering is
+        refused with :class:`~iris_vector_graph.ledger.errors.ValidatorNotInstalledError`, because a ledger with shapes
+        and no validator would refuse every commit. Text that is not valid, or that the validator cannot load, is
+        :class:`~iris_vector_graph.ledger.errors.ShapeMalformedError`; nothing is recorded.
+
+        The shape is recorded as one revision (a node ``ivg:shape:<name>`` of the ledger's own state), so the shapes in
+        force at any revision can be read back and an as-of read sees them. The registering revision itself is not
+        validated. Content that already violates the shape does not stop the registration (FR-033):
+        ``result.existing_violations`` is the validator's report over the whole live graph, and None when
+        ``check_existing=False`` (it was not looked at; None is not "no violations"). A look that fails refuses the
+        registration (:class:`~iris_vector_graph.ledger.errors.CouldNotValidateError`).
+
+        ``allow_unreadable=True`` lets commits through when an item this shape needs is recorded as unreadable
+        (default: they are refused, story 2). Registering the text that is already registered records nothing.
+        """
+        from .errors import CouldNotValidateError
+        from .shapes import Shape, ShapeRegistration, check_shape_loads, normalize_shapes_source
+
+        if not isinstance(name, str) or not name.strip() or name != name.strip() or len(name) > 200:
+            raise ValueError(f"a shape name is a non-empty text of at most 200 characters without edge spaces, got {name!r}")
+        text, fmt = normalize_shapes_source(name, shapes)
+        shape = Shape(name, text, fmt, bool(allow_unreadable))
+        check_shape_loads(shape)
+        current = self._shape_reader().read()
+        if current.get(name) == shape:
+            return ShapeRegistration(name=name, changed=False, revision=None, shape_set_digest=current.digest,
+                                     existing_violations=None)
+        existing = None
+        if check_existing:
+            try:
+                existing = self._engine.validate_shacl(shape.graph())
+            except Exception as e:
+                raise CouldNotValidateError(
+                    f"could not look at the content that is already there to report what it violates "
+                    f"({type(e).__name__}: {e}); the shape was not registered",
+                    reason="validator_error",
+                ) from e
+        cs = Changeset(actor=actor, actor_type="system", message=message or f"register shape {name}")
+        cs.upsert_node(shape.node_id, labels=[SHAPE_LABEL], properties=shape.props())
+        cs.validate()
+        result = self._commit_plain(cs, "changeset")
+        return ShapeRegistration(
+            name=name,
+            changed=True,
+            revision=result.revision,
+            shape_set_digest=current.with_shape(shape).digest,
+            existing_violations=existing,
+        )
+
+    def remove_shape(self, name: str, *, actor: str = "system:ledger-shapes", message: Optional[str] = None):
+        """Remove the shape ``name``: one revision. The commits after it are no longer checked against it, and the
+        revisions before it keep the digest they were validated against. Returns the revision;
+        :class:`~iris_vector_graph.ledger.errors.UnknownShapeError` when no shape has that name (nothing recorded)."""
+        from .errors import UnknownShapeError
+        from .shapes import SHAPE_ID_PREFIX
+
+        current = self._shape_reader().read()
+        if current.get(name) is None:
+            raise UnknownShapeError(f"no shape named {name!r} is registered (registered: {current.names})")
+        cs = Changeset(actor=actor, actor_type="system", message=message or f"remove shape {name}")
+        cs.delete_node(SHAPE_ID_PREFIX + name, mode="detach")
+        cs.validate()
+        return self._commit_plain(cs, "changeset").revision
 
     # -- the hash chain (spec 265) ----------------------------------------------
 
