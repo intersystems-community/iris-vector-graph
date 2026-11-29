@@ -104,6 +104,9 @@ ClassMethod RevisionObj(pSeq As %Integer) As %DynamicObject
     If tRev.CorrelationId = "" { Do tObj.%Set("correlation_id", "", "null") } Else { Do tObj.%Set("correlation_id", tRev.CorrelationId) }
     If tRev.IdempotencyKey = "" { Do tObj.%Set("idempotency_key", "", "null") } Else { Do tObj.%Set("idempotency_key", tRev.IdempotencyKey) }
     Do tObj.%Set("op_count", +tRev.OpCount, "number")
+    // Spec 265: the revision's chain hash ("" for a revision of a ledger not yet sealed)
+    Set tChainHash = $ListGet($Get(^IVG.Ledger("chain", pSeq), ""), 2)
+    If tChainHash = "" { Do tObj.%Set("chain_hash", "", "null") } Else { Do tObj.%Set("chain_hash", tChainHash) }
     Return tObj
 }
 
@@ -497,6 +500,15 @@ ClassMethod CommitInTxn(pPayload As %String, pMetaJson As %String, ByRef pBump A
         }
     }
 
+    // 3b. Spec 265 FR-006: a ledger written before 4.8.0 is sealed once, here, in this transaction, so the changeset
+    // below is chained. expected_head was checked against the head the caller saw; the seal then moves it by one.
+    If ##class(Graph.KG.LedgerChain).NeedsSeal() {
+        Set tErr = ##class(Graph.KG.LedgerChain).SealInLock("system:ledger-seal", .tSealed)
+        If tErr '= "" Return tErr
+        Set tHeadSeq = +$Get(^IVG.Ledger("head"), 0)
+        Set tHeadId = $Get(^IVG.Ledger("idBySeq", tHeadSeq), "")
+    }
+
     // 4. apply
     Set tSeq = tHeadSeq + 1
     Kill tRecords
@@ -535,15 +547,22 @@ ClassMethod WriteRevision(pSeq As %Integer, pKind As %String, pActor As %String,
         Set ^IVG.Ledger("rec", pSeq, tI) = pRecords(tI)
     }
     Set tId = ..NewId()
+    Set tActor = $Select(pActor = "": "system:ledger", 1: pActor)
+    Set tActorType = $Select(pActorType = "": "system", 1: pActorType)
+    Set tNow = ..NowMs()
+    // Spec 265 FR-011: no revision without a chain hash. The record digests and the hash are written in this
+    // transaction, from the facts the row is about to hold.
+    Set tErr = ##class(Graph.KG.LedgerChain).ChainRevision(pSeq, pKind, tActor, tActorType, $Username, tNow, +pRecords)
+    If tErr '= "" Return tErr
     Set tRev = ##class(Graph.KG.LedgerRevision).%New()
     Set tRev.Seq = pSeq
     Set tRev.RevisionId = tId
     Set tRev.ParentId = pParentId
     Set tRev.Kind = pKind
-    Set tRev.Actor = $Select(pActor = "": "system:ledger", 1: pActor)
-    Set tRev.ActorType = $Select(pActorType = "": "system", 1: pActorType)
+    Set tRev.Actor = tActor
+    Set tRev.ActorType = tActorType
     Set tRev.ConnUser = $Username
-    Set tRev.CommittedMs = ..NowMs()
+    Set tRev.CommittedMs = tNow
     Set tRev.Message = pMessage
     Set tRev.Source = pSource
     Set tRev.CorrelationId = pCorrelation
