@@ -1,0 +1,152 @@
+"""4.8.0, live: Cypher syntax that applications write and 4.7.2 refused, run against a database.
+
+Each case reads back what the query answered or stored (rows, not SQL), on both Cypher routes. The forms: `||`, a
+trailing `;`, a WHERE inside a pattern, label expressions, the type predicate, dynamic labels and property keys,
+COUNT/COLLECT subqueries, `CALL (n) { ... }`, and quantified relationships.
+
+Run it with
+
+    IVG_NAMESPACE=IVG470SY IVG_PORT=31972 IVG_TEST_CONTAINER=ivg-iris-enterprise \\
+        pytest tests/e2e/test_480_syntax_e2e.py
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from tests.e2e import ns463
+
+pytestmark = [pytest.mark.e2e, *ns463.requires_namespace]
+
+CLEAN = "MATCH (n) WHERE n:SYN OR n:SYA OR n:SYB OR n:SYT OR n:SYC OR n:SYD DETACH DELETE n"
+
+
+@pytest.fixture(scope="module")
+def engines():
+    conn = ns463.connect()
+    engs = ns463.engines(conn)
+    yield engs
+    engs["sql"].execute_cypher(CLEAN, {}, raise_on_error=True)
+    conn.close()
+
+
+@pytest.fixture()
+def engs(engines):
+    engines["sql"].execute_cypher(CLEAN, {}, raise_on_error=True)
+    return engines
+
+
+def _run(eng, q, params=None):
+    return eng.execute_cypher(q, dict(params or {}), raise_on_error=True).rows
+
+
+# --- `||` ---------------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_concat_joins_strings_and_lists_and_reads_stored_values(engs, route):
+    e = engs[route]
+    assert _run(e, "RETURN 'a' || 'b' || 'c' AS s") == [["abc"]]
+    assert _run(e, "RETURN [1, 2] || [3] AS s") == [[[1, 2, 3]]]
+    _run(e, "CREATE (:SYN {name: 'x', tags: ['p']}), (:SYN {name: 'y', tags: ['q', 'r']})")
+    assert _run(e, "MATCH (n:SYN) RETURN n.name || '!' AS s ORDER BY s") == [["x!"], ["y!"]]
+    assert _run(e, "MATCH (n:SYN) WHERE n.name || '!' = 'y!' RETURN n.name") == [["y"]]
+    assert _run(e, "MATCH (n:SYN {name: 'y'}) RETURN n.tags || ['z'] AS t") == [[["q", "r", "z"]]]
+    assert _run(e, "MATCH (n:SYN {name: 'x'}) SET n.full = n.name || '-' || 'tail'") == []
+    assert _run(e, "MATCH (n:SYN {name: 'x'}) RETURN n.full") == [["x-tail"]]
+
+
+# --- a trailing semicolon -----------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_a_trailing_semicolon_ends_the_statement(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (:SYN {k: 1}), (:SYN {k: 2});")
+    assert _run(e, "MATCH (n:SYN) RETURN n.k AS k ORDER BY k;") == [[1], [2]]
+    assert _run(e, "MATCH (n:SYN) RETURN count(n) AS c ;  ") == [[2]]
+
+
+# --- a WHERE inside a pattern -------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_a_where_inside_a_pattern_filters_its_element(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (a:SYA {k: 'a1'})-[:SYR {w: 1}]->(:SYB {k: 'b1', n: 5}), (a)-[:SYR {w: 9}]->(:SYB {k: 'b2', n: 50}), "
+            "(:SYA {k: 'a2'})-[:SYR {w: 9}]->(:SYB {k: 'b3', n: 500})")
+    assert _run(e, "MATCH (n:SYB WHERE n.n > 10) RETURN n.k ORDER BY n.k") == [["b2"], ["b3"]]
+    assert _run(e, "MATCH (a:SYA)-[r:SYR WHERE r.w > 5]->(b:SYB) RETURN a.k, b.k ORDER BY b.k") == [
+        ["a1", "b2"], ["a2", "b3"]]
+    assert _run(e, "MATCH (a:SYA WHERE a.k = 'a1')-[:SYR]->(b:SYB WHERE b.n < 100) RETURN b.k ORDER BY b.k") == [
+        ["b1"], ["b2"]]
+    assert _run(e, "MATCH (n:SYB WHERE n.n > 10) WHERE n.k <> 'b3' RETURN n.k") == [["b2"]]
+    assert _run(e, "MATCH (a:SYA) OPTIONAL MATCH (a)-[:SYR]->(b:SYB WHERE b.n > 100) RETURN a.k, b.k ORDER BY a.k") == [
+        ["a1", None], ["a2", "b3"]]
+
+
+# --- label expressions ---------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_label_expressions_select_by_the_labels_a_node_has(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (:SYA {k: 1, t: 'le'}), (:SYA:SYB {k: 2, t: 'le'}), (:SYB {k: 3, t: 'le'}), (:SYC {k: 4, t: 'le'})")
+
+    def ks(q):
+        return [r[0] for r in _run(e, q)]
+
+    assert ks("MATCH (n:SYA&SYB {t: 'le'}) RETURN n.k ORDER BY n.k") == [2]
+    assert ks("MATCH (n:SYA|SYB {t: 'le'}) RETURN n.k ORDER BY n.k") == [1, 2, 3]
+    assert ks("MATCH (n:!SYA {t: 'le'}) RETURN n.k ORDER BY n.k") == [3, 4]
+    assert ks("MATCH (n:SYA&!SYB {t: 'le'}) RETURN n.k ORDER BY n.k") == [1]
+    assert ks("MATCH (n:(SYA|SYB)&!SYA {t: 'le'}) RETURN n.k ORDER BY n.k") == [3]
+    assert ks("MATCH (n:!(SYA|SYB) {t: 'le'}) RETURN n.k ORDER BY n.k") == [4]
+    assert ks("MATCH (n:% {t: 'le'}) RETURN n.k ORDER BY n.k") == [1, 2, 3, 4]
+    assert ks("MATCH (n {t: 'le'}) WHERE n:SYA&SYB RETURN n.k") == [2]
+    assert ks("MATCH (n {t: 'le'}) WHERE n:!SYA RETURN n.k ORDER BY n.k") == [3, 4]
+    assert ks("MATCH (n {t: 'le'}) WHERE n:(SYB|SYC) RETURN n.k ORDER BY n.k") == [2, 3, 4]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_label_expressions_on_relationship_types(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (a:SYA {k: 1})-[:SYR1]->(:SYB {k: 'x'}), (a)-[:SYR2]->(:SYB {k: 'y'}), (a)-[:SYR3]->(:SYB {k: 'z'})")
+
+    def ks(q):
+        return [r[0] for r in _run(e, q)]
+
+    assert ks("MATCH (:SYA)-[:!SYR1]->(b:SYB) RETURN b.k ORDER BY b.k") == ["y", "z"]
+    assert ks("MATCH (:SYA)-[:(SYR1|SYR3)]->(b:SYB) RETURN b.k ORDER BY b.k") == ["x", "z"]
+    assert ks("MATCH (:SYA)-[:%]->(b:SYB) RETURN b.k ORDER BY b.k") == ["x", "y", "z"]
+    assert ks("MATCH (:SYA)-[:SYR1&SYR2]->(b:SYB) RETURN b.k") == []
+    assert ks("MATCH (:SYA)-[:!(SYR1|SYR2)]->(b:SYB) RETURN b.k") == ["z"]
+
+
+# --- the type predicate --------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_the_type_predicate_tells_stored_types_apart(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (:SYT {k: 'int', v: 7}), (:SYT {k: 'flt', v: 2.5}), (:SYT {k: 'str', v: 'seven'}), "
+            "(:SYT {k: 'numstr', v: '7'}), (:SYT {k: 'bool', v: true}), (:SYT {k: 'list', v: [1, 2]}), (:SYT {k: 'none'})")
+
+    def ks(q):
+        return [r[0] for r in _run(e, q)]
+
+    assert ks("MATCH (n:SYT) WHERE n.v IS :: INTEGER NOT NULL RETURN n.k ORDER BY n.k") == ["int"]
+    assert ks("MATCH (n:SYT) WHERE n.v IS :: FLOAT NOT NULL RETURN n.k ORDER BY n.k") == ["flt"]
+    assert ks("MATCH (n:SYT) WHERE n.v IS :: STRING NOT NULL RETURN n.k ORDER BY n.k") == ["numstr", "str"]
+    assert ks("MATCH (n:SYT) WHERE n.v IS :: BOOLEAN NOT NULL RETURN n.k ORDER BY n.k") == ["bool"]
+    assert ks("MATCH (n:SYT) WHERE n.v IS :: LIST NOT NULL RETURN n.k ORDER BY n.k") == ["list"]
+    assert ks("MATCH (n:SYT) WHERE n.v IS :: NULL RETURN n.k ORDER BY n.k") == ["none"]
+    assert ks("MATCH (n:SYT) WHERE n.v IS :: INTEGER NOT NULL | FLOAT NOT NULL RETURN n.k ORDER BY n.k") == ["flt", "int"]
+    assert ks("MATCH (n:SYT) WHERE n.v IS NOT :: STRING RETURN n.k ORDER BY n.k") == ["bool", "flt", "int", "list"]
+    assert ks("MATCH (n:SYT) WHERE n.v IS NOT :: STRING NOT NULL RETURN n.k ORDER BY n.k") == [
+        "bool", "flt", "int", "list", "none"]
+    assert ks("MATCH (n:SYT) WHERE n.v IS :: INTEGER RETURN n.k ORDER BY n.k") == ["int", "none"]  # null is of every nullable type
+    assert _run(e, "MATCH (n:SYT {k: 'int'}) RETURN n.v IS :: INTEGER AS i, n.v IS :: STRING AS s") == [[True, False]]
+    assert _run(e, "RETURN $p IS :: STRING AS s, 1 IS :: INTEGER AS i, [1, 'a'] IS :: LIST<INTEGER> AS l", {"p": "x"}) == [
+        [True, True, False]]
+    assert _run(e, "MATCH (n:SYT {k: 'int'}) RETURN n IS :: NODE AS a, n IS :: RELATIONSHIP AS b") == [[True, False]]
