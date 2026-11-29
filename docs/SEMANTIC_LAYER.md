@@ -216,6 +216,11 @@ def ingest(engine, bundle, shapes_path, load_bundle):
 The validation runs after the write, so a refusal here does not undo it; roll back or erase what `load_bundle` wrote.
 To read a FHIR repository as a graph without copying it, see [FHIR graph](FHIR_GRAPH.md).
 
+To refuse bad data before it is written instead, register the shapes on the revision ledger
+(`engine.ledger.register_shape(name, shapes)`): a changeset that would leave the graph breaking one is rejected, and
+nothing is recorded. The same IRIs and the same shapes apply; see
+[Shapes: a commit that breaks a shape is rejected](USER_GUIDE.md#shapes-a-commit-that-breaks-a-shape-is-rejected).
+
 ## PROV-O provenance from temporal edges
 
 `prov_export` writes the default graph's temporal edges as PROV-O, one `prov:Activity` per edge:

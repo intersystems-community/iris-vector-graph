@@ -765,6 +765,7 @@ _BASELINE_DIR = "ivg-doctest"  # under the instance's mgr directory
 #: lock     only ever a Lock name; holds no data
 IVG_GLOBALS = {
     "IVG.Ledger": ("setting", "set sc=##class(Graph.KG.Ledger).PurgeAll()"),  # state, strict, limits, revisions
+    "IVG.LedgerShapes": ("setting", "do ##class(Graph.KG.LedgerShapeLog).Clear()"),  # shape set each revision was checked against
     "IVG.GraphMode": ("setting", "kill ^IVG.GraphMode"),  # which graphs are multigraphs
     "IVG.TemporalStructural": ("setting", "kill ^IVG.TemporalStructural"),  # temporal-only predicates
     "IVG.CypherGen": ("setting", "kill ^IVG.CypherGen"),  # the namespace's compiled-plan mode, test hooks

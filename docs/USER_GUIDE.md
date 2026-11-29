@@ -1350,6 +1350,81 @@ bypass_refused
 A temporal edge can be part of a changeset too (`cs.create_temporal_edge(...)`), committed in the same transaction as
 the structural operations.
 
+### Shapes: a commit that breaks a shape is rejected
+
+A ledger can hold SHACL shapes (the [SHACL validation](SEMANTIC_LAYER.md#shacl-validation) syntax and IRIs), and once it
+holds one, a changeset is checked against them before it is recorded. A changeset that would leave the graph breaking a
+shape is refused, nothing is written, and the error names every violation. This needs `pyshacl` and `rdflib` (the
+`[rdf]` extra); with a shape registered and no validator installed, every commit is refused as `could not validate`
+(`ValidatorNotInstalledError`), never recorded unchecked.
+
+<!-- doc-test: skip reason="needs the [rdf] extra; shown for the shape of the calls and the errors" -->
+
+```python
+from iris_vector_graph.ledger import Changeset, ShapeViolationError
+
+shape = """
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ivg: <urn:ivg:> .
+ivg:TEdge a sh:NodeShape ;
+    sh:targetSubjectsOf ivg:T ;
+    sh:class ivg:A ;
+    sh:property [ sh:path ivg:T ; sh:class ivg:B ] .
+"""
+registration = engine.ledger.register_shape("edges", shape)   # a revision of its own
+registration.existing_violations                              # what the graph already breaks, if anything
+
+cs = Changeset(actor="app:ingest", actor_type="ingest")
+cs.create_node("a", labels=["A"])
+cs.create_node("b", labels=["Wrong"])
+cs.create_relationship("a", "T", "b")
+try:
+    engine.ledger.commit(cs)
+except ShapeViolationError as e:
+    [(v.shape_name, v.focus, v.value, v.operation_index) for v in e.report.violations]
+```
+
+- **Shapes are records of the ledger.** `register_shape(name, shape, allow_unreadable=False)`, `remove_shape(name)` and
+  `ledger.shapes(at=None)` (the set in force now, or at a revision) are changes to the ledger's own state, so they have
+  a revision, are read as of any revision, and are covered by `verify()`. They are stored as nodes labelled `IvgShape`
+  with ids `ivg:shape:<name>`: they appear in the live graph, and editing one directly instead of through
+  `register_shape` is not checked at registration (a shape the validator cannot load then fails every later commit
+  closed, as `could not validate`). `ShapeSet.digest` is the SHA-256 of the set (name, text hash and allowance of each,
+  sorted by name); it is `None` for an empty set. A shape too large for one record (60,000 characters) is refused.
+- **What is checked.** The changeset is applied to a projection of the entities it reaches: the nodes it touches, the
+  nodes one relationship away from them in either direction (so a change to one end of a relationship is checked
+  against the shapes that name the other end), and the nodes the shapes' targets select among those. A touched
+  entity's violations always refuse the commit. A violation on an entity that is only tied to one is refused only when
+  the changeset introduced it, so content that already broke a shape does not block unrelated changes. A violation
+  that a later operation of the same changeset repairs is not one: only the end state is checked, and `operation_index`
+  on a violation is the last operation of the changeset that named its focus (else one that named an entity tied to it). A violation of severity `Warning` or `Info` does not
+  refuse; it comes back in `result.validation.warnings`.
+- **The shape set recorded with a commit.** A commit that was checked records the digest of the set it was checked
+  against: `ledger.validated_against(revision_id)` returns it, or `None` for a revision made with no shape in force and
+  for the system's own revisions. The digest is written in the commit's transaction, and the commit is pinned to the
+  head it was checked against (`expected_head`), so a writer that loses a race is refused as stale, re-read, and
+  checked again against the head that won; a check made at an older head is never what is recorded. The retry is
+  bounded (3 attempts), then `StaleHeadError`; a changeset that pins `expected_head` itself is not retried and gets
+  `StaleHeadError` at once. A commit inside your own transaction rolls back with it, shape check
+  and digest included.
+- **Could not validate is not valid.** A check that cannot be made raises `CouldNotValidateError` (never a
+  `ShapeViolationError`, never a pass), with a `reason`: `validator_not_installed`, `read_failed` (the live tables
+  or the registered shapes could not be read), `malformed_shape` (the validator cannot load a shape), `validator_error`
+  (the validator failed for another reason), `scope_too_large` (more than `ledger.shape_scope_limit` nodes, 20,000 by
+  default, would have to be read), `unresolved_reference` (a relationship named only by a statement id, which the
+  gate cannot resolve) or `unreadable`. The last is the ledger's own "could not look" (see `mark_*_unreadable`
+  above): a shape that needs an item recorded as unreadable cannot be shown satisfied, so a commit that depends on
+  it is refused naming the item (`e.items`), unless the shape was registered with `allow_unreadable=True`, which
+  says an unreadable item counts as satisfying that shape. The allowance is part of the shape's record and of its
+  digest, and is per shape.
+- **The system's own revisions are not gated.** An adoption (`verify(adopt=True)`) records what the tables already
+  hold and is never refused; when that content breaks a shape, the adoption's `source["shape_check"]` carries the
+  violations and the digest, and when the check could not be made it says so. A genesis, seal and redaction are not
+  checked, and a shape's own registration is not checked against itself.
+- **Cost.** With no shape registered a commit makes one indexed probe (0.16 ms measured on a scratch namespace; median
+  commit 1.18 ms with the probe, 0.99 ms without). With shapes the commit reads the touched entities and their
+  neighbours, and costs what pyshacl costs on that projection.
+
 ---
 
 ## 10. Export and snapshots
