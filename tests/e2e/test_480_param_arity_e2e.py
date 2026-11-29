@@ -167,6 +167,27 @@ def test_a_null_guard_in_a_where_that_feeds_a_write(engs, route):
 
 
 @pytest.mark.parametrize("route", ns463.ROUTES)
+def test_a_null_guard_in_a_where_reads_every_node_when_the_parameter_is_null(engs, route):
+    """`$p IS NULL OR k.p = $p` with `$p = null`: the second operand is null, the first true, so every node is kept."""
+    q = "MATCH (k:PK) WHERE $p IS NULL OR k.p = $p RETURN k.id AS id ORDER BY id"
+    assert _run(engs[route], q, {"p": None}) == [["k1"], ["k2"]]
+    assert _run(engs[route], q, {"p": "y"}) == [["k2"]]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_and_or_with_a_null_operand_in_a_where_keep_three_valued_logic(engs, route):
+    """true OR null keeps the row; true AND null drops it; NOT (true OR null) is false, NOT (false AND null) is true."""
+
+    def rows(where):
+        return _run(engs[route], f"MATCH (k:PK) WHERE {where} RETURN k.id AS id ORDER BY id")
+
+    assert rows("k.p = 'x' OR null") == [["k1"]]
+    assert rows("k.p = 'x' AND null") == []
+    assert rows("NOT (k.p = 'x' OR null)") == []
+    assert rows("NOT (k.p = 'x' AND null)") == [["k2"]]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
 def test_a_merge_with_a_parameter_in_each_action(engs, route):
     """ON CREATE writes `$a`, ON MATCH writes `$b`: the first run creates, the second matches."""
     q = "MERGE (u:PU {email: $email}) ON CREATE SET u.a = $a ON MATCH SET u.a = $b RETURN u.a AS a"
