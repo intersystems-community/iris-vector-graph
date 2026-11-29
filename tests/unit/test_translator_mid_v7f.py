@@ -514,11 +514,14 @@ class TestListComprehensionAndReduce:
 
     # reduce() basic
     def test_reduce_basic(self):
-        sql = check("RETURN reduce(acc = 0, x IN [1, 2, 3] | acc + x)")
+        # a list written in the query is worked out (4.8.0); a list a row holds is summed in SQL
+        assert "6" in check("RETURN reduce(acc = 0, x IN [1, 2, 3] | acc + x)")
+        sql = check("UNWIND [[1, 2]] AS l RETURN reduce(acc = 0, x IN l | acc + x)")
         assert "SUM" in sql or "JSON_TABLE" in sql
 
     def test_reduce_with_float_init(self):
-        sql = check("RETURN reduce(acc = 0.0, x IN [1.0, 2.0] | acc + x)")
+        assert "3.0" in check("RETURN reduce(acc = 0.0, x IN [1.0, 2.0] | acc + x)")
+        sql = check("UNWIND [[1.0, 2.0]] AS l RETURN reduce(acc = 0.0, x IN l | acc + x)")
         assert "SUM" in sql or "JSON_TABLE" in sql
 
     # List comprehension on collect source (aggregate)

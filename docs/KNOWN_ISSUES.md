@@ -131,6 +131,19 @@ s * 2` raise `UndefinedVariable: Variable 's' not defined` and write nothing. Th
 - **Workaround:** run the call as its own statement and pass its answer to the next as a `$parameter`.
 - **Check:** the statement raises.
 
+### A number computed by SQL from a row can read back as the other number type
+
+- **Symptom:** `RETURN coalesce(n.zz, n.i + 1)` of an integer `n.i` of 3 answers `4.0`, and `UNWIND [[0.5, 0.5]] AS l
+RETURN reduce(s = 0, x IN l | s + x)` answers the integer `1` (the float is `1.0`). A map element that is a string
+  of digits (`WITH {a: '1'} AS m RETURN m['a'], m.a`) answers the integer 1 for both.
+- **Cause:** IRIS does not carry an integer or a float through arithmetic, a `SUM` or `JSON_VALUE`; IVG decodes the
+  column by what the query shows (a literal, a parameter, a stored value's own type). Where the query shows nothing
+  (a sum over a list a row holds, an arithmetic result inside `coalesce`), a whole number reads as an integer, as
+  `sum()` does, and a number-looking string read from a map reads as a number.
+- **Versions:** all.
+- **Workaround:** `toFloat()` or `toInteger()` of the value, and keep a digits-only string out of a map you read by key.
+- **Check:** `RETURN reduce(s = 0, x IN $l | s + x)` with `[0.5, 0.5]` as `$l` (a parameter list is typed: 1.0).
+
 ### `EXISTS (...)` with several patterns refuses a property map
 
 - **Symptom:** `EXISTS { (a)-->(b), (b)-->(c {k: 1}) }` raises "does not support a property map on a node: use WHERE".

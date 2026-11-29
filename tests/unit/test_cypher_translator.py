@@ -496,12 +496,14 @@ class TestUtilityFunctions:
     """Test Cypher utility functions map correctly to IRIS SQL."""
 
     def test_coalesce_multiple_args(self):
-        """Test coalesce(a, b, c) maps to COALESCE()."""
+        """coalesce(a, b, c) of constants is the first that is not null (4.8.0: no COALESCE, which cast each to text);
+        a column among them maps to COALESCE()."""
         query = "RETURN coalesce(null, null, 'default') AS r"
         result = translate_to_sql(parse_query(query))
         sql = result.sql if isinstance(result.sql, str) else "\n".join(result.sql)
-        assert "COALESCE" in sql
-        assert "'default'" in sql
+        assert "'default'" in sql and "NULL" not in sql.split("'default'")[0].split("SELECT")[-1]
+        sql = translate_to_sql(parse_query("MATCH (n) WHERE coalesce(n.a, n.b, 'default') = 'x' RETURN n")).sql
+        assert "COALESCE" in (sql if isinstance(sql, str) else "\n".join(sql))
 
     def test_nullIf_equal(self):
         """Test nullIf(a, b) maps to NULLIF()."""

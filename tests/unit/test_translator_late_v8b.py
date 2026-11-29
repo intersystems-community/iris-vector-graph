@@ -434,8 +434,9 @@ class TestExprFunctionCall:
         assert "SIGN" in sql
 
     def test_coalesce(self):
-        sql = tr("RETURN coalesce(null, 1)")
-        assert "COALESCE" in sql
+        # constants: the first that is not null, as it is (4.8.0); a column among them is COALESCE()
+        assert "((1))" in tr("RETURN coalesce(null, 1)")
+        assert "COALESCE" in tr("MATCH (n) WHERE coalesce(n.a, 1) > 0 RETURN n")
 
     def test_nullif(self):
         sql = tr("RETURN nullIf(1, 1)")

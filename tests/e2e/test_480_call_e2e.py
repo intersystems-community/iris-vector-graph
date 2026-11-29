@@ -142,3 +142,72 @@ def test_create_merge_and_delete_after_a_call_that_follows_a_match(graph, route)
 def test_a_call_with_nothing_after_it_stays_the_query(graph, route):
     e = graph[route]
     assert _run(e, "CALL ivg.neighbors('a1') YIELD neighbor RETURN neighbor.id AS id ORDER BY id") == [["b1"], ["b2"]]
+
+
+# --- 2. a number answered as its text, or as the other number type -----------------------------------------------------
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_coalesce_of_constants_answers_the_first_value_with_its_type(engs, route):
+    e = engs[route]
+    # one after the other: IRIS caches a bare literal under the type it first met (a 'a' after a 7 answered 0)
+    assert ns463.typed(_run(e, "RETURN coalesce(null, 7) AS c")) == [[(7, "int")]]
+    assert ns463.typed(_run(e, "RETURN coalesce(null, 'a', 2.5) AS c")) == [[("a", "str")]]
+    assert ns463.typed(_run(e, "RETURN coalesce(null, 2.5) AS c")) == [[(2.5, "float")]]
+    assert ns463.typed(_run(e, "RETURN coalesce(null, true) AS c")) == [[(True, "bool")]]
+    assert ns463.typed(_run(e, "RETURN coalesce(null, null) AS c")) == [[(None, "NoneType")]]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_a_map_read_by_a_key_answers_the_typed_value(engs, route):
+    e = engs[route]
+    assert ns463.typed(_run(e, "WITH {a: 1} AS m, 'a' AS k RETURN m[k] AS v")) == [[(1, "int")]]
+    assert ns463.typed(_run(e, "WITH {a: 1} AS m RETURN m['a'] AS v")) == [[(1, "int")]]
+    assert ns463.typed(_run(e, "WITH {a: 1.5, b: 'x'} AS m, 'a' AS k RETURN m[k] AS v, m['b'] AS b")) == [
+        [(1.5, "float"), ("x", "str")]]
+    assert ns463.typed(_run(e, "UNWIND ['a', 'b'] AS k WITH {a: 1.5, b: 'x'} AS m, k RETURN m[k] AS v")) == [
+        [(1.5, "float")], [("x", "str")]]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_reduce_over_integers_is_an_integer(engs, route):
+    e = engs[route]
+    assert ns463.typed(_run(e, "RETURN reduce(s = 0, x IN [1, 2, 3] | s + x) AS r")) == [[(6, "int")]]
+    assert ns463.typed(_run(e, "RETURN reduce(s = 0, x IN [1, 2, 3] | s + x * 2) AS r")) == [[(12, "int")]]
+    assert ns463.typed(_run(e, "RETURN reduce(s = 0.0, x IN [1, 2, 3] | s + x) AS r")) == [[(6.0, "float")]]
+    assert ns463.typed(_run(e, "RETURN reduce(s = 0, x IN [1, 2.5] | s + x) AS r")) == [[(3.5, "float")]]
+    assert ns463.typed(_run(e, "UNWIND [[1, 2], [3]] AS l RETURN reduce(s = 0, x IN l | s + x) AS r")) == [
+        [(3, "int")], [(3, "int")]]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_reduce_with_a_step_other_than_a_sum_is_worked_out_or_refused(engs, route):
+    e = engs[route]
+    assert ns463.typed(_run(e, "RETURN reduce(s = 1, x IN [2, 3, 4] | s * x) AS r")) == [[(24, "int")]]
+    assert ns463.typed(_run(e, "RETURN reduce(s = '', x IN ['a', 'b'] | s + x) AS r")) == [[("ab", "str")]]
+    assert ns463.typed(_run(e, "RETURN reduce(s = 1, x IN $l | s * x) AS r", {"l": [2, 5]})) == [[(10, "int")]]
+    with pytest.raises(Exception, match="acc \\+ <expression of x>"):
+        _run(e, "UNWIND [[1, 2]] AS l RETURN reduce(s = 1, x IN l | s * x) AS r")
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_coalesce_of_a_parameter_and_a_stored_value_keeps_the_type_of_the_winner(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (:CL {id: 'p', a: 1.25, i: 3}), (:CL {id: 'q'})")
+    q = "MATCH (n:CL {id: 'p'}) RETURN coalesce($v, n.a) AS c"
+    assert ns463.typed(_run(e, q, {"v": 7})) == [[(7, "int")]]
+    assert ns463.typed(_run(e, q, {"v": None})) == [[(1.25, "float")]]
+    assert ns463.typed(_run(e, q, {"v": "s"})) == [[("s", "str")]]
+    q = "MATCH (n:CL {id: 'q'}) RETURN coalesce(n.a, $v, 9) AS c"
+    assert ns463.typed(_run(e, q, {"v": None})) == [[(9, "int")]]
+    assert ns463.typed(_run(e, q, {"v": 2.5})) == [[(2.5, "float")]]
+    q = "MATCH (n:CL {id: 'p'}) RETURN coalesce(n.zz, n.i) AS c"
+    assert ns463.typed(_run(e, q)) == [[(3, "int")]]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_a_whole_float_computed_into_a_relationship_property_reads_back_a_float(graph, route):
+    e = graph[route]
+    _run(e, "MATCH (a:CL {id: 'a1'}), (b:CL {id: 'b1'}) CREATE (a)-[:CW {w: a.k * 1.0, v: a.k + 1, z: 2.0}]->(b)")
+    assert ns463.typed(_run(e, "MATCH (:CL {id: 'a1'})-[r:CW]->() RETURN r.w AS w, r.v AS v, r.z AS z")) == [
+        [(1.0, "float"), (2, "int"), (2.0, "float")]]

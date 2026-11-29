@@ -7990,6 +7990,39 @@ def _dynamic_label_names(label, params):
     return names
 
 
+def _fold_coalesce_params(cypher_query, params):
+    """The query with each `coalesce(...)` argument that is a parameter of a known scalar value written as that value
+    (4.8.0). `coalesce($v, n.a)` of 7 answered the text '7' and `coalesce(n.a, $v, 9)` the text '9': a `?` among the
+    arguments sent the call down the path that casts every argument to VARCHAR. A null value is dropped, and the
+    arguments after the first value that is not null are never read. The tree is cached: it is copied."""
+    if not params:
+        return cypher_query
+
+    def known(a):
+        return isinstance(a, ast.Variable) and a.is_parameter and a.name in params and (
+            params[a.name] is None or isinstance(params[a.name], (bool, int, float, str))
+        )
+
+    def leaf(n):
+        if not (type(n) is ast.FunctionCall and n.function_name.lower() == "coalesce" and any(known(a) for a in n.arguments)):
+            return None
+        args = []
+        for a in n.arguments:
+            a = _map_ast(a, leaf)
+            if known(a):
+                a = ast.Literal(params[a.name])
+            if isinstance(a, ast.Literal) and a.value is None:
+                continue
+            args.append(a)
+            if isinstance(a, ast.Literal):
+                break
+        if not args:
+            return ast.Literal(None)
+        return args[0] if len(args) == 1 else dataclasses.replace(n, arguments=args)
+
+    return _map_ast(cypher_query, leaf)
+
+
 def _bind_dynamic_names(cypher_query, params):
     """The query with each dynamic label (`n:$(expr)`, in a pattern, SET or REMOVE) written as the label names its
     expression holds and each `n[expr]` target of a SET or REMOVE as the property `n.<key>` (4.8.0); `cypher_query`
@@ -8300,6 +8333,7 @@ def _translate_to_sql(cypher_query, params, engine, procedures) -> SQLQuery:
     # forgotten by the sixth (spec 227).
     cypher_query = _bind_pattern_param_maps(cypher_query, params)
     cypher_query = _bind_dynamic_names(cypher_query, params)
+    cypher_query = _fold_coalesce_params(cypher_query, params)
     cypher_query = _lower_scoped_calls(cypher_query)
     cypher_query = yield_where_as_with(cypher_query)
     cypher_query = _lower_with_star_items(cypher_query)
@@ -11512,7 +11546,7 @@ def _dyn_json_leaf(col: str) -> str:
     (`abc`, an ISO datetime) made the qualifiers invalid JSON, which the next read of the relationship failed on."""
     return (
         f"CASE WHEN {col} IS NULL THEN 'null' WHEN SUBSTRING({col}, 1, 1) IN ('[', '{{') THEN {col} "
-        f"ELSE TRIM(TRAILING ']' FROM SUBSTRING(JSON_ARRAY({col}), 2)) END"
+        f"ELSE TRIM(TRAILING ']' FROM SUBSTRING(JSON_ARRAY(COALESCE({_fn('CY_JSON_NUM')}({col}), {col})), 2)) END"
     )
 
 
@@ -23373,6 +23407,63 @@ def _json_text_list_agg(text_sql, distinct=False) -> str:
     return f"COALESCE('[' || LIST({'DISTINCT ' if distinct else ''}{text_sql}) || ']', CAST('[]' AS VARCHAR(256)))"
 
 
+def _fold_reduce(expr, context):
+    """`reduce(acc = init, x IN <list known before the run> | body)` worked out, one element at a time, as openCypher
+    computes it; `_NOT_CONSTANT` when the list, the start or a step is not a constant. The SQL below can only sum:
+    `reduce(s = 1, x IN [2, 3, 4] | s * x)` answered 1 (4.8.0)."""
+    source = expr.source
+    if isinstance(source, ast.Variable) and source.is_parameter:
+        items = context.input_params.get(source.name)
+    else:
+        items = _literal_list_value(source)
+    if not isinstance(items, list):
+        return _NOT_CONSTANT
+    held = getattr(context, "foreach_literals", None)
+    if held is None:
+        held = context.foreach_literals = {}
+    names = (expr.accumulator, expr.variable)
+    saved = [(n, held.get(n, _NO_VALUE), context.variable_aliases.get(n, _NO_VALUE)) for n in names]
+    try:
+        acc = _fold_constant(expr.init, context)
+        for item in items:
+            if acc is _NOT_CONSTANT:
+                return _NOT_CONSTANT
+            held[expr.accumulator], held[expr.variable] = ast.Literal(acc), ast.Literal(item)
+            context.variable_aliases[expr.accumulator] = context.variable_aliases[expr.variable] = "__foreach_literal__"
+            acc = _fold_constant(expr.body, context)
+        return acc
+    finally:
+        for n, was_held, was_alias in saved:
+            if was_held is _NO_VALUE:
+                held.pop(n, None)
+            else:
+                held[n] = was_held
+            if was_alias is _NO_VALUE:
+                context.variable_aliases.pop(n, None)
+            else:
+                context.variable_aliases[n] = was_alias
+
+
+def _refuse_non_additive_reduce(expr) -> None:
+    """The SQL of a reduce over a list a row holds is `init + SUM(<step with acc as 0>)`, which is the reduce only for
+    a step that adds a term not reading the accumulator: `acc + f(x)`. Any other step (`acc * x`, `acc + x * acc`, a
+    string concatenation) answered a number that was not the reduce's (4.8.0)."""
+    body = expr.body
+    if (
+        isinstance(body, ast.FunctionCall)
+        and body.function_name == "__arith_+"
+        and len(body.arguments) == 2
+        and isinstance(body.arguments[0], ast.Variable)
+        and body.arguments[0].name == expr.accumulator
+        and expr.accumulator not in _expr_variable_names(body.arguments[1])
+    ):
+        return
+    raise SyntaxError(
+        "UnsupportedFeature: reduce() over a list a row holds takes a step of the form `acc + <expression of x>`; "
+        "a list written in the query or passed as a parameter takes any step"
+    )
+
+
 def _expr_reduce(expr, context, segment):
     var = _bound_name(expr.variable)
     acc = expr.accumulator
@@ -23391,6 +23482,10 @@ def _expr_reduce(expr, context, segment):
         collect_sql = translate_expression(collect_arg, context, segment=segment)
         return f"({init_val} + SUM(CAST({collect_sql} AS DOUBLE)))"
 
+    folded = _fold_reduce(expr, context)
+    if folded is not _NOT_CONSTANT:
+        return translate_expression(ast.Literal(folded), context, segment=segment)
+    _refuse_non_additive_reduce(expr)
     source_sql = translate_expression(expr.source, context, segment=segment)
     alias = context.next_alias("re")
     # Map the variable to the JSON_TABLE alias, the table alone: a scalar variable reads as `{alias}.{name}`, so `{alias}.{name}` here made `re4.x.x` (-23)
@@ -23703,6 +23798,18 @@ def _is_map_access_valued(e, context) -> bool:
         return e.variable in getattr(context, "scalar_variables", ())
     if isinstance(e, ast.Variable):
         return e.name in getattr(context, "map_text_vars", ())
+    if isinstance(e, ast.SubscriptExpression) and isinstance(e.expression, ast.Variable):
+        # `m['a']` and `m[k]` of a WITH-bound map read its key as `m.a` does (4.8.0: they answered the text '1')
+        base = e.expression.name
+        if base not in getattr(context, "scalar_variables", ()):
+            return False
+        idx = e.index
+        kinds = getattr(context, "with_value_kinds", {})
+        return (
+            (isinstance(idx, ast.Literal) and isinstance(idx.value, str))
+            or (isinstance(idx, ast.Variable) and not idx.is_parameter and kinds.get(idx.name) == "str")
+            or kinds.get(base) == "map"
+        )
     return False
 
 
@@ -23731,6 +23838,9 @@ def _is_bool_valued(e, context) -> bool:
         if folded and isinstance(value, bool):
             return True
     if isinstance(e, ast.FunctionCall):
+        if e.function_name.lower() == "coalesce" and e.arguments and all(isinstance(a, ast.Literal) for a in e.arguments):
+            # constants only: the first that is not null (_scalar_coalesce)
+            return isinstance(next((a.value for a in e.arguments if a.value is not None), None), bool)
         return e.function_name.lower() in _BOOL_VALUED_FUNCS
     if isinstance(e, ast.Variable):
         if e.name in getattr(context, "bool_vars", ()):
@@ -23749,6 +23859,36 @@ _FLOAT_VALUED_FUNCS = frozenset(
     {"tofloat", "tofloatornull", "percentilecont", "percentiledisc"}
 )
 _INT_VALUED_FUNCS = frozenset({"tointeger", "tointegerornull", "toint"})
+
+
+def _reduce_static_type(e, context) -> Optional[str]:
+    """'int' or 'float' for `reduce(acc = <number>, x IN <list of numbers known before the run> | <arithmetic>)`, else
+    None. The SQL sums in DOUBLE, so 6 came back as 6.0 (4.8.0); a list held by a row is not known here."""
+    source = e.source
+    if isinstance(source, ast.Variable) and source.is_parameter:
+        items = context.input_params.get(source.name)
+    else:
+        items = _literal_list_value(source)
+    if not isinstance(items, list):
+        return None
+    kinds = {_numeric_static_type(ast.Literal(v), context) for v in items}
+    kinds.add(_numeric_static_type(e.init, context))
+
+    def walk(b):
+        if isinstance(b, ast.Variable) and b.name in (e.accumulator, e.variable):
+            return
+        if isinstance(b, ast.Literal):
+            kinds.add(_numeric_static_type(b, context))
+        elif isinstance(b, ast.FunctionCall) and b.function_name in ("__arith_+", "__arith_-", "__arith_*"):
+            for a in b.arguments:
+                walk(a)
+        else:
+            kinds.add(None)
+
+    walk(e.body)
+    if None in kinds:
+        return None
+    return "float" if "float" in kinds else "int"
 
 
 def _numeric_static_type(e, context) -> Optional[str]:
@@ -23772,6 +23912,8 @@ def _numeric_static_type(e, context) -> Optional[str]:
         if isinstance(v, float):
             return "float"
         return None
+    if isinstance(e, ast.ReduceExpression):
+        return _reduce_static_type(e, context)
     if isinstance(e, ast.Variable):
         if e.name in getattr(context, "int_vars", ()):
             return "int"
@@ -26040,6 +26182,9 @@ def _is_untyped_sum(expr, context) -> bool:
         and expr.argument is not None
     ):
         return _numeric_static_type(expr.argument, context) is None
+    if isinstance(expr, ast.ReduceExpression):
+        # a list a row holds: the sum is read as sum() is, a whole number as an integer (4.8.0: 6.0 for 1 + 2 + 3)
+        return _numeric_static_type(expr.init, context) == "int" and _reduce_static_type(expr, context) is None
     return isinstance(expr, ast.Variable) and expr.name in getattr(context, "sum_vars", set())
 
 
@@ -26220,6 +26365,19 @@ def _expr_aggregation(expr, context, segment):
 
 def _scalar_coalesce(fn, args, args_exprs):
     if fn == "coalesce":
+        literals = [e.value if isinstance(e, ast.Literal) else _NOT_CONSTANT for e in args_exprs or ()]
+        if len(args) >= 2 and len(literals) == len(args) and all(
+            v is None or isinstance(v, (str, int, float)) for v in literals
+        ):
+            # only constants: the first that is not null, as it is. The CASTs below turn each into text for IRIS's
+            # sake, and `coalesce(null, 7)` answered the text '7' (4.8.0). Written as RETURN writes a literal: a bare
+            # one is cached by IRIS under its first type, so a `'a'` after a `7` of the same statement text answered 0
+            for a, v in zip(args, literals):
+                if v is not None:
+                    if isinstance(v, str):
+                        return f"CAST({a} AS VARCHAR(3641144))"
+                    return f"CAST(({a}) AS DOUBLE)" if isinstance(v, float) else f"(({a}))"
+            return "NULL"
         if len(args) >= 2 and args_exprs:
             coerced = []
             for i, (arg, arg_expr) in enumerate(zip(args, args_exprs)):

@@ -459,6 +459,18 @@ neighbor CALL ivg.neighbors('b') YIELD neighbor AS nb2 RETURN neighbor, nb2` rai
   part of the query, as it is after a call that opens it; it was parsed as a query of its own and ran once, on the
   first row's values. A yielded name that is already bound raises `VariableAlreadyBound`, and `YIELD ... WHERE` after
   an in-query call reads the yielded `score`, not the node's id.
+- **`coalesce()` of constants and of a known parameter answers the value, not its text.** `RETURN coalesce(null, 7)`
+  answered `'7'` (4.7.2 too), `coalesce($v, n.a)` of 7 and `coalesce(n.a, $v, 9)` the text of the winner, and
+  `coalesce(null, true)` `'1'`; each answers the integer, the float, the string or the boolean it holds.
+- **A map read by a key answers the typed value.** `WITH {a: 1} AS m, 'a' AS k RETURN m[k]` and `m['a']` answered
+  `'1'` where `m.a` answers `1`; they are read as `m.a` is (a number-looking string in a map still reads as a number,
+  as `m.a` always has).
+- **`reduce()` answers an integer for integers, and the answer for any step.** `reduce(s = 0, x IN [1, 2, 3] | s + x)`
+  answered `6.0`; `reduce(s = 1, x IN [2, 3, 4] | s * x)` answered `1` and a string concatenation `0.0`, because the
+  SQL could only sum. A list written in the query or passed as a parameter is worked out element by element, and a
+  list a row holds takes only a step of the form `acc + <expression of x>`; any other raises `UnsupportedFeature`.
+- **A whole float computed into a relationship property stays a float.** `CREATE (a)-[:T {w: a.k * 1.0}]->(b)` stored
+  3.0 as the number 3, which `r.w` read back as the integer 3; it reads back 3.0, as a literal 2.0 did.
 
 ### v4.7.2 (2026-11-29)
 
