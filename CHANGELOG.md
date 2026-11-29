@@ -100,6 +100,17 @@ tests); a backtick name that is an identifier (``$`a` ``) is the plain parameter
   parenthesis closes on a node and a relationship follows (`[(a)-->(b) | b.x]`, `[(a)<-[:T]-(b) WHERE ... | ...]`);
   anything else is a list whose first item is a parenthesised expression.
 
+- **`NOT EXISTS { MATCH ... RETURN ... }` parses, and `EXISTS { p1, p2 }` takes several patterns.**
+  `NOT EXISTS { MATCH (n)-[:T]->(k) RETURN k }` raised "Expected }, got RETURN" (only the positive form read a
+  `RETURN`), and `EXISTS { (n)-->(), (n)<--() }` raised "Expected }, got ,". The negated form now reads the same body as the
+  positive one (an optional `MATCH`, the patterns, `WHERE`, `WITH`, `RETURN`), and the `RETURN` is parsed as items, so
+  a map in it no longer ends the subquery early. Several comma-separated patterns are one subquery in which a
+  variable that two patterns name is one row and no two relationship rows are the same edge, so a self-loop does not
+  answer both `(n)-->()` and `(n)<--()`. Refused by name rather than read wrong: a variable-length relationship, a
+  property map on a node or a relationship, or a `WITH` in a subquery of several patterns (use `WHERE`, or an `EXISTS`
+  of its own). Not changed: a property map on a node in a one-pattern `EXISTS` (`(n)-->(:Y {k: 1})`) is still not
+  applied to the match; write it as `WHERE`.
+
 **Fixed: the revision ledger**
 
 - **A ledger enabled over edges that `BulkLoader.load_edges` wrote verifies `equal` when nobody has touched it.**

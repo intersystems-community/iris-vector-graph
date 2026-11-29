@@ -874,3 +874,185 @@ def test_a_pattern_comprehension_with_no_relationship_is_a_list_not_a_pattern():
     # openCypher: a pattern comprehension holds a relationship pattern; `[(a) | 1]` is not one and not a list either
     with pytest.raises(CypherParseError):
         parse_query("MATCH (a:L) RETURN [(a) | 1]")
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# not-exists-subquery-with-return and exists-subquery-several-patterns
+
+
+def _where_exists(query):
+    """The ExistsExpression a WHERE holds."""
+    for clause in parse_query(query).query_parts[0].clauses:
+        cond = clause.expression if isinstance(clause, ast.WhereClause) else None
+        if isinstance(cond, ast.ExistsExpression):
+            return cond
+        if isinstance(cond, ast.BooleanExpression):
+            for op in cond.operands:
+                if isinstance(op, ast.ExistsExpression):
+                    return op
+    raise AssertionError("no EXISTS in the WHERE of " + query)
+
+
+def _placeholders_match(query, params=None):
+    r = _translate(query, params)
+    sql = r.sql if isinstance(r.sql, str) else "\n".join(r.sql)
+    bound = _bound(query, params)
+    return sql.count("?"), len(bound)
+
+
+@pytest.mark.parametrize(
+    "inner",
+    [
+        "MATCH (n)-[:T]->(k) RETURN k",
+        "MATCH (n)-[:T]->(k) RETURN true",
+        "MATCH (n)-[:T]->(k) RETURN k.a AS a, k",
+        "MATCH (n)-[:T]->(k) RETURN DISTINCT k",
+        "MATCH (n)-[:T]->(k) WHERE k.a = 1 RETURN k",
+        "MATCH (n)-[:T]->(k) RETURN {a: 1, b: [2, 3]}",
+        "(n)-[:T]->(k) RETURN k",
+    ],
+)
+def test_not_exists_takes_the_return_that_exists_takes(inner):
+    without_return = inner.split(" RETURN ")[0]
+    plain = _sql("MATCH (n:L) WHERE NOT EXISTS { %s } RETURN n" % without_return)
+    with_return = _sql("MATCH (n:L) WHERE NOT EXISTS { %s } RETURN n" % inner)
+    assert with_return == plain
+    positive = _sql("MATCH (n:L) WHERE EXISTS { %s } RETURN n" % inner)
+    assert positive == _sql("MATCH (n:L) WHERE EXISTS { %s } RETURN n" % without_return)
+    assert with_return.count("NOT EXISTS") == 1 and positive.count("NOT EXISTS") == 0
+
+
+def test_not_exists_with_return_is_negated_in_the_tree():
+    cond = _where_exists("MATCH (n:L) WHERE NOT EXISTS { MATCH (n)-[:T]->(k) RETURN k } RETURN n")
+    assert cond.negated is True and len(cond.pattern.relationships) == 1
+
+
+def test_not_exists_with_return_beside_other_conditions():
+    q = "MATCH (n:L) WHERE n.a = 1 AND NOT EXISTS { MATCH (n)-[:T]->(k) RETURN k } OR n.b = 2 RETURN n"
+    sql = _sql(q)
+    assert "NOT EXISTS" in sql and _placeholders_match(q)[0] == _placeholders_match(q)[1]
+
+
+def test_not_exists_with_a_nested_exists_and_a_return():
+    q = "MATCH (n:L) WHERE NOT EXISTS { MATCH (m) WHERE EXISTS { (n)-[:T]->(m) } RETURN true } RETURN n"
+    assert "NOT EXISTS" in _sql(q)
+
+
+def test_not_exists_with_a_with_aggregation_and_a_return():
+    q = "MATCH (n:L) WHERE NOT EXISTS { (n)-[:T]->(m) WITH n, count(*) AS c WHERE c = 3 RETURN true } RETURN n"
+    sql = _sql(q)
+    assert "COUNT(*)" in sql and "NOT" in sql
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "MATCH (n) WHERE NOT EXISTS { MATCH (n)-->(k) RETURN } RETURN n",
+        "MATCH (n) WHERE NOT EXISTS { MATCH (n)-->(k) RETURN k RETURN k } RETURN n",
+        "MATCH (n) WHERE NOT EXISTS { MATCH (n)-->(k) RETURN k RETURN n",
+    ],
+)
+def test_a_malformed_subquery_body_is_still_a_syntax_error(query):
+    with pytest.raises((CypherParseError, SyntaxError)):
+        _translate(query)
+
+
+@pytest.mark.parametrize("negated", [False, True])
+def test_a_subquery_with_several_patterns_parses_with_every_pattern(negated):
+    prefix = "NOT " if negated else ""
+    cond = _where_exists("MATCH (n) WHERE %sEXISTS { (n)-->(), (n)<--() } RETURN n" % prefix)
+    assert cond.negated is negated
+    assert len(cond.pattern.relationships) == 1 and len(cond.extra_patterns) == 1
+    assert cond.extra_patterns[0].relationships[0].direction == ast.Direction.INCOMING
+
+
+def test_a_subquery_with_three_patterns_and_a_match_keyword():
+    cond = _where_exists("MATCH (n) WHERE EXISTS { MATCH (n)-->(a), (n)-->(b), (n)<--(c) } RETURN n")
+    assert len(cond.extra_patterns) == 2
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "MATCH (n) WHERE EXISTS { (n)-->(), (n)<--() } RETURN n",
+        "MATCH (n) WHERE NOT EXISTS { (n)-->(), (n)<--() } RETURN n",
+        "MATCH (n) WHERE EXISTS { MATCH (n)-[:A]->(a), (n)-[:B]->(b) WHERE a.x < b.x } RETURN n",
+        "MATCH (n) WHERE EXISTS { (n)-[:A]->(a:X), (n)-[:B]->(b:Y) RETURN a } RETURN n",
+        "MATCH (n:L) WHERE EXISTS { (n)-[:A]->(), (n)-[:B]->(:Y) WHERE n.k = 1 } RETURN n",
+        "MATCH (n) WHERE EXISTS { (n)-[:A]->()-[:B]->(), (n)<-[:C]-() } RETURN n",
+        "MATCH (n) WHERE EXISTS { (n)-->(a), (a)-->(b) } RETURN n",
+        "MATCH (n) WHERE EXISTS { (n)-->(a), (x)-->(a) } RETURN n",
+        "MATCH (n) WHERE EXISTS { (n)-[:A]->(), (n)-[:B]->() } AND n.k = $k RETURN n",
+    ],
+)
+def test_a_subquery_with_several_patterns_translates_and_binds_what_it_names(query):
+    placeholders, bound = _placeholders_match(query, {"k": 1})
+    assert placeholders == bound
+
+
+def test_several_patterns_are_one_subquery_with_distinct_edges():
+    sql = _sql("MATCH (n) WHERE EXISTS { (n)-[:A]->(), (n)-[:B]->() } RETURN n")
+    assert sql.count("EXISTS (SELECT") == 1
+    assert sql.count("rdf_edges") == 2
+    assert re.search(r"\.edge_id <> \w+\.edge_id", sql), sql
+
+
+def test_the_same_edge_does_not_satisfy_two_patterns():
+    # (n)-->() and (n)<--() on a self-loop is one edge: the two rows must differ
+    sql = _sql("MATCH (n) WHERE EXISTS { (n)-->(), (n)<--() } RETURN n")
+    assert "edge_id <>" in sql
+
+
+def test_not_exists_with_several_patterns_negates_the_whole_subquery():
+    sql = _sql("MATCH (n) WHERE NOT EXISTS { (n)-->(), (n)<--() } RETURN n")
+    assert sql.count("NOT EXISTS (SELECT") == 1 and sql.count("EXISTS (SELECT") == 1
+
+
+def test_several_patterns_join_on_the_variables_they_share():
+    sql = _sql("MATCH (n) WHERE EXISTS { (n)-->(a), (a)-->(b) } RETURN n")
+    assert sql.count("rdf_edges") == 2 and "edge_id <>" in sql
+    # a is one row of nodes joined to both edges, not two unrelated rows
+    assert sql.count("Graph_KG.nodes") == 4 or sql.count("Graph_KG.nodes") >= 3
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "MATCH (n) WHERE EXISTS { (n)-[:T*1..3]->(), (n)<--() } RETURN n",
+        "MATCH (n) WHERE EXISTS { (n)-->(), (n)-[:T*]->() } RETURN n",
+    ],
+)
+def test_a_variable_length_pattern_beside_another_is_refused_by_name(query):
+    with pytest.raises(SyntaxError, match="several patterns"):
+        _translate(query)
+
+
+def test_a_single_pattern_subquery_is_as_it_was():
+    assert _where_exists("MATCH (n) WHERE EXISTS { (n)-->() } RETURN n").extra_patterns == []
+    assert _sql("MATCH (n) WHERE EXISTS { (n)-->() } RETURN n").count("rdf_edges") == 1
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "MATCH (n) WHERE EXISTS { (n)-->(), } RETURN n",
+        "MATCH (n) WHERE EXISTS { , (n)-->() } RETURN n",
+        "MATCH (n) WHERE EXISTS { (n)-->(),, (n)<--() } RETURN n",
+    ],
+)
+def test_a_stray_comma_in_a_subquery_is_a_syntax_error(query):
+    with pytest.raises(CypherParseError):
+        parse_query(query)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "MATCH (n) WHERE EXISTS { (n)-->(), (n)<--(:Y {k: 1}) } RETURN n",
+        "MATCH (n) WHERE EXISTS { (n)-[:A {w: 1}]->(), (n)<--() } RETURN n",
+        "MATCH (n) WHERE EXISTS { (n)-->(), (n)<--() WITH n, count(*) AS c WHERE c = 2 } RETURN n",
+    ],
+)
+def test_what_several_patterns_cannot_yet_say_is_refused_not_ignored(query):
+    with pytest.raises(SyntaxError, match="several patterns"):
+        _translate(query)

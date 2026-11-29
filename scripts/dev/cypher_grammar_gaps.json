@@ -210,34 +210,6 @@
   "note": ""
  },
  {
-  "id": "exists-subquery-several-patterns",
-  "kind": "root-cause",
-  "classification": "parse error",
-  "rank": 20,
-  "stage": "PARSE",
-  "message": "Expected \\}, got ,",
-  "query": null,
-  "tier": null,
-  "ext": false,
-  "title": "EXISTS { (n)-->(), (n)<--() }: a comma-separated pattern inside an existential subquery",
-  "witness": "MATCH (n) WHERE EXISTS { (n)-->(), (n)<--() } RETURN n",
-  "note": ""
- },
- {
-  "id": "not-exists-subquery-with-return",
-  "kind": "root-cause",
-  "classification": "parse error",
-  "rank": 21,
-  "stage": "PARSE",
-  "message": "Expected \\}, got RETURN",
-  "query": null,
-  "tier": null,
-  "ext": false,
-  "title": "NOT EXISTS { MATCH ... RETURN k }: a full subquery with a RETURN under NOT",
-  "witness": "MATCH (n) WHERE NOT EXISTS { MATCH (n)-[:T]->(k) RETURN k } RETURN n",
-  "note": ""
- },
- {
   "id": "optional-match-unwind-write-scope",
   "kind": "root-cause",
   "classification": "unknown-variable-or-type-conflict",

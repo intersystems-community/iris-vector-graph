@@ -104,16 +104,6 @@ ROOT_CAUSES = [
         "MATCH ()-[r]->() DELETE startNode(r)",
     ),
     (
-        "exists-subquery-several-patterns",
-        "parse error",
-        "MATCH (n) WHERE EXISTS { (n)-->(), (n)<--() } RETURN n",
-    ),
-    (
-        "not-exists-subquery-with-return",
-        "parse error",
-        "MATCH (n) WHERE NOT EXISTS { MATCH (n)-[:T]->(k) RETURN k } RETURN n",
-    ),
-    (
         "optional-match-unwind-write-scope",
         "unknown-variable-or-type-conflict",
         "OPTIONAL MATCH (n)-[rs:T]->(m) UNWIND [1] AS x SET n.a = 1 RETURN m",

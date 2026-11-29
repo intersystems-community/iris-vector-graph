@@ -338,3 +338,54 @@ def test_a_pattern_comprehension_still_reads_the_graph(engs, route):
     e = engs[route]
     _run(e, "CREATE (:PF {k: 'a', v: 4})-[:PFR]->(:PF {k: 'b', v: 5})")
     assert _run(e, "MATCH (a:PF {k: 'a'}) RETURN [(a)-[:PFR]->(b) | b.v]") == [[[5]]]
+
+
+# --- exists-subquery-several-patterns and not-exists-subquery-with-return -------------------------------------------
+
+
+def _seed_exists(e):
+    """a: one out-edge to b and one in-edge from c. b: one in-edge. c: one out-edge. d: a self-loop only. f: none."""
+    _run(
+        e,
+        "CREATE (a:PF {k: 'a', v: 1}), (b:PF {k: 'b', v: 2}), (c:PF {k: 'c', v: 3}), (d:PF {k: 'd', v: 4}), "
+        "(:PF {k: 'f', v: 5}), (a)-[:PFR]->(b), (c)-[:PFR]->(a), (d)-[:PFR]->(d)",
+    )
+
+
+def _ks(e, query):
+    return sorted(r[0] for r in _run(e, query))
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_not_exists_with_a_return_keeps_the_nodes_without_a_match(engs, route):
+    e = engs[route]
+    _seed_exists(e)
+    assert _ks(e, "MATCH (n:PF) WHERE NOT EXISTS { MATCH (n)-[:PFR]->(k) RETURN k } RETURN n.k") == ["b", "f"]
+    assert _ks(e, "MATCH (n:PF) WHERE EXISTS { MATCH (n)-[:PFR]->(k) RETURN k } RETURN n.k") == ["a", "c", "d"]
+    # a -> b (v 2) and d -> d (v 4) have a target above 1; c -> a (v 1) does not
+    assert _ks(e, "MATCH (n:PF) WHERE NOT EXISTS { MATCH (n)-[:PFR]->(k) WHERE k.v > 1 RETURN true } RETURN n.k") == [
+        "b",
+        "c",
+        "f",
+    ]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_several_patterns_in_an_exists_need_every_pattern(engs, route):
+    e = engs[route]
+    _seed_exists(e)
+    # a has an out-edge and an in-edge, on two different edges; d has one self-loop, one edge, so not both
+    assert _ks(e, "MATCH (n:PF) WHERE EXISTS { (n)-->(), (n)<--() } RETURN n.k") == ["a"]
+    assert _ks(e, "MATCH (n:PF) WHERE NOT EXISTS { (n)-->(), (n)<--() } RETURN n.k") == ["b", "c", "d", "f"]
+    assert _ks(e, "MATCH (n:PF) WHERE EXISTS { MATCH (n)-[:PFR]->(x), (n)<-[:PFR]-(y) WHERE x.v < y.v } RETURN n.k") == [
+        "a"
+    ]
+    assert _ks(e, "MATCH (n:PF) WHERE EXISTS { MATCH (n)-[:PFR]->(x), (n)<-[:PFR]-(y) WHERE x.v > y.v } RETURN n.k") == []
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_several_patterns_join_on_a_shared_variable(engs, route):
+    e = engs[route]
+    _seed_exists(e)
+    # c -> a -> b is two different edges; d's self-loop is one edge and cannot be both hops
+    assert _ks(e, "MATCH (n:PF) WHERE EXISTS { (n)-->(m), (m)-->(o) } RETURN n.k") == ["c"]

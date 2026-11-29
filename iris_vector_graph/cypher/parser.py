@@ -1314,18 +1314,47 @@ class Parser:
             ):
                 self.eat()
                 self.eat()
-                if self.peek().kind == TokenType.MATCH:
-                    self.eat()
-                pattern = self.parse_graph_pattern()
-                where_cond = None
-                if self.peek().kind == TokenType.WHERE:
-                    self.eat()
-                    where_cond = self.parse_expression()
-                self.expect(TokenType.RBRACE)
-                return ast.ExistsExpression(pattern=pattern, negated=True, where_condition=where_cond)
+                return self._parse_exists_body(negated=True)
             operand = self.parse_not_expression()
             return ast.BooleanExpression(ast.BooleanOperator.NOT, [operand])
         return self.parse_comparison_expression()
+
+    def _parse_exists_body(self, negated: bool) -> ast.ExistsExpression:
+        """The inside of `EXISTS { ... }` after its opening brace, through the closing one: an optional MATCH, one or
+        more comma-separated patterns, WHERE, WITH, and a RETURN whose items (and their braces) are skipped, since a
+        subquery answers only whether it has a row."""
+        if self.peek().kind == TokenType.MATCH:
+            self.eat()
+        pattern = self.parse_graph_pattern()
+        extra_patterns = []
+        while self.matches(TokenType.COMMA):
+            extra_patterns.append(self.parse_graph_pattern())
+        where_cond = None
+        if self.peek().kind == TokenType.WHERE:
+            self.eat()
+            where_cond = self.parse_expression()
+        with_clause = None
+        if self.peek().kind == TokenType.WITH:
+            with_clause = self.parse_with_clause()
+        if self.peek().kind == TokenType.RETURN:
+            self.parse_return_clause()
+            if self.peek().kind in (TokenType.ORDER, TokenType.SKIP, TokenType.LIMIT):
+                # ORDER BY, SKIP and LIMIT of the subquery's RETURN are read past, as the RETURN always was
+                depth = 0
+                while self.peek().kind != TokenType.EOF and not (depth == 0 and self.peek().kind == TokenType.RBRACE):
+                    if self.peek().kind == TokenType.LBRACE:
+                        depth += 1
+                    elif self.peek().kind == TokenType.RBRACE:
+                        depth -= 1
+                    self.eat()
+        self.expect(TokenType.RBRACE)
+        return ast.ExistsExpression(
+            pattern=pattern,
+            negated=negated,
+            where_condition=where_cond,
+            with_clause=with_clause,
+            extra_patterns=extra_patterns,
+        )
 
     def parse_additive_expression(self) -> Any:
         left = self.parse_multiplicative_expression()
@@ -1601,22 +1630,7 @@ class Parser:
 
             if name.lower() == "exists" and self.peek().kind == TokenType.LBRACE:
                 self.eat()
-                if self.peek().kind == TokenType.MATCH:
-                    self.eat()
-                pattern = self.parse_graph_pattern()
-                where_cond = None
-                if self.peek().kind == TokenType.WHERE:
-                    self.eat()
-                    where_cond = self.parse_expression()
-                with_clause = None
-                if self.peek().kind == TokenType.WITH:
-                    with_clause = self.parse_with_clause()
-                if self.peek().kind == TokenType.RETURN:
-                    self.eat()
-                    while self.peek().kind not in (TokenType.RBRACE, TokenType.EOF):
-                        self.eat()
-                self.expect(TokenType.RBRACE)
-                return ast.ExistsExpression(pattern=pattern, negated=False, where_condition=where_cond, with_clause=with_clause)
+                return self._parse_exists_body(negated=False)
 
             if name.lower() in ("shortestpath", "allshortestpaths") and self.peek().kind == TokenType.LPAREN:
                 self.eat()

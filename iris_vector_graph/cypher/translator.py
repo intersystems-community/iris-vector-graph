@@ -18010,8 +18010,95 @@ def _bind_exists_rel_variable(rel, edge_alias, child_ctx) -> None:
     child_ctx.bind_variable_type(rel.variable, "relationship", force=True)
 
 
+def _exists_several_patterns(expr, context) -> str:
+    """EXISTS { p1, p2 ... [WHERE c] }: one subquery over every pattern, where a variable two patterns name is one
+    row, and no two relationship rows are the same edge (one match clause: relationship uniqueness holds across its
+    comma-separated patterns, so a self-loop does not answer both `(n)-->()` and `(n)<--()`)."""
+    import dataclasses
+
+    patterns = [expr.pattern, *expr.extra_patterns]
+    if expr.with_clause is not None:
+        raise SyntaxError("EXISTS with several patterns and a WITH is not supported: use one pattern, or two EXISTS")
+    for pat in patterns:
+        for rel in pat.relationships:
+            if rel.variable_length is not None:
+                raise SyntaxError(
+                    "EXISTS with several patterns does not support a variable-length relationship: "
+                    "put it in an EXISTS of its own"
+                )
+            if rel.properties or getattr(rel, "properties_param", None) is not None:
+                raise SyntaxError(
+                    "EXISTS with several patterns does not support a property map on a relationship: use WHERE"
+                )
+        for node in pat.nodes:
+            if node.properties or getattr(node, "properties_param", None) is not None:
+                raise SyntaxError(
+                    "EXISTS with several patterns does not support a property map on a node: use WHERE"
+                )
+
+    child_ctx = TranslationContext()
+    child_ctx.select_params_as_where = True
+    child_ctx.input_params = context.input_params
+    child_ctx._alias_counter = context._alias_counter
+    child_ctx.variable_aliases = dict(context.variable_aliases)
+    sub_froms = []
+    sub_wheres = []
+
+    chains = []
+    for p, pat in enumerate(patterns):
+        named = []
+        for i, node in enumerate(pat.nodes):
+            if not node.variable and (0 < i < len(pat.nodes) - 1 or node.labels):
+                node = dataclasses.replace(node, variable=f"__exists_anon{p}_{i}")
+            named.append(node)
+        chains.append((named, pat.relationships))
+
+    for named, _rels in chains:
+        for node in named:
+            if not node.variable:
+                continue
+            if node.variable in child_ctx.variable_aliases:
+                if node.labels:
+                    ref = _bound_node_id_ref(child_ctx.variable_aliases[node.variable], node.variable)
+                    for lbl in node.labels:
+                        sub_wheres.append(
+                            f"EXISTS (SELECT 1 FROM {_table('rdf_labels')} WHERE s = {ref}"
+                            f" AND label = {child_ctx.add_where_param(lbl)})"
+                        )
+            else:
+                _register_unbound_node(node, child_ctx, sub_froms, sub_wheres)
+
+    edge_aliases = []
+    for named, rels in chains:
+        for i, rel in enumerate(rels):
+            edge_alias = child_ctx.next_alias("ex")
+            sub_froms.append(f"{_table('rdf_edges')} {edge_alias}")
+            sub_wheres.extend(_exists_edge_conds(rel, named[i], named[i + 1], edge_alias, child_ctx))
+            _bind_exists_rel_variable(rel, edge_alias, child_ctx)
+            edge_aliases.append(edge_alias)
+    for i, a in enumerate(edge_aliases):
+        for b in edge_aliases[i + 1 :]:
+            sub_wheres.append(f"{a}.edge_id <> {b}.edge_id")
+
+    if expr.where_condition:
+        where_sql = translate_boolean_expression(expr.where_condition, child_ctx)
+        _absorb_child_joins(child_ctx, context, sub_froms, sub_wheres)
+        sub_wheres.append(where_sql)
+    else:
+        for p in child_ctx.where_params:
+            context.where_params.append(p)
+        for p in child_ctx.join_params:
+            context.join_params.append(p)
+
+    where = " AND ".join(sub_wheres) or "1=1"
+    sub = f"SELECT 1 FROM {', '.join(sub_froms)} WHERE {where}" if sub_froms else f"SELECT 1 WHERE {where}"
+    return f"{'NOT ' if expr.negated else ''}EXISTS ({sub})"
+
+
 def _boolean_expr_exists(expr, context) -> Optional[str]:
     pat = expr.pattern
+    if expr.extra_patterns:
+        return _exists_several_patterns(expr, context)
 
     # Pattern predicates (WHERE (n)-[r]->(a)) require all named variables to be pre-bound.
     # Variables introduced fresh in the predicate are an UndefinedVariable error per openCypher.

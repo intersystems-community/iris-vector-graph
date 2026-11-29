@@ -494,6 +494,7 @@ class ExistsExpression:
     where_condition: Optional[Any] = None
     with_clause: Optional[Any] = None  # WithClause for full exists with aggregation
     is_pattern_predicate: bool = False  # True when parsed as WHERE (n)-[r]->() predicate
+    extra_patterns: List["GraphPattern"] = field(default_factory=list)  # EXISTS { p1, p2 }: the patterns after the first
 
 
 @dataclass(slots=True)
