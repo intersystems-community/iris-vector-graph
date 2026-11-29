@@ -17,7 +17,11 @@ class LedgerMixin:
         """This engine's revision ledger client (``GraphLedger``, spec 213), made on first use and kept. Its methods are described in the
         User Guide's revision ledger section. ``verify(*, adopt=False, actor="system:ledger-verify")`` compares the
         ledger's replay with the tables, node by graph, and returns a result whose ``.result`` is ``'equal'`` or
-        ``'diverges'``; each ``DiffEntry`` in a difference has a ``graph`` (``None`` is the default graph).
+        ``'diverges'``; each ``DiffEntry`` in a difference has a ``graph`` (``None`` is the default graph). Since 4.8.0 it
+        also checks the revisions' hash chain (``.chain``, which names the revision and record that fail) and
+        ``.ok`` is both; ``seal()`` gives a ledger from before 4.8.0 its chain, ``anchor()`` is what to keep outside
+        IVG to prove the history was not cut short, and ``state_root(revision_id)`` is the published state root
+        (docs/ledger-state-root.md).
 
         Making it reads nothing from the database; its methods (``enable``, ``commit``, ``history``,
         ``verify`` and the rest) call the server.

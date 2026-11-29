@@ -91,7 +91,7 @@ ClassMethod TupleEnds(pEnc As %String) As %List
 ClassMethod Matches(pRec As %List, pName As %String, pMatch As %String) As %Integer
 {
     Set tOp = $ListGet(pRec, 1)
-    If (tOp = "redacted") || (tOp = "redact") Return 0
+    If (tOp = "redacted") || (tOp = "redact") || (tOp = "seal") Return 0
     If $Translate($ListGet(pRec, 7), $Char(0), "") '= pName Return 0
     If pMatch = "" Return 1
     Set tKind = $ListGet(pRec, 2), tId = $ListGet(pRec, 3)
@@ -209,6 +209,13 @@ ClassMethod Redact(pGraph As %String = "", pPrefix As %String = "", pSeparator A
     If tLive < 0 Return ##class(Graph.KG.Ledger).Err("inconsistent", "liveness check failed: " _ tWhat)
     If tLive > 0 {
         Return ##class(Graph.KG.Ledger).Err("target_live", ..TargetText(tName, tMatch) _ " still holds " _ tLive _ " live row(s) (" _ tWhat _ "); erase it before redacting")
+    }
+
+    // Spec 265: seal a ledger written before 4.8.0 before any record is tombstoned, so its chain is computed over the
+    // records as they were committed. Its own transaction (a redaction refuses an open one, above).
+    If ##class(Graph.KG.LedgerChain).NeedsSeal() {
+        Set tSeal = {}.%FromJSON(##class(Graph.KG.LedgerChain).Seal(pActor))
+        If 'tSeal.%Get("ok") Return tSeal.%ToJSON()
     }
 
     If tMatch '= "" Do ..PrePass(tName)
@@ -334,7 +341,10 @@ ClassMethod BatchInLock(pName As %String, pMatch As %String, pDigest As %String,
 /// Replace one record with its tombstone; on the revision's first, clear its metadata.
 ClassMethod Tombstone(pSeq As %Integer, pOrd As %Integer, pRec As %List) As %String
 {
-    Set tDigest = ..Sha256Hex(##class(Graph.KG.Ledger).CanonicalRecord(pSeq, pOrd))
+    // Spec 265 FR-001: the tombstone keeps the digest the record had when it was committed (^IVG.Ledger("rd")), so a
+    // redaction changes no record digest and no chain hash. A ledger not yet sealed has none: the digest is computed.
+    Set tDigest = $Get(^IVG.Ledger("rd", pSeq, pOrd), "")
+    If tDigest = "" Set tDigest = ..Sha256Hex(##class(Graph.KG.Ledger).CanonicalRecord(pSeq, pOrd))
     Set tOp = $ListGet(pRec, 1), tKind = $ListGet(pRec, 2), tId = $ListGet(pRec, 3)
     Set ^IVG.Ledger("rec", pSeq, pOrd) = $ListBuild("redacted", tDigest, $ListGet(pRec, 8), tOp, tKind)
     // A tombstoned create/delete hides the statement's endpoints from a resumed run.

@@ -1125,6 +1125,28 @@ read the node tables without their graph, so the states above verified `'equal'`
 recorded every node with no graph: if your graph has nodes with labels or properties in named graphs, its first
 `verify()` on 4.7.2 reports them, and `verify(adopt=True)` records them once.
 
+Since 4.8.0 `verify()` also checks the history against itself. Every revision carries a chain hash (SHA-256 over the
+previous revision's hash and the facts a redaction leaves in place: its position, kind, commit time, actor, actor type,
+connection user, operation count and the digests of its records). `report.chain` says `intact`, `broken` or `unsealed`;
+each failure in `report.chain.failures` names the revision (`seq`, `revision_id`) and, for a record, its `ordinal`, with
+the value found and the one expected. A broken chain and a divergent store are two findings; `report.ok` is both:
+
+```python
+report = engine.ledger.verify()
+report.result, report.chain.status, report.ok
+# → ('equal', 'intact', True)
+anchor = engine.ledger.anchor()               # keep this outside IVG
+engine.ledger.verify(anchor=anchor).ok        # later: proves nothing was cut off or rewritten since
+```
+
+A ledger written before 4.8.0 has no chain, so `verify()` reports `chain.status == 'unsealed'` until `engine.ledger.seal()`
+(or the first commit or redaction, which seals it in the same transaction) adds one revision of kind `seal` that
+computes the hashes of the revisions already there. The chain is original from the seal on; `report.chain.sealed_through`
+and `report.chain.original_from` say which span was hashed after the fact. A redaction (ADR-0013) changes no chain hash.
+`verify()` raises `LedgerVerificationReadError` when it cannot read something it needs; it never reports `'equal'` for a
+read that failed. The state root of a revision (`engine.ledger.state_root(revision_id)`) is a published construction you
+can recompute from an export file without IVG: [docs/ledger-state-root.md](ledger-state-root.md).
+
 A qualifier's number compares by value: a graph loaded with a qualifier of 0.8 verifies `'equal'` right after
 `enable()` (the genesis stores the number as IRIS spells it, `.8`; 4.7.1 read it back as `0.8` and reported
 `'diverges'`). A string `"0.8"` is a different value from the number 0.8, and a changed number is still a difference.

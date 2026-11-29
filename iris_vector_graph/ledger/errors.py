@@ -150,6 +150,18 @@ class InvalidRedactionTargetError(LedgerError):
     """The redaction target cannot be addressed (bad graph name, empty separator)."""
 
 
+class LedgerVerificationReadError(LedgerError):
+    """``verify()`` could not read something it needs, so it cannot say the ledger is intact (spec 265 FR-014).
+
+    A read that failed is not a read that found nothing: the statement-identity lookup, a qualifier it cannot parse, the
+    chain. The message names what could not be read; the original error is the ``__cause__``.
+    """
+
+
+class LedgerNotSealedError(LedgerError):
+    """The ledger was written before 4.8.0 and has no hash chain yet. ``ledger.seal()`` gives it one (spec 265 FR-006)."""
+
+
 # How Graph.KG.LedgerApply spells "the relationship pointed at a node that is not there".
 _MISSING_NODE_PREFIX = "node_not_found: '"
 
@@ -219,5 +231,7 @@ __all__ = [
     "RedactionTargetLiveError",
     "RedactionInProgressError",
     "InvalidRedactionTargetError",
+    "LedgerVerificationReadError",
+    "LedgerNotSealedError",
     "from_commit_error",
 ]

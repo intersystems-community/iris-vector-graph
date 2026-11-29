@@ -45,6 +45,7 @@
     "Graph.KG.LabelIndex.1",
     "Graph.KG.Ledger.1",
     "Graph.KG.LedgerApply.1",
+    "Graph.KG.LedgerChain.1",
     "Graph.KG.LedgerGenesis.1",
     "Graph.KG.LedgerRedact.1",
     "Graph.KG.LedgerRevision.1",

@@ -4,6 +4,40 @@
 
 ### Unreleased
 
+**Added: the revision ledger chain**
+
+- **A hash chain over the ledger's revisions, and a `verify()` that names what fails.** Every revision now carries a
+  chain hash: SHA-256 over the previous revision's hash and the facts a redaction leaves in place (its position, kind,
+  commit time, actor, actor type, connection user, operation count, and the digests of its records). The record digest
+  is the one a redaction tombstone already keeps, so a redaction changes no link; the revision's message, source,
+  correlation id and idempotency key are not chained, because a redaction clears them. `ledger.verify()` now reports
+  two findings: `report.result` (`equal` or `diverges`, the store against the replay, as before) and `report.chain`
+  (the history against itself: `intact`, `broken` or `unsealed`). Each failure in `report.chain.failures` names the
+  revision (`seq` and `revision_id`) and, for a record, the ordinal, what kind of failure it is (an altered record, an
+  altered chained field, a revision missing, extra or out of order, a broken link) and the value found and the one
+  expected. `report.ok` is both. `ledger.anchor()` returns the head's `seq` and chain hash; keep it outside IVG, and
+  `ledger.verify(anchor=...)` proves the history was not cut short or rewritten since. Cost: the commit path digests
+  each record and hashes the revision inside the commit transaction (not yet measured against 4.7.2).
+- **`verify()` never reads "could not look" as "found nothing".** It treated a failed statement-identity lookup as
+  "no such statement" and swallowed a failure to record its own result, so a ledger it could not read could still come
+  back `equal`. Now a lookup that fails, a qualifier it cannot parse and a chain read that fails raise
+  `LedgerVerificationReadError`, and a result that cannot be recorded is `could_not_verify` with `report.unread`
+  naming what failed. Neither is ever `equal`.
+- **A ledger written before 4.8.0 is sealed once.** It has no chain, so `verify()` reports `chain.status ==
+"unsealed"` (and `report.ok` is false) until it has one. `ledger.seal()` commits one revision of kind `seal` that
+  computes the record digests and chain hashes of the revisions the ledger holds, and records the last of them; it
+  edits no earlier revision and is idempotent. The first commit or redaction on such a ledger seals it in the same
+  transaction, so there is nothing to do. The chain is original from the seal on, and `verify()` says so
+  (`report.chain.sealed_through`, `report.chain.original_from`): the span the seal hashed after the fact proves
+  nothing about edits made before it. A ledger gains one revision, of kind `seal`, at the upgrade. `Graph.KG.Ledger`,
+  `Graph.KG.LedgerRedact` and the new `Graph.KG.LedgerChain` changed: run `initialize_schema()` once in each namespace.
+- **The state root of a graph is published.** `docs/ledger-state-root.md` is the whole construction (a tagged SHA-256
+  Merkle tree over graph state only, children sorted by UTF-8 bytes, entities placed by the hash of their key, one
+  defined value for an item that could not be read) with test vectors and a worked example, precise enough to
+  recompute a root without IVG. `ledger.state_root(revision_id)` returns a revision's root, and
+  `iris_vector_graph.ledger.state_root.state_root_from_export(path)` computes the same root from a byte-stable export
+  file. Not yet recorded at commit: a revision's root is computed on demand from its reconstruction.
+
 **Fixed: Cypher**
 
 - **`SET n += <map>` takes a map that is not a literal or a parameter.** `UNWIND $rows AS row MATCH (n {id: row.id})
