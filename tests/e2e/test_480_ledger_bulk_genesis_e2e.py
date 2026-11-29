@@ -21,7 +21,7 @@ import pytest
 
 from iris_vector_graph.bulk_loader import BulkLoader
 from tests.e2e import ns460alt as alt
-from tests.e2e.test_472_ledger_verify_graph_e2e import World, diffs, w, world  # noqa: F401  (fixtures)
+from tests.e2e.test_472_ledger_verify_graph_e2e import world  # noqa: F401  (the module-scoped fixture)
 
 pytestmark = [pytest.mark.e2e, *alt.requires_namespace]
 
@@ -36,10 +36,17 @@ BULK = [
 
 
 @pytest.fixture()
-def bw(w):  # noqa: F811
-    """`w` with the bulk loader's phantom rows' indexes rebuilt on the way out, so the cleanup's DELETEs see them."""
-    yield w
-    BulkLoader(w.conn, schema=w.schema).rebuild_all_indices()
+def bw(world):  # noqa: F811
+    """The 472 world, reset before and after, with the bulk loader's indexes rebuilt on the way out so the cleanup's
+    DELETEs see the rows."""
+    world.reset()
+    try:
+        yield world
+    finally:
+        try:
+            BulkLoader(world.conn, schema=world.schema).rebuild_all_indices()
+        finally:
+            world.reset()
 
 
 def _bulk_load(w, edges=BULK, graph=None):
