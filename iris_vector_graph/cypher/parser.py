@@ -101,6 +101,7 @@ class Parser:
         self._pattern_param_maps = False
         #: the conditions the patterns of the MATCH being parsed carry inside their parentheses (`_match_clauses`)
         self._match_inline_preds: List[Any] = []
+        self._synthetic_names = 0  # names the parser gives an element that a condition has to refer to
 
     def peek(self) -> Token:
         return self.lexer.peek()
@@ -639,6 +640,138 @@ class Parser:
             )
         sink.append(self.parse_expression())
 
+    # --- label expressions: `A&B`, `A|B`, `!A`, `%`, `(...)` ------------------------------------------------------
+
+    def _label_expression_is_extended(self, top_pipe: bool = True) -> bool:
+        """True when the label expression that starts at the current `:` uses `&`, `!`, `%` or a parenthesis, which
+        the plain `:A:B` and `:A|B` forms do not. Reads the tokens a label expression is made of and stops at the
+        first one that is not."""
+        extended = False
+        depth = 0
+        want_operand = True
+        i = 0
+        while self.lexer.peek_ahead(i).kind == TokenType.COLON:  # the `:` the expression starts at
+            i += 1
+        while True:
+            tok = self.lexer.peek_ahead(i)
+            kind = tok.kind
+            if want_operand:
+                if kind == TokenType.BANG:
+                    extended = True
+                elif kind == TokenType.PERCENT:
+                    extended, want_operand = True, False
+                elif kind == TokenType.LPAREN:
+                    extended, depth = True, depth + 1
+                elif kind == TokenType.IDENTIFIER or (tok.value and tok.value.replace("_", "").isalnum()):
+                    want_operand = False
+                else:
+                    return extended
+            else:
+                if kind == TokenType.AMPERSAND:
+                    extended, want_operand = True, True
+                elif kind == TokenType.RPAREN and depth > 0:
+                    depth -= 1
+                elif kind == TokenType.COLON:
+                    want_operand = True
+                elif kind == TokenType.PIPE and (depth > 0 or top_pipe):
+                    want_operand = True
+                else:
+                    return extended
+            i += 1
+
+    def _parse_label_expression(self, top_pipe: bool = True) -> tuple:
+        """`term (| term)*` as a tree of ("name", n), ("any",), ("not", t), ("and", [t...]), ("or", [t...])."""
+        terms = [self._parse_label_term()]
+        while top_pipe and self.peek().kind == TokenType.PIPE:
+            self.eat()
+            self.matches(TokenType.COLON)  # `:A|:B`
+            terms.append(self._parse_label_term())
+        return terms[0] if len(terms) == 1 else ("or", terms)
+
+    def _parse_label_term(self) -> tuple:
+        factors = [self._parse_label_factor()]
+        while self.peek().kind == TokenType.AMPERSAND:
+            self.eat()
+            factors.append(self._parse_label_factor())
+        return factors[0] if len(factors) == 1 else ("and", factors)
+
+    def _parse_label_factor(self) -> tuple:
+        if self.matches(TokenType.BANG):
+            return ("not", self._parse_label_factor())
+        if self.matches(TokenType.PERCENT):
+            return ("any",)
+        if self.matches(TokenType.LPAREN):
+            inner = self._parse_label_expression()
+            self.expect(TokenType.RPAREN)
+            return inner
+        return ("name", self.expect_label().value or "")
+
+    def _label_predicate(self, tree: tuple, var: str, rel: bool) -> Any:
+        """The condition a label expression puts on the element `var`: its labels (a node's) or its type (a
+        relationship's)."""
+        kind = tree[0]
+        if kind == "name":
+            if not rel:
+                return ast.LabelPredicate(variable=var, label=tree[1])
+            return ast.BooleanExpression(
+                ast.BooleanOperator.EQUALS,
+                [ast.FunctionCall(function_name="type", arguments=[ast.Variable(var)]), ast.Literal(tree[1])],
+            )
+        if kind == "any":
+            if rel:
+                return ast.BooleanExpression(
+                    ast.BooleanOperator.IS_NOT_NULL,
+                    [ast.FunctionCall(function_name="type", arguments=[ast.Variable(var)])],
+                )
+            labels_of = ast.FunctionCall(
+                function_name="size",
+                arguments=[ast.FunctionCall(function_name="labels", arguments=[ast.Variable(var)])],
+            )
+            return ast.BooleanExpression(ast.BooleanOperator.GREATER_THAN, [labels_of, ast.Literal(0)])
+        if kind == "not":
+            return ast.BooleanExpression(ast.BooleanOperator.NOT, [self._label_predicate(tree[1], var, rel)])
+        op = ast.BooleanOperator.AND if kind == "and" else ast.BooleanOperator.OR
+        parts = [self._label_predicate(t, var, rel) for t in tree[1]]
+        out = parts[0]
+        for more in parts[1:]:
+            out = ast.BooleanExpression(op, [out, more])
+        return out
+
+    def _refuse_label_expression(self, tok: Token, why: str) -> None:
+        raise CypherParseError(
+            f"UnsupportedFeature: label expression with `&`, `!`, `%` or parentheses {why}; there a pattern takes "
+            "plain names (`:A:B`, `:A&B`, `:A|B`), so test the labels with a WHERE",
+            tok.line,
+            tok.column,
+        )
+
+    def _synthetic_name(self) -> str:
+        self._synthetic_names += 1
+        return f"__ivg_le{self._synthetic_names}"
+
+    def _parse_node_label_expression(self, inline_where: Optional[list]) -> tuple:
+        """The `:` part of a node pattern that uses an extended label expression: (labels, labels_or, tree left for
+        a condition or None)."""
+        tok = self.peek()
+        trees = []
+        while self.matches(TokenType.COLON):
+            trees.append(self._parse_label_expression())
+        tree = trees[0] if len(trees) == 1 else ("and", trees)
+        if tree[0] == "name":
+            return [tree[1]], False, None
+        if tree[0] == "or" and all(t[0] == "name" for t in tree[1]):
+            return [t[1] for t in tree[1]], True, None
+        factors = []
+        for t in (tree[1] if tree[0] == "and" else [tree]):
+            factors += t[1] if t[0] == "and" else [t]  # `A&B:C` nests one level
+        names = [t[1] for t in factors if t[0] == "name"]
+        rest = [t for t in factors if t[0] != "name"]
+        if not rest:
+            return names, False, None
+        if inline_where is None:
+            self._refuse_label_expression(tok, "is accepted in the patterns of MATCH and OPTIONAL MATCH only")
+        return names, False, ("and", rest) if len(rest) > 1 else rest[0]
+
     def parse_unwind_clause(self) -> ast.UnwindClause:
         """Parse UNWIND [1,2,3] AS x"""
         self.expect(TokenType.UNWIND)
@@ -1136,6 +1269,12 @@ class Parser:
 
         labels = []
         labels_or = False
+        label_tree = None
+        mark = len(inline_where) if inline_where is not None else 0
+        if self.peek().kind == TokenType.COLON and self._label_expression_is_extended():
+            labels, labels_or, label_tree = self._parse_node_label_expression(inline_where)
+            if label_tree is not None and var is None:
+                var = self._synthetic_name()
         while self.matches(TokenType.COLON):
             label_tok = self.expect_label()
             if label_tok.value:
@@ -1163,6 +1302,8 @@ class Parser:
 
         if self.peek().kind == TokenType.WHERE:
             self._parse_inline_where(inline_where)
+        if label_tree is not None:
+            inline_where.insert(mark, self._label_predicate(label_tree, var, rel=False))
         self.expect(TokenType.RPAREN)
         return ast.NodePattern(
             variable=var,
@@ -1253,7 +1394,27 @@ class Parser:
             var = self.eat().value
 
         types = []
-        if self.matches(TokenType.COLON):
+        type_tree = None
+        type_tok0 = self.peek()
+        mark = len(inline_where) if inline_where is not None else 0
+        if self.peek().kind == TokenType.COLON and self._label_expression_is_extended():
+            self.eat()
+            tree = self._parse_label_expression()
+            if tree[0] == "name":
+                types = [tree[1]]
+            elif tree[0] == "or" and all(t[0] == "name" for t in tree[1]):
+                types = [t[1] for t in tree[1]]
+            elif tree[0] == "any":
+                types = []
+            else:
+                type_tree = tree
+                if inline_where is None:
+                    self._refuse_label_expression(
+                        type_tok0, "is accepted in the patterns of MATCH and OPTIONAL MATCH only"
+                    )
+                if var is None:
+                    var = self._synthetic_name()
+        elif self.matches(TokenType.COLON):
             type_tok = self.expect_label()
             if type_tok.value:
                 types.append(type_tok.value)
@@ -1344,6 +1505,12 @@ class Parser:
                     tok.column,
                 )
             self._parse_inline_where(inline_where)
+        if type_tree is not None:
+            if var_len is not None:
+                self._refuse_label_expression(
+                    type_tok0, "on a variable-length relationship pattern would test each relationship of the path"
+                )
+            inline_where.insert(mark, self._label_predicate(type_tree, var, rel=True))
         self.expect(TokenType.RBRACKET)
 
         # Closing arrow
@@ -1665,6 +1832,12 @@ class Parser:
 
         # Handle label predicate (n:Label or conjunctive n:A:B:C)
         if isinstance(left, ast.Variable) and self.peek().kind == TokenType.COLON:
+            if self._label_expression_is_extended(top_pipe=False):
+                trees = []
+                while self.matches(TokenType.COLON):
+                    trees.append(self._parse_label_expression(top_pipe=False))
+                tree = trees[0] if len(trees) == 1 else ("and", trees)
+                return self._label_predicate(tree, left.name, rel=False)
             self.eat()
             label_tok = self.expect_label()
             labels = [label_tok.value or ""]

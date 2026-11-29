@@ -541,8 +541,8 @@
   "query": null,
   "tier": null,
   "ext": true,
-  "title": "Other GQL-only syntax of the vendored grammar (label expressions, path modes, element WHERE)",
-  "witness": "MATCH (n:!A) RETURN n",
+  "title": "Other GQL-only syntax of the vendored grammar (path modes, FILTER and LET statements)",
+  "witness": "MATCH (n) FILTER n.a > 1 RETURN n",
   "note": ""
  },
  {

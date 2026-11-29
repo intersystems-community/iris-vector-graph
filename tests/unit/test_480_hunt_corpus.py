@@ -63,7 +63,6 @@ def _xfail(root_cause, raises):
 
 TRANSLATE_CASES = [
     # grounded: <label expression> (and, or, not, wildcard)
-    ("label-expression", "MATCH (n:A&B) RETURN n", {}),
     # grounded: <graph pattern quantifier>
     ("quantified-path", "MATCH (a:X)-[:R]->+(b:X) RETURN b", {}),
     # grounded: <exists expression> takes a <procedure specification>, and a statement may hold UNION

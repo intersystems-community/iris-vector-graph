@@ -131,3 +131,91 @@ def test_an_inline_where_outside_a_match_pattern_is_a_named_error(q):
 def test_an_inline_where_on_a_variable_length_hop_is_a_named_error():
     with pytest.raises(CypherParseError, match="variable-length"):
         parse_query("MATCH (a:X)-[r:R*1..2 WHERE r.w > 1]->(b) RETURN b")
+
+
+# --- 4. label expressions: & | ! % and parentheses ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "expr, plain",
+    [
+        ("MATCH (n:A&B) RETURN n.id AS i", "MATCH (n:A:B) RETURN n.id AS i"),
+        ("MATCH (n:A&B&C) RETURN n.id AS i", "MATCH (n:A:B:C) RETURN n.id AS i"),
+        ("MATCH (n:(A|B)) RETURN n.id AS i", "MATCH (n:A|B) RETURN n.id AS i"),
+        ("MATCH (n:!A) RETURN n.id AS i", "MATCH (n) WHERE NOT n:A RETURN n.id AS i"),
+        ("MATCH (n:%) RETURN n.id AS i", "MATCH (n) WHERE size(labels(n)) > 0 RETURN n.id AS i"),
+        ("MATCH (n:!%) RETURN n.id AS i", "MATCH (n) WHERE NOT size(labels(n)) > 0 RETURN n.id AS i"),
+        ("MATCH (n:A&!B) RETURN n.id AS i", "MATCH (n:A) WHERE NOT n:B RETURN n.id AS i"),
+        ("MATCH (n:!B&A) RETURN n.id AS i", "MATCH (n:A) WHERE NOT n:B RETURN n.id AS i"),
+        ("MATCH (n:(A|B)&C) RETURN n.id AS i", "MATCH (n:C) WHERE n:A OR n:B RETURN n.id AS i"),
+        ("MATCH (n:A|B&C) RETURN n.id AS i", "MATCH (n) WHERE n:A OR (n:B AND n:C) RETURN n.id AS i"),
+        ("MATCH (n:!(A|B)) RETURN n.id AS i", "MATCH (n) WHERE NOT (n:A OR n:B) RETURN n.id AS i"),
+        ("MATCH (n:A&%) RETURN n.id AS i", "MATCH (n:A) WHERE size(labels(n)) > 0 RETURN n.id AS i"),
+        ("MATCH (n:A&B WHERE n.v = 1) RETURN n.id AS i", "MATCH (n:A:B) WHERE n.v = 1 RETURN n.id AS i"),
+        ("MATCH (n:!A WHERE n.v = 1) RETURN n.id AS i", "MATCH (n) WHERE NOT n:A AND n.v = 1 RETURN n.id AS i"),
+        ("MATCH (n:!A {v: 1}) RETURN n.id AS i", "MATCH (n {v: 1}) WHERE NOT n:A RETURN n.id AS i"),
+        ("MATCH (n:!A)-[:R]->(m:!B) RETURN n.id AS i",
+         "MATCH (n)-[:R]->(m) WHERE NOT n:A AND NOT m:B RETURN n.id AS i"),
+        ("MATCH (n:X) WHERE n:A&B RETURN n.id AS i", "MATCH (n:X) WHERE n:A:B RETURN n.id AS i"),
+        ("MATCH (n:X) WHERE n:!A RETURN n.id AS i", "MATCH (n:X) WHERE NOT n:A RETURN n.id AS i"),
+        ("MATCH (n:X) WHERE n:% RETURN n.id AS i", "MATCH (n:X) WHERE size(labels(n)) > 0 RETURN n.id AS i"),
+        ("MATCH (n:X) WHERE n:(A|B) RETURN n.id AS i", "MATCH (n:X) WHERE n:A OR n:B RETURN n.id AS i"),
+        ("MATCH (n:X) WHERE n:A&!(B|C) RETURN n.id AS i",
+         "MATCH (n:X) WHERE n:A AND NOT (n:B OR n:C) RETURN n.id AS i"),
+        ("MATCH (a:X)-[r:%]->(b) RETURN b.id AS i", "MATCH (a:X)-[r]->(b) RETURN b.id AS i"),
+        ("MATCH (a:X)-[r:(A|B)]->(b) RETURN b.id AS i", "MATCH (a:X)-[r:A|B]->(b) RETURN b.id AS i"),
+        ("MATCH (a:X)-[r:!A]->(b) RETURN b.id AS i", "MATCH (a:X)-[r]->(b) WHERE NOT type(r) = 'A' RETURN b.id AS i"),
+        ("MATCH (a:X)-[r:!(A|B)]->(b) RETURN b.id AS i",
+         "MATCH (a:X)-[r]->(b) WHERE NOT (type(r) = 'A' OR type(r) = 'B') RETURN b.id AS i"),
+        ("MATCH (a:X)<-[r:A&B]-(b) RETURN b.id AS i",
+         "MATCH (a:X)<-[r]-(b) WHERE type(r) = 'A' AND type(r) = 'B' RETURN b.id AS i"),
+        ("MATCH (a:X)-[r:A WHERE r.w > 1]->(b) RETURN b.id AS i",
+         "MATCH (a:X)-[r:A]->(b) WHERE r.w > 1 RETURN b.id AS i"),
+    ],
+)
+def test_a_label_expression_is_the_condition_it_spells(expr, plain):
+    assert _sql(expr) == _sql(plain)
+
+
+def test_a_label_expression_on_an_unnamed_element_filters_it():
+    sql = _sql("MATCH (:!A)-[:R]->(m) RETURN m.id AS i")
+    assert "NOT (EXISTS" in sql and "_lp.label = ?" in sql
+    sql = _sql("MATCH (a:X)-[:!R]->(m) RETURN m.id AS i")
+    assert "NOT (" in sql and ".p = 'R'" in sql
+
+
+def test_return_star_does_not_list_the_names_a_label_expression_needed():
+    r = _translate("MATCH (:!A)-[:!R]->(m) RETURN *")
+    assert "__ivg_le" not in str(r.sql) and "__ivg_le" not in str(r.select_aliases)
+    assert "m_id" in r.sql
+
+
+def test_a_label_expression_with_a_comprehension_pipe_still_parses():
+    assert _sql("MATCH (a:X) RETURN [n IN [a] WHERE n:X | n.id] AS v")
+
+
+@pytest.mark.parametrize("q", [
+    "CREATE (n:!A)",
+    "MERGE (n:A|B&C)",
+    "MERGE (n:%)",
+    "MATCH (a:X) WHERE EXISTS { (a)-[:R]->(b:!A) } RETURN a",
+    "MATCH (a:X) RETURN [(a)-[:R]->(b:!A) | b.id] AS v",
+    "MATCH (a:X) WHERE (a)-[:R]->(:!A) RETURN a",
+    "MATCH (a:X) WHERE (a)-[:!R]->() RETURN a",
+    "CREATE (a)-[:!R]->(b)",
+])
+def test_a_label_expression_that_is_not_a_plain_list_of_names_is_refused_outside_a_match(q):
+    with pytest.raises(CypherParseError, match="UnsupportedFeature: label expression"):
+        parse_query(q)
+
+
+def test_a_label_expression_on_a_variable_length_hop_is_a_named_error():
+    with pytest.raises(CypherParseError, match="UnsupportedFeature: label expression .* variable-length"):
+        parse_query("MATCH (a:X)-[:!R*1..2]->(b) RETURN b")
+
+
+@pytest.mark.parametrize("q", ["MATCH (n:A&) RETURN n", "MATCH (n:&A) RETURN n", "MATCH (n:!) RETURN n",
+                               "MATCH (n:(A|B) RETURN n", "MATCH (n:A||B) RETURN n", "MATCH (n:()) RETURN n"])
+def test_a_malformed_label_expression_is_a_parse_error(q):
+    with pytest.raises(CypherParseError):
+        parse_query(q)
