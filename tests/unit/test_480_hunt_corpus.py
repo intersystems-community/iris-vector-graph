@@ -62,12 +62,8 @@ def _xfail(root_cause, raises):
 # --- translate errors: (root cause, minimal query, parameters, what the grammar sources say) -----------------------
 
 TRANSLATE_CASES = [
-    # grounded: <element pattern where clause>
-    ("inline-where", "MATCH (n:X WHERE n.a > 1) RETURN n", {}),
     # grounded: <label expression> (and, or, not, wildcard)
-    ("label-expression", "MATCH (n:A&B) RETURN n", {}),
     # grounded: <graph pattern quantifier>
-    ("quantified-path", "MATCH (a:X)-[:R]->+(b:X) RETURN b", {}),
     # grounded: <exists expression> takes a <procedure specification>, and a statement may hold UNION
     ("union-in-braces", "MATCH (p:P) WHERE EXISTS { MATCH (p)-[:R]->(q) UNION MATCH (p)<-[:S]-(q) } RETURN p", {}),
     # grounded: a WITH's WHERE reads the projected names; `=` works, `IN` does not
@@ -90,20 +86,8 @@ TRANSLATE_CASES = [
         "WITH m, row OPTIONAL MATCH (m)-[old:G]->(:Genre) DELETE old",
         {"rows": [{"id": 1, "t": "a"}]},
     ),
-    # semantics unknown: neither source has a CALL subquery, a FOREACH, COUNT/COLLECT subqueries, dynamic labels,
-    # a type predicate, `||`, parameters as pattern properties, a semicolon, OPTIONAL CALL, or exists(pattern)
-    ("scoped-call", "MATCH (n:X) CALL (n) { MATCH (n)-[:R]->(m) RETURN m } RETURN n, m", {}),
-    ("count-collect-subquery", "MATCH (n:X) WHERE COUNT { (n)-[:R]->() } > 1 RETURN n", {}),
-    ("dynamic-label", "MATCH (n:$($label)) RETURN n", {"label": "X"}),
-    ("trailing-semicolon", "MATCH (n) RETURN n;", {}),
-    ("concat-operator", "RETURN 'a' || 'b' AS s", {}),
-    ("namespaced-function", "RETURN a.b.c(1) AS v", {}),
+    # left as it is: a parameter map inside a node pattern after a label is not a form either grammar source names
     ("param-properties", "MATCH (n:X $p) RETURN n", {"p": {"a": 1}}),
-    ("optional-call", "OPTIONAL CALL db.labels() YIELD label RETURN label", {}),
-    ("type-predicate", "MATCH (n:X) WHERE n.v IS :: INTEGER RETURN n", {}),
-    ("foreach-binding", "MATCH (n:X) FOREACH (x IN [1, 2] | SET n.v = x)", {}),
-    ("set-dynamic-property", "MATCH (n:X) SET n[$k] = $v", {"k": "a", "v": 1}),
-    ("pattern-expression", "MATCH (p:P) WHERE exists((p)-[:R]->()) RETURN p", {}),
 ]
 
 

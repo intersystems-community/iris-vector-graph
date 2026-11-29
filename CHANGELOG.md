@@ -55,6 +55,28 @@
   `import_graph_ndjson` refuses version 2 before it writes anything. `Graph.KG.LedgerApply`, `Graph.KG.Ledger` and
   `Graph.KG.LedgerGenesis` changed: run `initialize_schema()` once in each namespace.
 
+**Added: Cypher syntax**
+
+- **`||` joins two strings or two lists**, binding like `+`; a number, a boolean or a map beside it is `InvalidArgumentType`.
+- **A trailing `;` ends the statement**; a second statement is `MultipleStatements`.
+- **A `WHERE` inside a node or relationship pattern** (`MATCH (a:P WHERE a.born > 1990)-[r:KNOWS WHERE r.since > 2010]->(b)`)
+  is the `WHERE` of its `MATCH`; elsewhere (`CREATE`, `MERGE`, a variable-length hop) it is refused by name.
+- **Label expressions** `A&B`, `A|B`, `!A`, `%` and parentheses on a node, after `WHERE n:` and on a relationship type;
+  `!`, `%` and `|` where a pattern writes (`CREATE`, `MERGE`) are refused by name.
+- **The type predicate `x IS [NOT] :: T`** (and `IS TYPED T`) for `INTEGER`, `FLOAT`, `STRING`, `BOOLEAN`, `LIST`, `LIST<T>`,
+  `MAP`, `NODE`, `RELATIONSHIP`, `PATH`, `NULL`, `ANY`, unions and `NOT NULL`, reading a stored property's recorded type;
+  `DATE`, `DATETIME`, `DURATION`, `POINT`, `VECTOR`, `DECIMAL` and `BYTES` are refused by name.
+- **Dynamic labels and property keys**: `MATCH (n:$($label))`, `CREATE`, `SET n:$($label)`, `REMOVE n:$($label)`,
+  `SET n[$key] = $value` and `n[$key]` in a read, for a name a parameter holds when the query is translated.
+- **`COUNT { pattern }` and `COLLECT { MATCH pattern RETURN x }`** over one relationship pattern.
+- **`CALL (a, b) { ... }`, `CALL () { ... }` and `CALL (*) { ... }`**, with the imported variables checked.
+- **A quantifier on one relationship**: `->+`, `->*`, `->?`, `->{m}`, `->{m,n}`, `->{m,}`, `->{,n}`, and the left and
+  undirected forms; a parenthesised quantified path pattern is refused by name.
+- **`exists((a)-[:R]->())`** is the pattern predicate, and **a `FOREACH` variable can be the value of a `SET`**
+  (`FOREACH (x IN [1, 2] | SET n.v = x + 1)`).
+- **Refused by name instead of failing in IRIS or the parser**: `OPTIONAL CALL` of a procedure, and a function named
+  with three or more parts (`a.b.c(1)`), which IRIS cannot run.
+
 **Fixed: Cypher**
 
 - **`SET n += <map>` takes a map that is not a literal or a parameter.** `UNWIND $rows AS row MATCH (n {id: row.id})

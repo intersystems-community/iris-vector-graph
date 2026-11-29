@@ -71,6 +71,15 @@ _CLAUSE_AFTER_CALL_HEAD = frozenset(
 )
 
 
+def _is_non_concatenable_literal(e: Any) -> bool:
+    """A number, boolean or map written in the query (also negated): `||` has no meaning for it, and `+` would add."""
+    if isinstance(e, ast.FunctionCall) and e.function_name in ("__unary_minus__", "__arith_unary-") and e.arguments:
+        return _is_non_concatenable_literal(e.arguments[0])
+    if isinstance(e, ast.MapLiteral):
+        return True
+    return isinstance(e, ast.Literal) and isinstance(e.value, (bool, int, float, dict))
+
+
 def _with_of_yielded(proc: ast.CypherProcedureCall) -> ast.WithClause:
     """`WITH x, y` over the names a `CALL ... YIELD` binds (the alias of a renamed one), or `WITH *` after `YIELD *`."""
     if proc.yield_star or not proc.yield_items:
@@ -90,6 +99,10 @@ class Parser:
         #: whether the text has such a pattern (the translator then binds the parameter's map; see
         #: ast.CypherQuery.pattern_param_maps)
         self._pattern_param_maps = False
+        #: the conditions the patterns of the MATCH being parsed carry inside their parentheses (`_match_clauses`)
+        self._match_inline_preds: List[Any] = []
+        self._synthetic_names = 0  # names the parser gives an element that a condition has to refer to
+        self._dynamic_names = False  # a `$(expr)` label or an `n[expr]` SET or REMOVE target was parsed
 
     def peek(self) -> Token:
         return self.lexer.peek()
@@ -304,7 +317,7 @@ class Parser:
         query_parts = []
 
         if self.peek().kind == TokenType.CALL:
-            if self.lexer.peek_ahead(1).kind == TokenType.LBRACE:
+            if self.lexer.peek_ahead(1).kind in (TokenType.LBRACE, TokenType.LPAREN):
                 pass  # fall through to normal query_part parsing below
             else:
                 proc = self.parse_procedure_call()
@@ -503,7 +516,7 @@ class Parser:
             tok = self.peek()
             kind = tok.kind
             if kind == TokenType.MATCH:
-                clauses.append(self.parse_match_clause(optional=False))
+                clauses.extend(self._match_clauses(optional=False))
             elif (
                 kind == TokenType.IDENTIFIER
                 and tok.value
@@ -512,15 +525,23 @@ class Parser:
                 self.eat()
                 if self.peek().kind == TokenType.MATCH:
                     self.expect(TokenType.MATCH)
-                    clauses.append(self.parse_match_clause(optional=True))
+                    clauses.extend(self._match_clauses(optional=True))
                 elif (
                     self.peek().kind == TokenType.CALL
-                    and self.lexer.peek_ahead(1).kind == TokenType.LBRACE
+                    and self.lexer.peek_ahead(1).kind in (TokenType.LBRACE, TokenType.LPAREN)
                 ):
                     clauses.append(self.parse_subquery_call())
+                elif self.peek().kind == TokenType.CALL:
+                    tok = self.peek()
+                    raise CypherParseError(
+                        "UnsupportedFeature: OPTIONAL CALL of a procedure: IVG runs a procedure call as CALL name(...) "
+                        "YIELD ..., and takes OPTIONAL before MATCH and before a CALL { } subquery only",
+                        tok.line,
+                        tok.column,
+                    )
                 else:
                     self.expect(TokenType.MATCH)
-                    clauses.append(self.parse_match_clause(optional=True))
+                    clauses.extend(self._match_clauses(optional=True))
             elif kind == TokenType.UNWIND:
                 clauses.append(self.parse_unwind_clause())
             elif kind in (
@@ -538,7 +559,7 @@ class Parser:
                 clauses.append(self.parse_where_clause())
             elif (
                 kind == TokenType.CALL
-                and self.lexer.peek_ahead(1).kind == TokenType.LBRACE
+                and self.lexer.peek_ahead(1).kind in (TokenType.LBRACE, TokenType.LPAREN)
             ):
                 clauses.append(self.parse_subquery_call())
             elif kind == TokenType.CALL:
@@ -555,6 +576,7 @@ class Parser:
             self.expect(TokenType.MATCH)
 
         patterns = []
+        inline_where: List[Any] = []
         named_paths = []
         while True:
             path_var = None
@@ -571,7 +593,7 @@ class Parser:
             ):
                 fn_name = self.eat().value
                 self.expect(TokenType.LPAREN)
-                pattern = self.parse_graph_pattern()
+                pattern = self.parse_graph_pattern(inline_where)
                 self.expect(TokenType.RPAREN)
                 is_all = fn_name == "allShortestPaths"
                 for rel in pattern.relationships:
@@ -586,7 +608,7 @@ class Parser:
                         rel.variable_length.shortest = not is_all
                         rel.variable_length.all_shortest = is_all
             else:
-                pattern = self.parse_graph_pattern()
+                pattern = self.parse_graph_pattern(inline_where)
 
             patterns.append(pattern)
 
@@ -596,9 +618,401 @@ class Parser:
             if not self.matches(TokenType.COMMA):
                 break
 
+        self._match_inline_preds = inline_where
         return ast.MatchClause(
             patterns=patterns, named_paths=named_paths, optional=optional
         )
+
+    def _match_clauses(self, optional: bool) -> List[Any]:
+        """A MATCH clause, and the WHERE its patterns' own `WHERE`s make (`MATCH (n:X WHERE n.a > 1)`), joined by AND
+        with the WHERE that follows the clause, if any: an element's condition is the clause's condition."""
+        clause = self.parse_match_clause(optional=optional)
+        preds, self._match_inline_preds = self._match_inline_preds, []
+        if not preds:
+            return [clause]
+        cond = preds[0]
+        for more in preds[1:]:
+            cond = ast.BooleanExpression(ast.BooleanOperator.AND, [cond, more])
+        if self.matches(TokenType.WHERE):
+            cond = ast.BooleanExpression(ast.BooleanOperator.AND, [cond, self.parse_expression()])
+        return [clause, ast.WhereClause(expression=cond)]
+
+    def _parse_inline_where(self, sink: Optional[list]) -> None:
+        """`WHERE <condition>` inside a node or relationship pattern, after its labels and properties."""
+        tok = self.eat()
+        if sink is None:
+            raise CypherParseError(
+                "UnsupportedFeature: WHERE inside a pattern is accepted in the patterns of MATCH and OPTIONAL MATCH "
+                "only; write the condition in the WHERE of the EXISTS, the comprehension or the CREATE's MATCH",
+                tok.line,
+                tok.column,
+            )
+        sink.append(self.parse_expression())
+
+    # --- label expressions: `A&B`, `A|B`, `!A`, `%`, `(...)` ------------------------------------------------------
+
+    def _label_expression_is_extended(self, top_pipe: bool = True) -> bool:
+        """True when the label expression that starts at the current `:` uses `&`, `!`, `%` or a parenthesis, which
+        the plain `:A:B` and `:A|B` forms do not. Reads the tokens a label expression is made of and stops at the
+        first one that is not."""
+        extended = False
+        depth = 0
+        want_operand = True
+        i = 0
+        while self.lexer.peek_ahead(i).kind == TokenType.COLON:  # the `:` the expression starts at
+            i += 1
+        while True:
+            tok = self.lexer.peek_ahead(i)
+            kind = tok.kind
+            if want_operand:
+                if kind == TokenType.BANG:
+                    extended = True
+                elif kind == TokenType.PERCENT:
+                    extended, want_operand = True, False
+                elif kind == TokenType.LPAREN:
+                    extended, depth = True, depth + 1
+                elif kind == TokenType.IDENTIFIER or (tok.value and tok.value.replace("_", "").isalnum()):
+                    want_operand = False
+                else:
+                    return extended
+            else:
+                if kind == TokenType.AMPERSAND:
+                    extended, want_operand = True, True
+                elif kind == TokenType.RPAREN and depth > 0:
+                    depth -= 1
+                elif kind == TokenType.COLON:
+                    want_operand = True
+                elif kind == TokenType.PIPE and (depth > 0 or top_pipe):
+                    want_operand = True
+                else:
+                    return extended
+            i += 1
+
+    def _parse_label_expression(self, top_pipe: bool = True) -> tuple:
+        """`term (| term)*` as a tree of ("name", n), ("any",), ("not", t), ("and", [t...]), ("or", [t...])."""
+        terms = [self._parse_label_term()]
+        while top_pipe and self.peek().kind == TokenType.PIPE:
+            self.eat()
+            self.matches(TokenType.COLON)  # `:A|:B`
+            terms.append(self._parse_label_term())
+        return terms[0] if len(terms) == 1 else ("or", terms)
+
+    def _parse_label_term(self) -> tuple:
+        factors = [self._parse_label_factor()]
+        while self.peek().kind == TokenType.AMPERSAND:
+            self.eat()
+            factors.append(self._parse_label_factor())
+        return factors[0] if len(factors) == 1 else ("and", factors)
+
+    def _parse_label_factor(self) -> tuple:
+        if self.matches(TokenType.BANG):
+            return ("not", self._parse_label_factor())
+        if self.matches(TokenType.PERCENT):
+            return ("any",)
+        if self.matches(TokenType.LPAREN):
+            inner = self._parse_label_expression()
+            self.expect(TokenType.RPAREN)
+            return inner
+        return ("name", self.expect_label().value or "")
+
+    def _label_predicate(self, tree: tuple, var: str, rel: bool) -> Any:
+        """The condition a label expression puts on the element `var`: its labels (a node's) or its type (a
+        relationship's)."""
+        kind = tree[0]
+        if kind == "name":
+            if not rel:
+                return ast.LabelPredicate(variable=var, label=tree[1])
+            return ast.BooleanExpression(
+                ast.BooleanOperator.EQUALS,
+                [ast.FunctionCall(function_name="type", arguments=[ast.Variable(var)]), ast.Literal(tree[1])],
+            )
+        if kind == "any":
+            if rel:
+                return ast.BooleanExpression(
+                    ast.BooleanOperator.IS_NOT_NULL,
+                    [ast.FunctionCall(function_name="type", arguments=[ast.Variable(var)])],
+                )
+            labels_of = ast.FunctionCall(
+                function_name="size",
+                arguments=[ast.FunctionCall(function_name="labels", arguments=[ast.Variable(var)])],
+            )
+            return ast.BooleanExpression(ast.BooleanOperator.GREATER_THAN, [labels_of, ast.Literal(0)])
+        if kind == "not":
+            return ast.BooleanExpression(ast.BooleanOperator.NOT, [self._label_predicate(tree[1], var, rel)])
+        op = ast.BooleanOperator.AND if kind == "and" else ast.BooleanOperator.OR
+        parts = [self._label_predicate(t, var, rel) for t in tree[1]]
+        out = parts[0]
+        for more in parts[1:]:
+            out = ast.BooleanExpression(op, [out, more])
+        return out
+
+    def _refuse_label_expression(self, tok: Token, why: str) -> None:
+        raise CypherParseError(
+            f"UnsupportedFeature: label expression with `&`, `!`, `%` or parentheses {why}; there a pattern takes "
+            "plain names (`:A:B`, `:A&B`, `:A|B`), so test the labels with a WHERE",
+            tok.line,
+            tok.column,
+        )
+
+    def _synthetic_name(self) -> str:
+        self._synthetic_names += 1
+        return f"__ivg_le{self._synthetic_names}"
+
+    def _parse_node_label_expression(self, inline_where: Optional[list]) -> tuple:
+        """The `:` part of a node pattern that uses an extended label expression: (labels, labels_or, tree left for
+        a condition or None)."""
+        tok = self.peek()
+        trees = []
+        while self.matches(TokenType.COLON):
+            trees.append(self._parse_label_expression())
+        tree = trees[0] if len(trees) == 1 else ("and", trees)
+        if tree[0] == "name":
+            return [tree[1]], False, None
+        if tree[0] == "or" and all(t[0] == "name" for t in tree[1]):
+            return [t[1] for t in tree[1]], True, None
+        factors = []
+        for t in (tree[1] if tree[0] == "and" else [tree]):
+            factors += t[1] if t[0] == "and" else [t]  # `A&B:C` nests one level
+        names = [t[1] for t in factors if t[0] == "name"]
+        rest = [t for t in factors if t[0] != "name"]
+        if not rest:
+            return names, False, None
+        if inline_where is None:
+            self._refuse_label_expression(tok, "is accepted in the patterns of MATCH and OPTIONAL MATCH only")
+        return names, False, ("and", rest) if len(rest) > 1 else rest[0]
+
+    # --- the type predicate: `x IS [NOT] :: <type>` ----------------------------------------------------------------
+
+    #: the words that start a type IVG decides, by the name it answers to
+    _VALUE_TYPE_NAMES = {
+        "INTEGER": "INTEGER", "INT": "INTEGER", "SIGNED": "INTEGER", "FLOAT": "FLOAT", "DOUBLE": "FLOAT",
+        "STRING": "STRING", "VARCHAR": "STRING", "BOOLEAN": "BOOLEAN", "BOOL": "BOOLEAN", "LIST": "LIST",
+        "ARRAY": "LIST", "MAP": "MAP", "NODE": "NODE", "VERTEX": "NODE", "RELATIONSHIP": "RELATIONSHIP",
+        "EDGE": "RELATIONSHIP", "PATH": "PATH", "NULL": "NULL", "ANY": "ANY",
+    }
+    #: types of the language that IVG keeps no marker for (a date is stored as text)
+    _VALUE_TYPE_UNSUPPORTED = frozenset(
+        {"DATE", "TIME", "TIMESTAMP", "DATETIME", "LOCAL", "ZONED", "DURATION", "POINT", "VECTOR", "DECIMAL", "DEC",
+         "BYTES", "BINARY", "PROPERTY", "NOTHING", "NEVER", "REAL", "SMALLINT", "BIGINT", "UINT"}
+    )
+
+    def _type_word(self) -> Optional[str]:
+        tok = self.peek()
+        if tok.value and tok.value.replace("_", "").isalnum() and not tok.value[0].isdigit():
+            return tok.value.upper()
+        return None
+
+    def _parse_value_type(self) -> tuple:
+        """`T (| T)*` as ("union", [(name, element type or None, not_null)...]); a name is one of
+        `_VALUE_TYPE_NAMES`' values."""
+        members = [self._parse_value_type_member()]
+        while self.peek().kind == TokenType.PIPE and (
+            self.lexer.peek_ahead(1).value or ""
+        ).upper() in (*self._VALUE_TYPE_NAMES, *self._VALUE_TYPE_UNSUPPORTED):
+            self.eat()
+            members.append(self._parse_value_type_member())
+        return ("union", members)
+
+    def _parse_value_type_member(self) -> tuple:
+        tok = self.peek()
+        word = self._type_word()
+        if word is None:
+            raise CypherParseError(f"Expected a value type after `IS ::`, got {tok.value or tok.kind.value}",
+                                   tok.line, tok.column)
+        if word in self._VALUE_TYPE_UNSUPPORTED:
+            raise CypherParseError(
+                f"UnsupportedFeature: IS :: {word}: IVG keeps no type marker for dates, times, durations, points, "
+                "vectors or decimals (they are stored as text), so it cannot say whether a value is one",
+                tok.line, tok.column,
+            )
+        if word not in self._VALUE_TYPE_NAMES:
+            raise CypherParseError(f"Unknown value type `{tok.value}` after `IS ::`", tok.line, tok.column)
+        self.eat()
+        name = self._VALUE_TYPE_NAMES[word]
+        nxt = self._type_word()
+        if word == "SIGNED" and nxt in ("INTEGER", "INT"):
+            self.eat()
+        elif word == "DOUBLE" and nxt == "PRECISION":
+            self.eat()
+        elif word == "ANY" and nxt in ("VALUE", "PROPERTY"):
+            self.eat()
+            if nxt == "PROPERTY":
+                self.eat()  # ANY PROPERTY VALUE
+        element = None
+        if name == "LIST" and self.peek().kind == TokenType.LESS_THAN:
+            self.eat()
+            element = self._parse_value_type()
+            self.expect(TokenType.GREATER_THAN)
+        not_null = False
+        if self.peek().kind == TokenType.NOT and self.lexer.peek_ahead(1).kind == TokenType.NULL:
+            self.eat()
+            self.eat()
+            not_null = True
+        return (name, element, not_null)
+
+    def _parse_type_predicate(self, left: Any, negated: bool) -> Any:
+        """After `IS [NOT]`, at `::` or `TYPED`: the predicate on `left`."""
+        if self.matches(TokenType.COLON):
+            self.expect(TokenType.COLON)
+        else:
+            self.eat()  # TYPED
+        spec = self._parse_value_type()
+        return ast.FunctionCall(
+            function_name="__is_typed__", arguments=[left, ast.Literal(value=spec), ast.Literal(value=negated)]
+        )
+
+    # --- dynamic labels `$(expr)` and dynamic property keys `n[expr]` ----------------------------------------------
+
+    def _at_dynamic_label(self) -> bool:
+        """At `$(`, `$all(` or `$any(` where a label goes."""
+        tok = self.peek()
+        return (
+            tok.kind == TokenType.PARAMETER
+            and (tok.value or "") in ("", "all", "any")
+            and self.lexer.peek_ahead(1).kind == TokenType.LPAREN
+        )
+
+    def _parse_dynamic_label(self) -> ast.DynamicLabel:
+        tok = self.eat()
+        self.expect(TokenType.LPAREN)
+        if self.peek().kind == TokenType.RPAREN:
+            nxt = self.peek()
+            raise CypherParseError("A dynamic label `$(...)` needs an expression", nxt.line, nxt.column)
+        expression = self.parse_expression()
+        self.expect(TokenType.RPAREN)
+        self._dynamic_names = True
+        return ast.DynamicLabel(expression=expression, mode="any" if tok.value == "any" else "all")
+
+    def _label_or_dynamic(self):
+        """A label token, or a `$(expr)` dynamic label."""
+        if self._at_dynamic_label():
+            return self._parse_dynamic_label()
+        return self.expect_label()
+
+    def _dynamic_key_target(self, target: Any) -> Any:
+        """`n[expr]` as a SET or REMOVE target (a node or relationship variable and a key): kept as the subscript,
+        marked for the translator to bind; any other subscript is left for the target check to refuse."""
+        if (
+            isinstance(target, ast.SubscriptExpression)
+            and isinstance(target.expression, ast.Variable)
+            and not target.expression.is_parameter
+            and not isinstance(target.index, ast.SliceExpression)
+        ):
+            self._dynamic_names = True
+        return target
+
+    def _parse_subquery_value(self, kind: str, tok: Token) -> Any:
+        """`COUNT { [MATCH] pattern [WHERE c] [RETURN ...] }` and `COLLECT { [MATCH] pattern [WHERE c] RETURN x }`, at
+        the opening brace (4.8.0): the comprehension over the pattern, which `size(...)` counts and which is itself
+        the list COLLECT answers. What a comprehension cannot say (several patterns, a WITH, DISTINCT, an ordering, a
+        limit) is refused by name."""
+
+        def refuse(why: str) -> None:
+            raise CypherParseError(f"UnsupportedFeature: {kind} {{ }} {why}", tok.line, tok.column)
+
+        self.expect(TokenType.LBRACE)
+        if self.peek().kind == TokenType.MATCH:
+            self.eat()
+        pattern = self.parse_graph_pattern()
+        if self.peek().kind == TokenType.COMMA:
+            refuse("of several patterns is not supported; use one pattern, or nest the second in a WHERE")
+        if not pattern.relationships:
+            refuse("of a pattern without a relationship is not supported; count the nodes with MATCH ... RETURN count(n)")
+        predicate = None
+        if self.matches(TokenType.WHERE):
+            predicate = self.parse_expression()
+        if self.peek().kind == TokenType.WITH:
+            refuse("with a WITH clause is not supported")
+        projection = None
+        if self.peek().kind == TokenType.RETURN:
+            ret = self.parse_return_clause()
+            if ret.distinct:
+                refuse("with RETURN DISTINCT is not supported: IVG would count duplicates")
+            if any(isinstance(i.expression, ast.AggregationFunction) for i in ret.items):
+                refuse("with an aggregate in its RETURN is not supported")
+            if self.peek().kind == TokenType.ORDER:
+                refuse("with ORDER BY is not supported")
+            if self.peek().kind == TokenType.SKIP:
+                refuse("with SKIP is not supported")
+            if self.peek().kind == TokenType.LIMIT:
+                refuse("with LIMIT is not supported")
+            if kind == "COLLECT":
+                if len(ret.items) != 1:
+                    refuse("returns one value per match: RETURN takes one expression")
+                projection = ret.items[0].expression
+        elif kind == "COLLECT":
+            refuse("needs a RETURN of the value to collect")
+        self.expect(TokenType.RBRACE)
+        if kind == "COUNT":
+            projection = ast.Literal(value=1)
+        comprehension = ast.PatternComprehension(pattern=pattern, predicate=predicate, projection=projection)
+        if kind == "COLLECT":
+            return comprehension
+        return ast.FunctionCall(function_name="size", arguments=[comprehension])
+
+    def _refuse_path_pattern_group(self, tok: Token) -> None:
+        raise CypherParseError(
+            "UnsupportedFeature: quantified path pattern, a parenthesised path pattern such as "
+            "`((a)-[:R]->(b)){1,3}`: IVG takes a quantifier on one relationship, `(a)-[:R]->+(b)` or "
+            "`(a)-[:R]->{1,3}(b)`",
+            tok.line,
+            tok.column,
+        )
+
+    def _apply_quantifier(self, rel: ast.RelationshipPattern) -> ast.RelationshipPattern:
+        """A quantifier after a relationship pattern (`->+`, `->*`, `->?`, `->{m,n}`) is the variable-length hop of
+        that range: `+` is 1 or more, `*` 0 or more, `?` 0 or 1, `{m,n}` m to n (`{,n}` from 0, `{m,}` and the open
+        ends to the same limit `*` has)."""
+        tok = self.peek()
+        if tok.kind not in (TokenType.PLUS, TokenType.STAR, TokenType.QUESTION, TokenType.LBRACE):
+            return rel
+        self.eat()
+        if tok.kind == TokenType.PLUS:
+            low, high = 1, 100
+        elif tok.kind == TokenType.STAR:
+            low, high = 0, 100
+        elif tok.kind == TokenType.QUESTION:
+            low, high = 0, 1
+        else:
+            low, high = self._parse_quantifier_braces(tok)
+        if rel.variable_length is not None:
+            raise CypherParseError("A relationship takes a quantifier or a `*` range, not both", tok.line, tok.column)
+        if high < low:
+            # an empty interval (`{3,1}`) matches no path, as `*3..1` does
+            rel.types = [ast.EMPTY_INTERVAL_TYPE]
+        else:
+            rel.variable_length = ast.VariableLength(low, high)
+        return rel
+
+    def _parse_quantifier_braces(self, tok: Token) -> tuple:
+        """`{m}`, `{m,n}`, `{m,}` and `{,n}`, after the opening brace."""
+        low = high = None
+        if self.peek().kind == TokenType.INTEGER_LITERAL:
+            low = int(self.eat().value)
+        if self.matches(TokenType.COMMA):
+            if self.peek().kind == TokenType.INTEGER_LITERAL:
+                high = int(self.eat().value)
+            if low is None and high is None:
+                raise CypherParseError("A quantifier `{,}` needs a lower or an upper bound", tok.line, tok.column)
+            low = 0 if low is None else low
+            high = 100 if high is None else high
+        elif low is None:
+            raise CypherParseError("A quantifier `{}` needs a number: `{2}`, `{1,3}`, `{2,}` or `{,3}`", tok.line, tok.column)
+        else:
+            high = low
+        self.expect(TokenType.RBRACE)
+        return low, high
+
+    def _dotted_name_ahead(self) -> int:
+        """How many `.name` pairs follow, when they end in `(`: the rest of a function name with three or more parts
+        (`a.b.c(1)`); 0 when what follows is not a call."""
+        i = 0
+        while self.lexer.peek_ahead(i).kind == TokenType.DOT:
+            nxt = self.lexer.peek_ahead(i + 1)
+            if not (nxt.kind == TokenType.IDENTIFIER or (nxt.value and nxt.value.replace("_", "").isalnum())):
+                return 0
+            i += 2
+        return i // 2 if i and self.lexer.peek_ahead(i).kind == TokenType.LPAREN else 0
 
     def parse_unwind_clause(self) -> ast.UnwindClause:
         """Parse UNWIND [1,2,3] AS x"""
@@ -617,10 +1031,36 @@ class Parser:
 
     def parse_subquery_call(self) -> ast.SubqueryCall:
         self.expect(TokenType.CALL)
+        scoped, import_all = False, False
+        import_variables: list = []
+        if self.peek().kind == TokenType.LPAREN:
+            scoped = True
+            self.eat()
+            if self.matches(TokenType.STAR):
+                import_all = True
+            elif self.peek().kind != TokenType.RPAREN:
+                while True:
+                    var_tok = self.expect(TokenType.IDENTIFIER)
+                    if var_tok.value:
+                        import_variables.append(var_tok.value)
+                    if not self.matches(TokenType.COMMA):
+                        break
+            self.expect(TokenType.RPAREN)
         self.expect(TokenType.LBRACE)
 
-        import_variables: list = []
-        if self.peek().kind == TokenType.WITH:
+        if scoped and self.peek().kind == TokenType.WITH:
+            # `CALL (n) { WITH n ... }`: a first WITH that only repeats the imports is what the old form's import is
+            at = self.lexer.token_index
+            first = self.parse_with_clause()
+            repeats = (
+                not first.star and not first.distinct and first.where_clause is None and not first.order_by_clause
+                and first.skip is None and first.limit is None
+                and all(isinstance(i.expression, ast.Variable) and not i.expression.is_parameter and i.alias is None
+                        and i.expression.name in import_variables for i in first.items)
+            )
+            if not repeats:
+                self.lexer.token_index = at  # a WITH that computes: part of the body
+        elif self.peek().kind == TokenType.WITH:
             self.eat()
             while True:
                 var_tok = self.expect(TokenType.IDENTIFIER)
@@ -685,6 +1125,8 @@ class Parser:
             import_variables=import_variables,
             in_transactions=in_transactions,
             transactions_batch_size=batch_size,
+            scoped=scoped,
+            import_all=import_all,
         )
 
     def parse_case_expression(self) -> ast.CaseExpression:
@@ -1006,7 +1448,8 @@ class Parser:
                     variable=target.expression.name,
                     property_name=target.property_name,
                 )
-            if not isinstance(target, (ast.PropertyReference, ast.Variable)):
+            target = self._dynamic_key_target(target)
+            if not isinstance(target, (ast.PropertyReference, ast.Variable, ast.SubscriptExpression)):
                 raise CypherParseError(
                     "SET target must be property reference or variable"
                 )
@@ -1019,14 +1462,16 @@ class Parser:
                 value = self.parse_expression()
                 items.append(ast.SetItem(expression=target, value=value, merge=True))
             elif self.matches(TokenType.COLON):
+                if isinstance(target, ast.SubscriptExpression):
+                    raise CypherParseError("A label is set on a variable: `SET n:L`, not on `n[...]`")
                 # SET n:Label1:Label2:... — collect all colon-separated labels
                 labels = []
-                label_tok = self.expect_label()
-                labels.append(label_tok.value if label_tok.value else "")
+                label_tok = self._label_or_dynamic()
+                labels.append(label_tok if isinstance(label_tok, ast.DynamicLabel) else (label_tok.value or ""))
                 while self.peek().kind == TokenType.COLON:
                     self.eat()
-                    label_tok = self.expect_label()
-                    labels.append(label_tok.value if label_tok.value else "")
+                    label_tok = self._label_or_dynamic()
+                    labels.append(label_tok if isinstance(label_tok, ast.DynamicLabel) else (label_tok.value or ""))
                 items.append(ast.SetItem(expression=target, value=labels))
             else:
                 raise CypherParseError("Expected '=' or ':' in SET item")
@@ -1049,19 +1494,20 @@ class Parser:
                     variable=target.expression.name,
                     property_name=target.property_name,
                 )
-            if not isinstance(target, (ast.PropertyReference, ast.Variable)):
+            target = self._dynamic_key_target(target)
+            if not isinstance(target, (ast.PropertyReference, ast.Variable, ast.SubscriptExpression)):
                 raise CypherParseError(
                     "REMOVE target must be property reference or variable"
                 )
             if isinstance(target, ast.Variable) and self.peek().kind == TokenType.COLON:
                 self.eat()
-                label_tok = self.expect_label()
+                label_tok = self._label_or_dynamic()
                 # Collect additional colon-separated labels (REMOVE n:Foo:Bar)
-                labels = [label_tok.value or ""]
+                labels = [label_tok if isinstance(label_tok, ast.DynamicLabel) else (label_tok.value or "")]
                 while self.peek().kind == TokenType.COLON:
                     self.eat()
-                    extra_tok = self.expect_label()
-                    labels.append(extra_tok.value or "")
+                    extra_tok = self._label_or_dynamic()
+                    labels.append(extra_tok if isinstance(extra_tok, ast.DynamicLabel) else (extra_tok.value or ""))
                 items.append(ast.RemoveItem(expression=target, label=labels))
             else:
                 items.append(ast.RemoveItem(expression=target))
@@ -1073,22 +1519,27 @@ class Parser:
         # Helper to get value of token just consumed
         return self.lexer.tokens[self.lexer.token_index - 1].value or ""
 
-    def parse_graph_pattern(self) -> ast.GraphPattern:
-        """Parse a full graph pattern (node)-[rel]->(node)"""
+    def parse_graph_pattern(self, inline_where: Optional[list] = None) -> ast.GraphPattern:
+        """Parse a full graph pattern (node)-[rel]->(node). `inline_where` collects the conditions written inside the
+        parentheses and brackets (a MATCH passes one); a pattern anywhere else refuses them."""
         nodes = []
         relationships = []
 
-        nodes.append(self.parse_node_pattern())
+        nodes.append(self.parse_node_pattern(inline_where))
 
         while self.peek().kind in (TokenType.MINUS, TokenType.ARROW_LEFT):
-            relationships.append(self.parse_relationship_pattern())
-            nodes.append(self.parse_node_pattern())
+            relationships.append(self._apply_quantifier(self.parse_relationship_pattern(inline_where)))
+            nodes.append(self.parse_node_pattern(inline_where))
+        if self.peek().kind == TokenType.LPAREN:
+            self._refuse_path_pattern_group(self.peek())
 
         return ast.GraphPattern(nodes=nodes, relationships=relationships)
 
-    def parse_node_pattern(self) -> ast.NodePattern:
+    def parse_node_pattern(self, inline_where: Optional[list] = None) -> ast.NodePattern:
         """Parse (variable:Label {props})"""
         self.expect(TokenType.LPAREN)
+        if self.peek().kind == TokenType.LPAREN:
+            self._refuse_path_pattern_group(self.peek())
 
         var = None
         if self.peek().kind == TokenType.IDENTIFIER:
@@ -1096,7 +1547,16 @@ class Parser:
 
         labels = []
         labels_or = False
+        label_tree = None
+        mark = len(inline_where) if inline_where is not None else 0
+        if self.peek().kind == TokenType.COLON and self._label_expression_is_extended():
+            labels, labels_or, label_tree = self._parse_node_label_expression(inline_where)
+            if label_tree is not None and var is None:
+                var = self._synthetic_name()
         while self.matches(TokenType.COLON):
+            if self._at_dynamic_label():
+                labels.append(self._parse_dynamic_label())
+                continue
             label_tok = self.expect_label()
             if label_tok.value:
                 labels.append(label_tok.value)
@@ -1121,6 +1581,10 @@ class Parser:
             props = self.parse_map_literal()
             self.expect(TokenType.RBRACE)
 
+        if self.peek().kind == TokenType.WHERE and self.lexer.peek_ahead(1).kind != TokenType.RPAREN:
+            self._parse_inline_where(inline_where)  # `(where)` is a reserved word where a name was expected, not this
+        if label_tree is not None:
+            inline_where.insert(mark, self._label_predicate(label_tree, var, rel=False))
         self.expect(TokenType.RPAREN)
         return ast.NodePattern(
             variable=var,
@@ -1131,7 +1595,7 @@ class Parser:
             properties_param=props_param,
         )
 
-    def parse_relationship_pattern(self) -> ast.RelationshipPattern:
+    def parse_relationship_pattern(self, inline_where: Optional[list] = None) -> ast.RelationshipPattern:
         """Parse -[r:TYPE]-> or <-[r:TYPE]- or -[r:TYPE]- or --> or <-- or --
 
         Supports both explicit brackets -[r:TYPE]-> and anonymous relationships:
@@ -1211,11 +1675,35 @@ class Parser:
             var = self.eat().value
 
         types = []
-        if self.matches(TokenType.COLON):
-            type_tok = self.expect_label()
-            if type_tok.value:
+        type_tree = None
+        type_tok0 = self.peek()
+        mark = len(inline_where) if inline_where is not None else 0
+        if self.peek().kind == TokenType.COLON and self._label_expression_is_extended():
+            self.eat()
+            tree = self._parse_label_expression()
+            if tree[0] == "name":
+                types = [tree[1]]
+            elif tree[0] == "or" and all(t[0] == "name" for t in tree[1]):
+                types = [t[1] for t in tree[1]]
+            elif tree[0] == "any":
+                types = []
+            else:
+                type_tree = tree
+                if inline_where is None:
+                    self._refuse_label_expression(
+                        type_tok0, "is accepted in the patterns of MATCH and OPTIONAL MATCH only"
+                    )
+                if var is None:
+                    var = self._synthetic_name()
+        elif self.matches(TokenType.COLON):
+            if self._at_dynamic_label():
+                types.append(self._parse_dynamic_label())
+                type_tok = None
+            else:
+                type_tok = self.expect_label()
+            if type_tok is not None and type_tok.value:
                 types.append(type_tok.value)
-            while self.matches(TokenType.PIPE):
+            while type_tok is not None and self.matches(TokenType.PIPE):
                 self.matches(TokenType.COLON)  # optional colon after pipe: [:T|:U] or [:T|U]
                 next_type_tok = self.expect_label()
                 if next_type_tok.value:
@@ -1292,6 +1780,22 @@ class Parser:
             props = self.parse_map_literal()
             self.expect(TokenType.RBRACE)
 
+        if self.peek().kind == TokenType.WHERE:
+            if var_len is not None:
+                tok = self.peek()
+                raise CypherParseError(
+                    "UnsupportedFeature: WHERE inside a variable-length relationship pattern would test each "
+                    "relationship of the path; write it as a WHERE on the clause with all(...)",
+                    tok.line,
+                    tok.column,
+                )
+            self._parse_inline_where(inline_where)
+        if type_tree is not None:
+            if var_len is not None:
+                self._refuse_label_expression(
+                    type_tok0, "on a variable-length relationship pattern would test each relationship of the path"
+                )
+            inline_where.insert(mark, self._label_predicate(type_tree, var, rel=True))
         self.expect(TokenType.RBRACKET)
 
         # Closing arrow
@@ -1428,7 +1932,10 @@ class Parser:
 
     def parse_additive_expression(self) -> Any:
         left = self.parse_multiplicative_expression()
-        while self.peek().kind in (TokenType.PLUS, TokenType.MINUS):
+        while self.peek().kind in (TokenType.PLUS, TokenType.MINUS, TokenType.CONCAT):
+            if self.peek().kind == TokenType.CONCAT:
+                left = self._parse_concat_operand(left)
+                continue
             op = "+" if self.peek().kind == TokenType.PLUS else "-"
             self.eat()
             right = self.parse_multiplicative_expression()
@@ -1436,6 +1943,19 @@ class Parser:
                 function_name=f"__arith_{op}", arguments=[left, right]
             )
         return left
+
+    def _parse_concat_operand(self, left: Any) -> Any:
+        """`left || right`: the text or list `left + right` is, with the operands a `+` would add refused."""
+        tok = self.eat()
+        right = self.parse_multiplicative_expression()
+        for operand in (left, right):
+            if _is_non_concatenable_literal(operand):
+                raise CypherParseError(
+                    "InvalidArgumentType: `||` joins strings or lists, got a number, boolean or map",
+                    tok.line,
+                    tok.column,
+                )
+        return ast.FunctionCall(function_name="__arith_+", arguments=[left, right])
 
     def parse_multiplicative_expression(self) -> Any:
         left = self.parse_power_expression()
@@ -1597,6 +2117,12 @@ class Parser:
 
         # Handle label predicate (n:Label or conjunctive n:A:B:C)
         if isinstance(left, ast.Variable) and self.peek().kind == TokenType.COLON:
+            if self._label_expression_is_extended(top_pipe=False):
+                trees = []
+                while self.matches(TokenType.COLON):
+                    trees.append(self._parse_label_expression(top_pipe=False))
+                tree = trees[0] if len(trees) == 1 else ("and", trees)
+                return self._label_predicate(tree, left.name, rel=False)
             self.eat()
             label_tok = self.expect_label()
             labels = [label_tok.value or ""]
@@ -1625,6 +2151,15 @@ class Parser:
             match tok.kind:
                 case TokenType.IS:
                     self.eat()  # IS
+                    is_not = self.peek().kind == TokenType.NOT
+                    after = self.lexer.peek_ahead(1 if is_not else 0)
+                    if after.kind == TokenType.COLON or (
+                        after.kind == TokenType.IDENTIFIER and (after.value or "").upper() == "TYPED"
+                    ):
+                        if is_not:
+                            self.eat()
+                        left = self._parse_type_predicate(left, is_not)
+                        continue
                     if self.matches(TokenType.NOT):
                         self.expect(TokenType.NULL)
                         left = ast.BooleanExpression(
@@ -1732,6 +2267,9 @@ class Parser:
                 self.eat()
                 return self._parse_exists_body(negated=False)
 
+            if name.lower() in ("count", "collect") and self.peek().kind == TokenType.LBRACE:
+                return self._parse_subquery_value(name.upper(), tok)
+
             if name.lower() in ("shortestpath", "allshortestpaths") and self.peek().kind == TokenType.LPAREN:
                 self.eat()
                 pattern = self.parse_graph_pattern()
@@ -1833,6 +2371,8 @@ class Parser:
                             break
                     self.expect(TokenType.RPAREN)
 
+                if name.lower() == "exists" and len(args) == 1 and isinstance(args[0], ast.ExistsExpression) and args[0].is_pattern_predicate:
+                    return args[0]  # exists((a)-[:R]->()) is the pattern predicate itself
                 if name.lower() in ["count", "sum", "avg", "min", "max", "collect"]:
                     arg = args[0] if args else None
                     return ast.AggregationFunction(name.lower(), arg, distinct)
@@ -1870,9 +2410,13 @@ class Parser:
                         "Expected property name", prop_tok.line, prop_tok.column
                     )
                 # Check if this is a namespace.function(...) call, e.g. duration.between(...)
-                if self.peek().kind == TokenType.LPAREN:
-                    self.eat()  # consume LPAREN
+                extra_parts = self._dotted_name_ahead()
+                if self.peek().kind == TokenType.LPAREN or extra_parts:
                     ns_fn_name = f"{name.lower()}.{prop_tok.value.lower()}"
+                    for _ in range(extra_parts):  # `a.b.c(...)`: a function in a package of a dotted name
+                        self.eat()  # the dot
+                        ns_fn_name += "." + (self.eat().value or "").lower()
+                    self.expect(TokenType.LPAREN)
                     args = []
                     if not self.matches(TokenType.RPAREN):
                         while True:
@@ -2166,6 +2710,8 @@ def _parse_query_cached(query_str: str) -> ast.CypherQuery:
     query = parser.parse()
     if parser._pattern_param_maps:
         query.pattern_param_maps = True
+    if parser._dynamic_names:
+        query.dynamic_names = True
     return query
 
 

@@ -12,6 +12,7 @@ from iris_vector_graph.cypher.parser import parse_query
 from iris_vector_graph.cypher.read_only import split_statements, writes_cypher
 from iris_vector_graph.cypher.row_where import handler_tail, where_rows, yield_names
 from iris_vector_graph.cypher.translator import (
+    _bind_dynamic_names,
     _stored_number_test,
     properties_subquery,
     rewrite_ambiguous_param_unwind,
@@ -1903,7 +1904,7 @@ class QueryMixin:
         # the caller's query only, never a tree the write path builds from it (its read step was rewritten, and the
         # statements around it then failed -23); before every route, so the native translation cache (keyed by
         # repr(parsed)) keys the two reads apart (4.7.0 row 22)
-        parsed = rewrite_ambiguous_param_unwind(parse_query(cypher_query), parameters)
+        parsed = rewrite_ambiguous_param_unwind(_bind_dynamic_names(parse_query(cypher_query), parameters), parameters)
 
         self._probe_if_idle()
 

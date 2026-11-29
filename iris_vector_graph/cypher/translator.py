@@ -7670,6 +7670,127 @@ def _bind_pattern_param_maps(cypher_query, params):
     return bind(cypher_query)
 
 
+def _dynamic_name_value(expr, params, what: str):
+    """The value of the expression of a dynamic label or property key, known from the query's text and parameters: a
+    string, a list of strings, a parameter, or `+` of those. Anything that reads a row is refused by name."""
+    if isinstance(expr, ast.Variable) and expr.is_parameter:
+        if not params or expr.name not in params:
+            raise KeyError(f"MissingParameter: ${expr.name} is not bound")
+        return params[expr.name]
+    if isinstance(expr, ast.Literal) or isinstance(expr, ast.MapLiteral):
+        if _is_fully_literal(expr):
+            return _literal_to_python(expr)
+    if isinstance(expr, ast.FunctionCall) and expr.function_name == "__arith_+" and len(expr.arguments) == 2:
+        left = _dynamic_name_value(expr.arguments[0], params, what)
+        right = _dynamic_name_value(expr.arguments[1], params, what)
+        if isinstance(left, str) and isinstance(right, str):
+            return left + right
+        if isinstance(left, list) and isinstance(right, list):
+            return left + right
+    raise SyntaxError(
+        f"UnsupportedFeature: a dynamic {what} must be a string (or a list of strings) known when the query is "
+        "translated: a literal, a parameter, or `+` of those. One that reads a row (a property, a variable) is not "
+        "supported"
+    )
+
+
+def _dynamic_label_names(label, params):
+    """The names a `$(expr)` label stands for, as a list."""
+    value = _dynamic_name_value(label.expression, params, "label")
+    names = value if isinstance(value, list) else [value]
+    if not names and isinstance(value, list):
+        raise TypeError("InvalidArgumentType: a dynamic label is a string or a list of strings, got an empty list")
+    for name in names:
+        if not isinstance(name, str) or name == "":
+            got = "null" if name is None else ("an empty string" if name == "" else type(name).__name__)
+            raise TypeError(f"InvalidArgumentType: a dynamic label is a non-empty string or a list of them, got {got}")
+    return names
+
+
+def _bind_dynamic_names(cypher_query, params):
+    """The query with each dynamic label (`n:$(expr)`, in a pattern, SET or REMOVE) written as the label names its
+    expression holds and each `n[expr]` target of a SET or REMOVE as the property `n.<key>` (4.8.0); `cypher_query`
+    itself when the text has none. The parsed tree is cached: it is copied, never changed."""
+    if not getattr(cypher_query, "dynamic_names", False):
+        return cypher_query
+
+    def names_of(items, node_kind):
+        out, any_mode = [], False
+        for item in items:
+            if isinstance(item, ast.DynamicLabel):
+                names = _dynamic_label_names(item, params)
+                any_mode = any_mode or (item.mode == "any" and len(names) > 1)
+                out.extend(names)
+            else:
+                out.append(item)
+        return out, any_mode
+
+    def key_of(subscript):
+        value = _dynamic_name_value(subscript.index, params, "property key")
+        if not isinstance(value, str):
+            got = "null" if value is None else type(value).__name__
+            raise TypeError(f"InvalidArgumentType: a dynamic property key is a string, got {got}")
+        return ast.PropertyReference(variable=subscript.expression.name, property_name=value)
+
+    def bind(node):
+        cls = type(node)
+        if cls in _WALK_LEAVES:
+            return node
+        if cls is ast.NodePattern and any(isinstance(l, ast.DynamicLabel) for l in node.labels):
+            labels, any_mode = names_of(node.labels, "node")
+            if any_mode and len(node.labels) > 1:
+                raise SyntaxError("UnsupportedFeature: `$any(...)` next to other labels in one pattern")
+            return dataclasses.replace(node, labels=labels, labels_or=node.labels_or or any_mode)
+        if cls is ast.RelationshipPattern and any(isinstance(t, ast.DynamicLabel) for t in node.types):
+            types, _ = names_of(node.types, "relationship")
+            return dataclasses.replace(node, types=types)
+        if cls is ast.SetItem:
+            expression, value = node.expression, node.value
+            if isinstance(expression, ast.SubscriptExpression):
+                expression = key_of(expression)
+            if isinstance(value, list) and any(isinstance(v, ast.DynamicLabel) for v in value):
+                value = names_of(value, "set")[0]
+            elif not isinstance(value, list):
+                value = bind(value)
+            if expression is not node.expression or value is not node.value:
+                return dataclasses.replace(node, expression=expression, value=value)
+            return node
+        if cls is ast.RemoveItem:
+            expression, label = node.expression, node.label
+            if isinstance(expression, ast.SubscriptExpression):
+                expression = key_of(expression)
+            if isinstance(label, list) and any(isinstance(v, ast.DynamicLabel) for v in label):
+                label = names_of(label, "remove")[0]
+            if expression is not node.expression or label is not node.label:
+                return dataclasses.replace(node, expression=expression, label=label)
+            return node
+        names = _dataclass_field_names(cls)
+        if names:
+            changes = {}
+            for name in names:
+                value = getattr(node, name)
+                if type(value) in _WALK_LEAVES:
+                    continue
+                new_value = bind(value)
+                if new_value is not value:
+                    changes[name] = new_value
+            if changes and cls is ast.CypherQuery:
+                changes.update(param_clash=None, param_twin=None)  # notes about the tree that was copied
+            return dataclasses.replace(node, **changes) if changes else node
+        if cls in _WALK_SEQUENCES:
+            items = [bind(item) for item in node]
+            return node if all(new is old for new, old in zip(items, node)) else cls(items)
+        if cls is dict:
+            bound = {key: bind(item) for key, item in node.items()}
+            return node if all(bound[key] is item for key, item in node.items()) else bound
+        return node
+
+    bound = bind(cypher_query)
+    if bound is not cypher_query:
+        bound = dataclasses.replace(bound, dynamic_names=False)
+    return bound
+
+
 def _has_star_with_items(q) -> bool:
     """A `WITH *, expr AS name` anywhere in `q`, its UNION branches, chained queries or `CALL { }` bodies."""
     for part in q.query_parts:
@@ -7767,12 +7888,134 @@ def _lower_with_star_items(cypher_query):
     )
 
 
+def _has_scoped_call(q) -> bool:
+    for part in q.query_parts:
+        for c in part.clauses:
+            if isinstance(c, ast.SubqueryCall) and (c.scoped or _has_scoped_call(c.inner_query)):
+                return True
+    branches = [b.get("query") if isinstance(b, dict) else b for b in q.union_queries]
+    return any(b is not None and _has_scoped_call(b) for b in branches + list(q.subsequent_queries))
+
+
+def _call_body_names(inner) -> tuple:
+    """(names the body reads, names it binds itself) for the body of a `CALL (...) { }`."""
+    reads, binds = set(), set()
+    for node in _walk_expr_nodes(inner):
+        cls = type(node)
+        if cls is ast.Variable:
+            if not node.is_parameter:
+                reads.add(node.name)
+        elif cls in (ast.PropertyReference, ast.LabelPredicate):
+            reads.add(node.variable)
+        elif cls in (ast.NodePattern, ast.RelationshipPattern):
+            binds.add(node.variable)
+        elif cls in (ast.NamedPath, ast.ListComprehension, ast.ListPredicateExpression, ast.PatternComprehension):
+            binds.add(getattr(node, "variable", None) or getattr(node, "path_variable", None))
+        elif cls is ast.ReduceExpression:
+            binds.update((node.accumulator, node.variable))
+        elif cls is ast.UnwindClause:
+            binds.add(node.alias)
+        elif cls is ast.ReturnItem:
+            binds.add(node.alias)
+        elif cls is ast.SubqueryCall:
+            reads.update(node.import_variables)
+    binds.discard(None)
+    return reads, binds
+
+
+def _lower_scoped_calls(cypher_query):
+    """The query with each `CALL (a, b) { ... }` and `CALL (*) { ... }` as the importing form the translator has,
+    `CALL { WITH a, b ... }` (4.8.0): the imports are checked against the variables bound before the call (a name
+    that is not bound, and a body that reads an outer variable it does not import, are UndefinedVariable errors), and
+    `(*)` imports every one. The tree is cached: it is copied, never changed."""
+    if not _has_scoped_call(cypher_query):
+        return cypher_query
+
+    def lower_branch(b):
+        if isinstance(b, dict):
+            return {**b, "query": _lower_scoped_calls(b["query"])} if b.get("query") is not None else b
+        return _lower_scoped_calls(b)
+
+    scope: list = []
+    unknown = False
+    head = cypher_query.procedure_call
+    if head is not None:
+        unknown = head.yield_star
+        scope.extend((y[1] or y[0]) if isinstance(y, tuple) else y for y in head.yield_items)
+    parts = []
+    for part in cypher_query.query_parts:
+        clauses = []
+        for clause in part.clauses:
+            if isinstance(clause, ast.MatchClause):
+                scope.extend(_pattern_variable_names(clause.patterns, clause.named_paths))
+            elif isinstance(clause, ast.CreateClause):
+                scope.extend(_pattern_variable_names(clause.patterns, getattr(clause, "named_paths", ())))
+            elif isinstance(clause, ast.MergeClause):
+                scope.extend(_pattern_variable_names([clause.pattern]) + [clause.path_variable or ""])
+            elif isinstance(clause, ast.UnwindClause):
+                scope.append(clause.alias)
+            elif isinstance(clause, ast.SubqueryCall):
+                inner = _lower_scoped_calls(clause.inner_query)
+                if clause.scoped:
+                    known = [n for n in dict.fromkeys(scope) if n and not n.startswith("__ivg_le")]
+                    if clause.import_all:
+                        if unknown:
+                            raise SyntaxError("CALL (*) after CALL ... YIELD * is not supported: name the variables")
+                        imports = known
+                    else:
+                        imports = list(clause.import_variables)
+                        if not unknown:
+                            for name in imports:
+                                if name not in known:
+                                    raise SyntaxError(
+                                        f"UndefinedVariable: Variable `{name}` is not defined before the CALL"
+                                    )
+                    reads, binds = _call_body_names(inner)
+                    for name in sorted(reads):
+                        if name in known and name not in imports and name not in binds:
+                            raise SyntaxError(
+                                f"UndefinedVariable: Variable `{name}` is not imported by the CALL: write "
+                                f"`CALL ({', '.join(imports + [name])}) {{ ... }}` or `CALL (*) {{ ... }}`"
+                            )
+                    clause = dataclasses.replace(clause, inner_query=inner, import_variables=imports,
+                                                 scoped=False, import_all=False)
+                elif inner is not clause.inner_query:
+                    clause = dataclasses.replace(clause, inner_query=inner)
+                ret = clause.inner_query.return_clause
+                if ret is not None:
+                    scope.extend(
+                        i.alias or (i.expression.name if isinstance(i.expression, ast.Variable) else "")
+                        for i in ret.items
+                    )
+            clauses.append(clause)
+        call = part.procedure_call
+        if call is not None:
+            unknown = unknown or call.yield_star
+            scope.extend((y[1] or y[0]) if isinstance(y, tuple) else y for y in call.yield_items)
+        scope = list(dict.fromkeys(n for n in scope if n))
+        w = part.with_clause
+        if w is not None:
+            carried = [i.alias or (i.expression.name if isinstance(i.expression, ast.Variable) else "") for i in w.items]
+            scope = (scope if w.star else []) + [n for n in carried if n]
+        parts.append(dataclasses.replace(part, clauses=clauses))
+    return dataclasses.replace(
+        cypher_query,
+        query_parts=parts,
+        union_queries=[lower_branch(b) for b in cypher_query.union_queries],
+        subsequent_queries=[lower_branch(b) for b in cypher_query.subsequent_queries],
+        param_clash=None,
+        param_twin=None,
+    )
+
+
 def _translate_to_sql(cypher_query, params, engine, procedures) -> SQLQuery:
     # The graph is stamped on whichever SQLQuery we return, so a caller that never
     # runs the SQL (the variable-length path) can still see it. Set once here rather
     # than at each of the five SQLQuery construction sites, where it would be
     # forgotten by the sixth (spec 227).
     cypher_query = _bind_pattern_param_maps(cypher_query, params)
+    cypher_query = _bind_dynamic_names(cypher_query, params)
+    cypher_query = _lower_scoped_calls(cypher_query)
     cypher_query = _lower_with_star_items(cypher_query)
     cypher_query = yield_where_as_with(cypher_query)
     cypher_query, params = _isolate_colliding_parameters(cypher_query, params)
@@ -13252,6 +13495,11 @@ def _translate_set_value(expr, context, target_prop: str) -> tuple:
             elif kind == "float" or expr.name in context.float_vars:
                 pair = f"CAST({pair} AS DOUBLE)"
             return (pair, [], True)
+        if context.variable_aliases.get(expr.name) == "__foreach_literal__":
+            # `FOREACH (x IN [1, 2] | SET n.v = x)`: the body runs once per element, and x is that element
+            held = _constant_value(expr, context)
+            if held is not _NOT_CONSTANT:
+                return _translate_set_value(ast.Literal(held), context, target_prop)
         raise SyntaxError(f"UndefinedVariable: Variable `{expr.name}` not defined")
 
     def _own(e) -> bool:
@@ -13359,6 +13607,12 @@ def _translate_set_value(expr, context, target_prop: str) -> tuple:
                     safe = v.replace("'", "''")
                     return f"CAST('{safe}' AS VARCHAR(256))", []
                 return str(v), []
+            if context.variable_aliases.get(e.name) == "__foreach_literal__":
+                held = _constant_value(e, context)  # `FOREACH (x IN [1, 2] | SET n.v = x + 1)`
+                if isinstance(held, (int, float)) and not isinstance(held, bool):
+                    return str(held), []
+                if isinstance(held, str):
+                    return "CAST('" + held.replace("'", "''") + "' AS VARCHAR(256))", []
             raise SyntaxError(f"UndefinedVariable: Variable `{e.name}` not defined")
 
         if isinstance(e, ast.PropertyReference):
@@ -19652,6 +19906,8 @@ def _translate_boolean_expression(expr, context, direct: bool) -> str:
         if isinstance(expr, ast.ListPredicateExpression):
             case_sql = translate_expression(expr, context, segment="where")
             return f"({case_sql} = 1)"
+        if isinstance(expr, ast.FunctionCall) and expr.function_name == "__is_typed__":
+            return f"({translate_expression(expr, context, segment='where')} = 1)"  # IS :: <type> (4.8.0)
         # Map property access (e.g. input.fixed) returns a string value in IRIS JSON_VALUE.
         # Cypher booleans are stored as 'true'/'false' in JSON — coerce to comparison.
         if isinstance(expr, ast.PropertyAccessExpression):
@@ -22957,7 +23213,7 @@ def _container_kind(e, context) -> Optional[str]:
     return None
 
 
-_BOOL_VALUED_FUNCS = frozenset({"exists", "toboolean", "tobooleanornull", "isempty"})
+_BOOL_VALUED_FUNCS = frozenset({"exists", "toboolean", "tobooleanornull", "isempty", "__is_typed__"})
 
 
 def _is_map_access_valued(e, context) -> bool:
@@ -30381,11 +30637,139 @@ _UNIMPLEMENTED_FUNCTIONS = frozenset(
 )
 
 
+
+# --- the type predicate `x IS [NOT] :: <type>` (4.8.0) -----------------------------------------------------------------
+
+
+def _value_kind(value) -> str:
+    """The kind of a Python value a query holds: null, boolean, integer, float, string, list or map."""
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, int):
+        return "integer"
+    if isinstance(value, float):
+        return "float"
+    if isinstance(value, str):
+        return "string"
+    if isinstance(value, (list, tuple)):
+        return "list"
+    if isinstance(value, dict):
+        return "map"
+    raise SyntaxError(f"UnsupportedFeature: IS :: of a {type(value).__name__} value")
+
+
+def _member_matches_kind(member, kind: str, value=None, has_value: bool = False) -> bool:
+    """Does one member of a type (`INTEGER`, `LIST<STRING>`, `ANY` ...) hold a value of `kind`? A list with an element
+    type needs the value (`has_value`)."""
+    name, element, not_null = member
+    if kind == "null":
+        return name in ("NULL", "ANY") or not not_null and name != "NULL"
+    if name == "ANY":
+        return True
+    if name == "LIST" and kind == "list" and element is not None and has_value:
+        return all(_type_holds(element, v) for v in value)
+    return {"INTEGER": "integer", "FLOAT": "float", "STRING": "string", "BOOLEAN": "boolean", "LIST": "list",
+            "MAP": "map"}.get(name) == kind
+
+
+def _type_holds(spec, value) -> bool:
+    return any(_member_matches_kind(m, _value_kind(value), value, True) for m in spec[1])
+
+
+def _expr_is_typed(expr, context, segment):
+    """`x IS :: T`: 1 or 0. Decided when the query is translated for a value it holds (a literal, a parameter, a
+    graph element's variable) and, for a node property, in SQL from the type the row stores the value with. A value
+    is of every type that allows null unless the type says `NOT NULL`, as in GQL; `IS NOT ::` is the opposite."""
+    operand, spec, negated = expr.arguments[0], expr.arguments[1].value, expr.arguments[2].value
+    members = spec[1]
+
+    def answer(held: bool) -> str:
+        return "1" if held != negated else "0"
+
+    if isinstance(operand, ast.Variable) and not operand.is_parameter:
+        kind = context.variable_types.get(operand.name)
+        alias = context.variable_aliases.get(operand.name, "")
+        if kind is None and (operand.name in context.named_paths or _is_fixed_named_path(context, operand.name)):
+            kind = "path"
+        if kind is None and _is_relationship_alias(operand.name, alias, context):
+            kind = "relationship"
+        if kind in ("node", "relationship", "path"):
+            names = {m[0] for m in members}
+            return answer(bool(names & {"ANY", kind.upper()}))
+    ok, value = (False, None)
+    if isinstance(operand, (ast.Variable, ast.SubscriptExpression, ast.PropertyAccessExpression)):
+        ok, value = _param_access_value(operand, context)
+    if not ok and _is_fully_literal(operand):
+        ok, value = True, _literal_to_python(operand)
+    if not ok and isinstance(operand, (ast.FunctionCall, ast.BooleanExpression)):
+        ok, value = _cy_try_fold(operand)
+    if not ok and isinstance(operand, ast.FunctionCall) and not _reads_a_row(operand, context) and (
+        _arith_operand_type(operand, context) in ("int", "float")
+    ):
+        ok, value = True, 0 if _arith_operand_type(operand, context) == "int" else 0.0
+    if ok:
+        return answer(_type_holds(spec, value))
+    if isinstance(operand, ast.PropertyReference) and not any(
+        m[0] == "LIST" and m[1] is not None and not any(e[0] == "ANY" for e in m[1][1]) for m in members
+    ):
+        return _stored_property_is_typed(operand, members, negated, context, segment)
+    if isinstance(operand, ast.PropertyReference):
+        raise SyntaxError(
+            "UnsupportedFeature: IS :: LIST<T> of a stored property: IVG stores a list as its JSON text and does not "
+            "test the type of each element; use IS :: LIST"
+        )
+    raise SyntaxError(
+        f"UnsupportedFeature: IS :: of {type(operand).__name__} is not decided: the operand must be a literal, a "
+        "parameter, a node property or a node, relationship or path variable"
+    )
+
+
+def _reads_a_row(e, context) -> bool:
+    """`e` holds a property or a variable that is not a parameter, so its value is known only when the query runs."""
+    if isinstance(e, (ast.PropertyReference, ast.PropertyAccessExpression)):
+        return True
+    if isinstance(e, ast.Variable):
+        return not _is_value_parameter(e, context)
+    if isinstance(e, ast.FunctionCall):
+        return any(_reads_a_row(a, context) for a in e.arguments)
+    return not isinstance(e, ast.Literal)
+
+
+def _stored_property_is_typed(operand, members, negated: bool, context, segment) -> str:
+    """The SQL of `n.p IS :: T`: the stored value's kind, read as IVG reads it (`_stored_number_test`; 'true' and
+    'false' are booleans, text that begins `[` or `{` a list or a map), is one T allows."""
+    x = translate_expression(operand, context, segment=segment)
+    if "?" in x:
+        raise SyntaxError("UnsupportedFeature: IS :: of a property read that takes a parameter")
+    allowed = {k for k in ("null", "boolean", "integer", "float", "string", "list", "map")
+               if any(_member_matches_kind(m, k) for m in members)}
+    if len(allowed) == 7:
+        return "0" if negated else "1"
+    number = _stored_number_test(x)
+    text = f"%EXACT({x})"
+    kind = (
+        f"CASE WHEN {x} IS NULL THEN 'null' "
+        f"WHEN {number} THEN CASE WHEN {text} LIKE '%.%' OR {text} LIKE '%E%' OR {text} LIKE '%e%' "
+        f"THEN 'float' ELSE 'integer' END "
+        f"WHEN {text} IN ('true', 'false') THEN 'boolean' "
+        f"WHEN SUBSTRING({text}, 1, 1) = '[' THEN 'list' "
+        f"WHEN SUBSTRING({text}, 1, 1) = '{{' THEN 'map' ELSE 'string' END"
+    )
+    if not allowed:
+        return "1" if negated else "0"
+    names = ", ".join(f"'{k}'" for k in sorted(allowed))
+    held, other = ("0", "1") if negated else ("1", "0")
+    return f"CASE WHEN ({kind}) IN ({names}) THEN {held} ELSE {other} END"
+
 _UNDEFINED_NAMESPACES = frozenset({"coll", "string", "graph", "point", "apoc", "util"})
 
 
 def _expr_function_body(expr, context, segment):
     fn = expr.function_name.lower()
+    if fn == "__is_typed__":
+        return _expr_is_typed(expr, context, segment)
 
     # Handle temporal namespace functions (duration.between, datetime.fromepoch, etc.)
     if "." in fn:
@@ -30410,6 +30794,12 @@ def _expr_function_body(expr, context, segment):
             # a namespace the Cypher manuals define and IVG does not; any other qualified name (a schema's SQL
             # function, `ivg.*`) goes on to the SQL pass-through below, as at 4.7.2
             raise SyntaxError(f"UnknownFunction: Unknown function '{expr.function_name}'")
+
+    if fn.count(".") >= 2 and not fn.startswith("ivg."):
+        raise SyntaxError(
+            f"UnsupportedFunction: {expr.function_name}(): IVG calls an SQL function by its name or as "
+            "`schema.name`; IRIS has no SQL function with a name of three or more parts"
+        )
 
     if fn in _UNIMPLEMENTED_FUNCTIONS or (fn == "btrim" and len(expr.arguments) != 1):
         raise SyntaxError(

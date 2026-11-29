@@ -68,7 +68,7 @@ rows
 ### A `CALL { ... }` subquery's column comes first, whatever `RETURN` says
 
 - **Symptom:** in `... CALL { WITH a ... RETURN count(q) AS deg } RETURN a.node_id AS id, deg` the result's columns are
-  `['deg', 'id']`.
+  `['deg', 'id']`. `CALL (a) { ... }` (4.8.0) is the same subquery and answers the same order.
 - **Versions:** all 4.x (a deliberate deviation).
 - **Workaround:** read rows by column name, not by position.
 - **Check:** `result["columns"]`.

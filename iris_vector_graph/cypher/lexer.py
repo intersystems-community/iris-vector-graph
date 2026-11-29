@@ -80,6 +80,11 @@ class TokenType(enum.Enum):
     DOT = "."
     COLON = ":"
     PIPE = "|"
+    CONCAT = "||"
+    SEMICOLON = ";"
+    AMPERSAND = "&"
+    BANG = "!"
+    QUESTION = "?"
     EQUALS = "="
     NOT_EQUALS = "<>"
     LESS_THAN = "<"
@@ -167,7 +172,20 @@ class Lexer:
                 case ":":
                     self._add_token(TokenType.COLON, char)
                 case "|":
-                    self._add_token(TokenType.PIPE, char)
+                    if self._peek() == "|":
+                        self.tokens.append(Token(TokenType.CONCAT, "||", self.cursor, self.line, self.column))
+                        self.cursor += 2
+                        self.column += 2
+                    else:
+                        self._add_token(TokenType.PIPE, char)
+                case ";":
+                    self._add_token(TokenType.SEMICOLON, char)
+                case "?":
+                    self._add_token(TokenType.QUESTION, char)
+                case "&":
+                    self._add_token(TokenType.AMPERSAND, char)
+                case "!":
+                    self._add_token(TokenType.BANG, char)
                 case "+":
                     if self._peek() == "=":
                         self.tokens.append(Token(TokenType.PLUS_EQUAL, "+=", self.cursor, self.line, self.column))
@@ -254,9 +272,21 @@ class Lexer:
                         f"Unexpected character '{char}' at line {self.line}, col {self.column}"
                     )
 
+        self._end_statement()
         self.tokens.append(
             Token(TokenType.EOF, pos=self.cursor, line=self.line, column=self.column)
         )
+
+    def _end_statement(self):
+        """A statement may end with one `;` (dropped here); a `;` anywhere else would start a second statement."""
+        if self.tokens and self.tokens[-1].kind == TokenType.SEMICOLON:
+            self.tokens.pop()
+        for tok in self.tokens:
+            if tok.kind == TokenType.SEMICOLON:
+                raise SyntaxError(
+                    f"MultipleStatements: a query is one statement, but `;` at line {tok.line}, col {tok.column} "
+                    "starts another; send each statement as its own query"
+                )
 
     def _add_token(self, kind: TokenType, value: str):
         self.tokens.append(Token(kind, value, self.cursor, self.line, self.column))
