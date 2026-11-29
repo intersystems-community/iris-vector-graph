@@ -769,6 +769,9 @@ def execute_cypher(
     read_only: bool = False,
     procedures: Dict[str, Any] = None,
     raise_on_error: bool = False,
+    *,
+    as_of=None,
+    unreadable: str = 'fail',
 ) -> 'IVGResult'
 ```
 

@@ -135,6 +135,11 @@ tables hold values and cannot hold "could not be read".
 `iris_vector_graph.ledger.state_root.state_root_from_export(path)` does this, and `GraphLedger.state_root(revision_id)`
 returns the root of a revision's reconstruction. They are equal for the same graph state.
 
+An as-of read (`execute_cypher(..., as_of=...)`) answers from that same reconstruction, so the graph it reads is the
+graph whose root `state_root(revision_id)` returns. An unreadable item is not a value there either: a read whose answer
+depends on one fails naming it, and one that asked for the marker gets the unreadable value, never an empty string or a
+missing row.
+
 ## Test vectors
 
 Each row is a graph state and its root. `U` marks an unreadable value. A node is `id: [labels] {props}`; a

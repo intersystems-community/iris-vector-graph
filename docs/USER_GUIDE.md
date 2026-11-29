@@ -1233,9 +1233,61 @@ the ledger head stays locked, so another connection's `commit` waits and then ra
   is refused with `node_unreadable` until it is stated again. `verify()` reports `equal` when the store shows an
   unreadable item as absent, and a divergence when it holds a value there. `mark_unreadable` needs the 4.8.0 classes:
   run `initialize_schema()` once in each namespace. Not covered: redaction of a record that names a relationship that
-  could not be read, and a diff or an as-of read of such an item.
+  could not be read, and a diff of such an item. A read as of a revision that depends on one fails and names it (below).
 - **Reading the past.** `ledger.reconstruct(revision_id)` returns the graph as of a revision, and
   `ledger.export_reconstruction(revision_id, path)` writes it as NDJSON for `import_graph_ndjson`.
+- **Reading the graph as of a revision or a time.** `engine.execute_cypher(query, as_of=...)` answers a read from the
+  graph as it stood, and `result.as_of` says which revision served it. `as_of` is a revision id (`str`), a `seq`
+  (`int`), a timezone-aware `datetime`, or an `AsOf` (`AsOf.revision(id)`, `AsOf.seq(n)`,
+  `AsOf.time("2026-11-29T12:00:00Z")`). A time given as text needs `AsOf.time`, because a bare string is a revision
+  id; a time without a zone is refused, not guessed. A time is transaction time, the commit time the ledger assigned:
+  it is served by the revision just before the first revision, in sequence order, committed after that time, so a
+  clock that ran backwards changes nothing. A time before the genesis commit raises `NoGraphYetError`, a time after
+  the head is served by the head, and a revision id or `seq` the ledger does not hold raises `UnknownRevisionError`.
+
+```python
+from iris_vector_graph.ledger import AsOf
+
+staff = "MATCH (p:Person)-[:WORKS_AT]->(:Company) RETURN count(p) AS staff"
+then = engine.execute_cypher(staff, as_of=genesis.revision_id)
+now = engine.execute_cypher(staff, as_of=AsOf.seq(result.revision.seq))
+then.rows, now.rows
+# → ([[3]], [[4]])
+now.as_of.revision_id == result.revision.revision_id, now.as_of.selector
+# → (True, 'seq')
+```
+
+- **What an as-of read answers from.** The revision's reconstruction, never the live graph. It is loaded into four SQL
+  global temporary tables (`IVGASOF1.nodes`, `rdf_labels`, `rdf_props` and `rdf_edges`), whose rows only the reading
+  connection sees and which are empty again when the call returns, and the statement is translated and run as every
+  read is, so it gives the rows the same statement gives on the graph as it stood. The live tables, `^KG`, the head,
+  the history and the staleness signal are not touched.
+  The first as-of read in a namespace creates the four tables; where the users who read may not create tables, run
+  `engine.ledger.prepare_as_of()` once as one who may (it writes: it creates them). The reconstruction is bounded
+  (spec 213, 250,000 entities unless `enable(recon_bound=...)` said otherwise): a graph over it raises
+  `AsOfTooLargeError` with the bound and the size reached, and is never read truncated. Each call loads the whole
+  reconstruction, about 150,000 rows a second, so reading one revision many times costs more than reading it once.
+- **What an as-of read refuses.** It runs one read statement. A statement with `CREATE`, `MERGE`, `SET`, `DELETE`,
+  `REMOVE` or `FOREACH` raises `AsOfWriteRefusedError` (a `PermissionError`) before anything is read or written.
+  `AsOfUnsupportedError` names what a reconstruction cannot answer: a `CALL` of a procedure, a variable-length or
+  shortest-path pattern (a fixed number of hops is fine), a temporal edge (`r.ts`, read at event time, not
+  transaction time), a label mapped to a SQL table, and anything whose translated SQL would name a live table. It is
+  never answered from the live graph instead. `ledger.resolve_as_of(at)` names the serving revision without reading
+  it, and `ledger.read_as_of(at)` returns the reconstructed `GraphState` and the same description.
+- **Redaction and unreadable items.** Content a redaction removed is absent, as in `reconstruct`, and
+  `result.as_of.redaction_touched` and `redacted_seqs` say that a redaction touched revisions at or before the one
+  served. If the answer depends on an item the ledger recorded as unreadable, the read raises `AsOfUnreadableError`
+  naming it, and never answers with fewer rows as though it were absent: a property or a label set is depended on by
+  any statement that reads that key or a label (or the whole node); a node or a relationship that could not be read is
+  depended on by any statement that matches nodes or relationships, unless every node is pinned by `{id: 'x'}`. The
+  rule errs toward refusing. `unreadable="marker"` returns `iris_vector_graph.ledger.state_root.UNREADABLE` where the
+  item was (a label set reads as `[UNREADABLE]`; a node or relationship that could not be read at all is counted, with
+  no labels, properties or qualifiers), and `result.as_of.unreadable_depended_on` lists what the statement read.
+  A read that does not touch the item runs, and `result.as_of.unreadable_items` lists what the revision could not read.
+- **What the ledger does not hold.** A property's value and a qualifier are text in the ledger, so a qualifier reads
+  as a number, a boolean or JSON when its text is one, and a string otherwise. The ledger does not record a node's
+  `id` property: read it with `id(n)` or `{id: 'x'}`, since `n.id` is absent as of a revision for a node whose
+  `id` property only the live tables hold. Embeddings and the temporal graph are not in the ledger.
 - **Writes outside the ledger.** `create_node`, `create_edge` and the other methods still work with the ledger on.
   Their writes are not recorded, and `verify()` reports them (`verify(adopt=True)` records them). Strict mode refuses
   them instead:
