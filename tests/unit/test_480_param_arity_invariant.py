@@ -167,7 +167,9 @@ READS = [
     ("list-comp-filter", "MATCH (n:X) RETURN [k IN n.refs WHERE k = $p] AS ks", {"p": "zq_lcf"}),
     ("list-comp-map", "MATCH (n:X) RETURN [k IN n.refs | k + $p] AS ks", {"p": "zq_lcm"}),
     ("list-comp-null-filter", "RETURN [v IN [$id, $src] WHERE v IS NOT NULL] AS vs", {"id": "zq_id", "src": "zq_src"}),
-    ("reduce", "RETURN reduce(s = 0, x IN $xs | s + x) AS t", {"xs": [7101, 7102]}),
+    # a reduce over a list the query gave is worked out when it is translated (4.8.0), so the list is read once more beside
+    # it: the reduce is pinned to its answer in test_480_call_typing.py
+    ("reduce", "RETURN reduce(s = 0, x IN $xs | s + x) AS t, $xs AS l", {"xs": [7101, 7102]}),
     # projections and functions
     ("return-param", "MATCH (n:X) RETURN n.id AS id, $p AS p", {"p": "zq_rp"}),
     ("return-arith", "MATCH (n:X) RETURN n.v + $p AS v", {"p": 7201}),
