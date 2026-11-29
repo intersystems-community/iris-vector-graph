@@ -421,3 +421,58 @@ def test_18_changing_one_node_costs_a_handful_of_hashes_whatever_the_graph_holds
     assert cost["ops"] <= 14, cost
     assert cost["bytes"] < 4000, cost
     assert led.verify().roots.status == "ok"
+
+
+# --------------------------------------------------------------------------- #
+# SC-003: the root a tool outside IVG computes from the export file
+# --------------------------------------------------------------------------- #
+
+
+def _ref_root_of_export_file(path):
+    """The root of an export file computed by the second implementation (tests/unit/test_480_ledger_state_root), from the
+    file's lines alone: it imports nothing of IVG's tree."""
+    nodes, rels = {}, {}
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            obj = json.loads(line)
+            if obj["type"] == "node":
+                nodes[obj["id"]] = (list(obj["labels"]), dict(obj["props"]))
+            elif obj["type"] == "rel":
+                rels[(obj["s"], obj["p"], obj["o"], obj["graph"])] = dict(obj["quals"])
+    return _ref_root(nodes, rels)
+
+
+def test_19_a_graph_of_1000_nodes_and_5000_relationships_has_the_root_its_export_file_computes(w, tmp_path):
+    import random
+
+    led = w.engine.ledger
+    led.enable()
+    rng = random.Random(19)
+    n_nodes, n_rels, batch = 1000, 5000, 250
+    for lo in range(0, n_nodes, batch):
+        _commit(
+            w,
+            lambda c, lo=lo: [
+                c.create_node(f"{P}n{i}", ["N", f"K{i % 7}"], {"k": str(i), "txt": f"line {i}\nü"})
+                for i in range(lo, lo + batch)
+            ],
+        )
+    pairs = set()
+    while len(pairs) < n_rels:
+        pairs.add((rng.randrange(n_nodes), rng.choice(["R", "S", "T"]), rng.randrange(n_nodes)))
+    pairs = sorted(pairs)
+    for lo in range(0, n_rels, batch):
+        _commit(
+            w,
+            lambda c, lo=lo: [
+                c.create_relationship(f"{P}n{a}", p, f"{P}n{b}", {"w": str((a + b) % 10)}) for a, p, b in pairs[lo : lo + batch]
+            ],
+        )
+    head = led.head()
+    recorded = _recorded(w)[head.seq]
+    path = tmp_path / "head.ndjson"
+    led.export_reconstruction(head.revision_id, str(path))
+    assert recorded == _ref_root_of_export_file(path), "the independent implementation, from the file's lines"
+    assert recorded == SR.state_root_from_export(str(path))
+    report = led.verify()
+    assert report.roots.status == "ok" and report.roots.checked == head.seq and report.ok
