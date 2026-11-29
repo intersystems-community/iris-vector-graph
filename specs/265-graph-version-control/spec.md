@@ -704,13 +704,13 @@ back; filter history by instance; export PROV-O for the range and find the field
 
 ## Open questions
 
-Three, for the maintainer. Each has a recommended answer; the spec is written to the recommendation. Question 1 was decided on 2026-11-29: no. The chain does not cover a revision's free text.
+Three, for the maintainer. Each has a recommended answer; the spec is written to the recommendation. Question 1 was decided on 2026-11-29: no, the chain does not cover a revision's free text. Question 2 was decided the same day: a plain live read keeps showing an unreadable item as absent.
 
 1. **Does the chain cover a revision's free text (message, source, correlation id, idempotency key, observation)?**
    **Decided 2026-11-29: no.** Recommended: no. Chain only what redaction leaves in place, so a redaction never changes a chain hash. Cost: the
    free text of a revision is not tamper-evident. Alternative: chain a digest of it, which a redaction then has to keep,
    and which lets a guesser confirm a low-entropy value (ADR-0013 already accepts this for records, not for text).
-2. **What does a plain, non-as-of read of the live graph show for an unreadable item?** Recommended: today's behaviour
+2. **What does a plain, non-as-of read of the live graph show for an unreadable item?** **Decided 2026-11-29: as today, absent.** Recommended: today's behaviour
    (the item reads as absent) with the strict read being an as-of read at the head and a `ledger.unreadable_items()`
    listing, because the live tables hold values only and changing every existing read is a compatibility break. This is
    the one place "could not look" still looks like "absent", and the spec says so. Alternative: a warning on every live
