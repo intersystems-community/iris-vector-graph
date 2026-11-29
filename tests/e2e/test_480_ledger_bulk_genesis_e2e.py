@@ -6,8 +6,13 @@ class `Graph.KG.LedgerGenesis` redeployed first (the fix is ObjectScript).
 `load_edges` inserts `%NOINDEX %NOCHECK`: the edge row is in the table's data and in none of its indexes. The genesis
 read `rdf_edges ORDER BY s, p, o_id, graph_id`, which IRIS answers from the unique key `(s, p, o_id, graph_id, ekey)`,
 so it recorded none of them; verify() reads the data and found them. Each case here loads the edges and does NOT
-rebuild the indexes before the ledger is enabled (that is the state the defect needs). The cleanup rebuilds them so the
-rows can be deleted.
+rebuild the indexes before the ledger is enabled (that is the state the defect needs).
+
+IRIS changes and deletes a row through its indexes: an UPDATE or DELETE of a bulk-loaded row whose index entries were
+never written touches 0 rows, and `WHERE s LIKE ...` does not see it either. So the helpers read ids and rows with a
+data scan (`FROM %IGNOREINDEX *`), the cases that change or delete a row rebuild the indexes first (after the ledger is
+enabled, so the genesis still read the unindexed state) and assert the one row they touched, and the cleanup rebuilds,
+deletes and then asserts by a data scan that no `v472` edge is left.
 
 The cases reuse the fixtures of test_472_ledger_verify_graph_e2e (the same scratch namespace, `World`, ledger reset
 before and after each case, ids starting `v472`).
@@ -35,18 +40,52 @@ BULK = [
 ]
 
 
+def _scan(w):
+    """Every `v472` edge row, id first, read from the table's data and no index (`%IGNOREINDEX *`: a query that selects
+    only indexed columns is answered from the unique key, which the bulk rows are not in)."""
+    rows = w.sql(f"SELECT %ID, s, p, o_id, graph_id, qualifiers FROM %IGNOREINDEX * {w.schema}.rdf_edges")
+    return [r for r in rows if r[1].startswith("v472")]
+
+
+def _rebuild(w):
+    results = BulkLoader(w.conn, schema=w.schema).rebuild_all_indices()
+    assert all(results.values()), results
+
+
+def _purge_edges(w):
+    """Delete every `v472` edge, bulk-loaded or not, and assert by a data scan that none is left."""
+    if _scan(w):
+        _rebuild(w)  # a DELETE reaches a row through its indexes
+    w.sql(f"DELETE FROM {w.schema}.rdf_edges WHERE s LIKE 'v472%'")
+    w.conn.commit()
+    assert _scan(w) == []
+
+
+def _change_one_row(w, sql, params):
+    """Run an UPDATE or DELETE that must touch exactly one bulk-loaded row. The indexes are rebuilt first (the ledger is
+    already enabled, so the genesis read the unindexed state); the row count is the statement's own."""
+    _rebuild(w)
+    cur = w.conn.cursor()
+    try:
+        cur.execute(sql, params)
+        touched = cur.rowcount
+    finally:
+        cur.close()
+    w.conn.commit()
+    assert touched == 1
+
+
 @pytest.fixture()
 def bw(world):  # noqa: F811
-    """The 472 world, reset before and after, with the bulk loader's indexes rebuilt on the way out so the cleanup's
-    DELETEs see the rows."""
+    """The 472 world, reset before and after, with the `v472` edges (bulk-loaded rows included) deleted and checked by
+    a data scan on both sides of each case."""
     world.reset()
+    _purge_edges(world)
     try:
         yield world
     finally:
-        try:
-            BulkLoader(world.conn, schema=world.schema).rebuild_all_indices()
-        finally:
-            world.reset()
+        world.reset()
+        _purge_edges(world)
 
 
 def _bulk_load(w, edges=BULK, graph=None):
@@ -57,15 +96,13 @@ def _bulk_load(w, edges=BULK, graph=None):
 
 
 def _edge_ids(w):
-    """{(s, p, o_id): %ID} read from the data (a WHERE on s, p or o_id would go through an index the bulk rows are not in)."""
-    rows = w.sql(f"SELECT %ID, s, p, o_id FROM {w.schema}.rdf_edges")
-    return {(s, p, o): rid for rid, s, p, o in rows if s.startswith("v472")}
+    """{(s, p, o_id): %ID} of the data's `v472` edges."""
+    return {(s, p, o): rid for rid, s, p, o, _g, _q in _scan(w)}
 
 
 def _edge_rows(w):
-    """Every `v472` edge row as the data holds it (no WHERE: a filter on s, p or o_id may be answered from an index)."""
-    rows = w.sql(f"SELECT s, p, o_id, graph_id, qualifiers FROM {w.schema}.rdf_edges")
-    return sorted(tuple("" if v is None else str(v) for v in r) for r in rows if r[0].startswith("v472"))
+    """Every `v472` edge row as the data holds it, without the id."""
+    return sorted(tuple("" if v is None else str(v) for v in r[1:]) for r in _scan(w))
 
 
 def _genesis_creates(w):
@@ -101,8 +138,8 @@ def test_2_a_qualifier_changed_outside_the_ledger_is_a_difference_naming_that_ed
     assert w.verify().result == "equal"
 
     rid = _edge_ids(w)[("v472b2", "R480", "v472b3")]
-    w.sql(f"UPDATE {w.schema}.rdf_edges SET qualifiers = ? WHERE %ID = ?", ['{"w": 0.75}', rid])
-    w.conn.commit()
+    _change_one_row(w, f"UPDATE {w.schema}.rdf_edges SET qualifiers = ? WHERE %ID = ?", ['{"w": 0.75}', rid])
+    assert [r[5] for r in _scan(w) if r[0] == rid] == ['{"w": 0.75}']
 
     report = w.verify()
     stmt = _genesis_creates(w)[("v472b2", "R480", "v472b3")]
@@ -119,8 +156,8 @@ def test_3_an_edge_deleted_outside_the_ledger_is_a_difference_naming_that_edge(b
     assert w.verify().result == "equal"
 
     rid = _edge_ids(w)[("v472b3", "R480", "v472b1")]
-    w.sql(f"DELETE FROM {w.schema}.rdf_edges WHERE %ID = ?", [rid])
-    w.conn.commit()
+    _change_one_row(w, f"DELETE FROM {w.schema}.rdf_edges WHERE %ID = ?", [rid])
+    assert ("v472b3", "R480", "v472b1") not in _edge_ids(w) and len(_edge_ids(w)) == len(BULK) - 1
 
     report = w.verify()
     assert report.result == "diverges"
@@ -172,8 +209,8 @@ def test_5_a_graph_with_bulk_loaded_and_cypher_written_edges_verifies_equal(bw):
     assert (report.result, report.differences) == ("equal", [])
 
     rid = _edge_ids(w)[("v472m3", "R480M", "v472m1")]  # change a bulk-loaded one; the others stay equal
-    w.sql(f"UPDATE {w.schema}.rdf_edges SET qualifiers = ? WHERE %ID = ?", ['{"w": 3.5}', rid])
-    w.conn.commit()
+    _change_one_row(w, f"UPDATE {w.schema}.rdf_edges SET qualifiers = ? WHERE %ID = ?", ['{"w": 3.5}', rid])
+    assert [r[5] for r in _scan(w) if r[0] == rid] == ['{"w": 3.5}']
     assert [(d.attr, d.before, d.after) for d in w.verify().differences] == [("qual:w", "2.5", "3.5")]
 
 
