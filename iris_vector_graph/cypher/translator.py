@@ -30281,6 +30281,9 @@ _UNIMPLEMENTED_FUNCTIONS = frozenset(
 )
 
 
+_UNDEFINED_NAMESPACES = frozenset({"coll", "string", "graph", "point", "apoc", "util"})
+
+
 def _expr_function_body(expr, context, segment):
     fn = expr.function_name.lower()
 
@@ -30303,7 +30306,10 @@ def _expr_function_body(expr, context, segment):
                 f"(a unit and a date(...), datetime(...) ... of literal text); a property, a column or a parameter is not "
                 f"truncated by IVG yet"
             )
-        raise SyntaxError(f"UnknownFunction: Unknown function '{expr.function_name}'")
+        if base in _UNDEFINED_NAMESPACES or base in ("date", "datetime", "localdatetime", "time", "localtime"):
+            # a namespace the Cypher manuals define and IVG does not; any other qualified name (a schema's SQL
+            # function, `ivg.*`) goes on to the SQL pass-through below, as at 4.7.2
+            raise SyntaxError(f"UnknownFunction: Unknown function '{expr.function_name}'")
 
     if fn in _UNIMPLEMENTED_FUNCTIONS or (fn == "btrim" and len(expr.arguments) != 1):
         raise SyntaxError(

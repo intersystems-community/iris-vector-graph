@@ -250,7 +250,7 @@ def test_480_m11_or_null_conversions_and_btrim_answer(engines, route):
 @pytest.mark.parametrize(
     "q,named",
     [
-        ("RETURN foo.bar(1) AS r", "UnknownFunction"),
+        ("RETURN coll.flatten([[1]]) AS r", "UnknownFunction"),
         ("RETURN toIntegerList(['1']) AS r", "UnsupportedFunction"),
         ("RETURN valueType(1) AS r", "UnsupportedFunction"),
         ("MATCH (n:T480G) RETURN date.truncate('month', n.born) AS r", "UnsupportedFunction"),

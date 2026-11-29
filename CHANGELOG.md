@@ -304,19 +304,20 @@ TRANSACTIONS [OF n ROWS]` runs in the statement's one transaction; the batch siz
   (`CALL { MATCH (b) DELETE b }`) would multiply the outer rows and is a named error, `UnsupportedClause: a subquery
 with no RETURN may hold only CREATE, MERGE, SET, REMOVE, DELETE and FOREACH clauses`. A FOREACH as a subquery's only
   clause parses (it was "Subquery must contain a RETURN clause").
-- **A function name nothing defines is a named Cypher error, not an IRIS error at run time.** `foo.bar(1)`,
+- **A function name nothing defines is a named Cypher error, not an IRIS error at run time.** `coll.flatten(...)`,
   `date.truncate('month', n.d)`, `toIntegerList(...)`, `valueType(1)`, `point({x: 1, y: 2})` and `date.realtime()` were
-  emitted as bare SQL calls (`FOO.BAR(1)`, `DATE.TRUNCATE(...)`) for IRIS to refuse with SQLCODE -359. Now:
+  emitted as bare SQL calls (`COLL.FLATTEN(...)`, `DATE.TRUNCATE(...)`) for IRIS to refuse with SQLCODE -359. Now:
   `toIntegerOrNull`, `toFloatOrNull`, `toBooleanOrNull` and `toStringOrNull` are `toInteger`, `toFloat`, `toBoolean` and
   `toString` (those conversions answer null for a value they cannot convert); `btrim(x)` is `trim(x)`; `date.statement()`,
   `date.transaction()` and `date.realtime()` (and the same on `datetime`, `localdatetime`, `time` and `localtime`) are the
   statement's clock, as `date()` is; `date.truncate`, `datetime.truncate` and the others fold for a literal value or a name a
   WITH bound to one (`WITH date('2020-05-17') AS d RETURN date.truncate('month', d)` is `2020-05-01`) and raise
-  `UnsupportedFunction` for a property, a column or a unit only the row knows; an unknown namespaced name raises
+  `UnsupportedFunction` for a property, a column or a unit only the row knows; a name in a namespace the Cypher manuals define and IVG does not raises
   `UnknownFunction`; `toBooleanList`, `toIntegerList`, `toFloatList`, `toStringList`, `toList`, `valueType`, `point`,
   `distance`, `normalize` and `btrim` with a character set raise `UnsupportedFunction: <name>() is a Cypher function IVG
-does not implement`. Not changed: `point.distance`, `coll.*`, `string.*` and `graph.*` are unknown names (`UnknownFunction`),
-  and a name of three parts (`apoc.text.join`) is still a parse error.
+does not implement`. The namespaces refused are `coll`, `string`, `graph`, `point`, `apoc`, `util` and an unknown variant
+  of a temporal one (`date.nosuch`). Not changed: a schema-qualified SQL function (`SQLUser.myFn(x)`) and the `ivg.*`
+  functions still pass through to SQL, and a name of three parts (`apoc.text.join`) is still a parse error.
 - **`count(DISTINCT *)`, `sum(*)` and the other uses of `*` as an argument are syntax errors.** They were emitted as
   `COUNT(DISTINCT *)` and `SUM(*)`, invalid SQL. `*` is the whole argument of `count(*)` only; elsewhere it raises
   an `InvalidArgumentType` error that names `count(*)`.

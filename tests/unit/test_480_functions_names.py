@@ -22,11 +22,27 @@ def _sql(query, params=None):
 # --- m10: an unknown namespaced function ------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("q", ["RETURN foo.bar(1) AS r", "MATCH (n) RETURN apoc.join(['a'], ',') AS r",
-                               "RETURN coll.flatten([[1]]) AS r", "RETURN string.join(['a'], ',') AS r"])
-def test_480_m10_an_unknown_namespaced_function_is_unknown(q):
+@pytest.mark.parametrize("q", ["MATCH (n) RETURN apoc.join(['a'], ',') AS r", "RETURN coll.flatten([[1]]) AS r",
+                               "RETURN string.join(['a'], ',') AS r", "RETURN graph.names() AS r",
+                               "RETURN date.nosuch(1) AS r"])
+def test_480_m10_a_namespace_cypher_names_and_ivg_does_not_define_is_unknown(q):
     with pytest.raises(SyntaxError, match="UnknownFunction: Unknown function"):
         _sql(q)
+
+
+@pytest.mark.parametrize("q,call", [
+    ("RETURN foo.bar(1) AS r", "FOO.BAR("),
+    ("MATCH (n:Drug) RETURN SQLUser.someCustomFn(n.name)", "SQLUSER.SOMECUSTOMFN("),
+])
+def test_480_m10_a_qualified_name_that_is_no_cypher_namespace_passes_through_to_sql(q, call):
+    """A schema-qualified SQL function (4.7.2 let it through, test_cypher_posos_bugs) and the `ivg.*` functions: only a
+    namespace the Cypher manuals define and IVG does not (coll, string, graph, point, apoc, util) is refused."""
+    assert call in _sql(q)
+
+
+def test_480_m10_ivg_namespaced_functions_are_never_unknown():
+    assert "VECTOR_COSINE" in _sql("MATCH (n) RETURN ivg.vector_similarity(n, [1.0])")
+    assert "VECTOR_COSINE" in _sql("MATCH (n) RETURN ivg.vector_distance(n, [1.0])")
 
 
 def test_480_m10_the_namespaced_functions_ivg_has_still_translate():
