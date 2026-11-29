@@ -47,6 +47,21 @@ _OR_NULL_FUNCTIONS = {
 }
 
 
+#: Scalar functions with a fixed number of arguments: name -> (fewest, most; None for no limit). From the openCypher
+#: manual's function reference. Names not listed are not checked.
+_FUNCTION_ARITY = {
+    **{n: (1, 1) for n in (
+        "abs", "ceil", "floor", "sign", "sqrt", "exp", "log", "log10", "sin", "cos", "tan", "cot", "asin", "acos", "atan",
+        "degrees", "radians", "haversin", "isnan", "tolower", "toupper", "lower", "upper", "reverse", "tostring",
+        "tointeger", "tofloat", "toboolean", "size", "length", "head", "last", "tail", "keys", "labels", "type", "id",
+        "elementid", "startnode", "endnode", "nodes", "relationships", "properties", "isempty",
+    )},
+    "atan2": (2, 2), "left": (2, 2), "right": (2, 2), "split": (2, 2), "replace": (3, 3), "substring": (2, 3),
+    "range": (2, 3), "coalesce": (1, None), "trim": (1, 2), "ltrim": (1, 2), "rtrim": (1, 2),
+    "e": (0, 0), "pi": (0, 0), "rand": (0, 0), "timestamp": (0, 0), "randomuuid": (0, 0),
+}
+
+
 class Parser:
     """Base Recursive-Descent Parser for Cypher"""
 
@@ -1249,6 +1264,23 @@ class Parser:
             )
         return left
 
+    def _check_function_arity(self, fn_name, args, written) -> None:
+        """A scalar function called with a number of arguments its signature does not have is a compile-time error
+        (4.8.0: `toString(1, 2)` dropped the 2, `abs()` was invalid SQL, `substring()` raised IndexError)."""
+        sig = _FUNCTION_ARITY.get(fn_name)
+        if sig is None:
+            return
+        lo, hi = sig
+        if len(args) < lo or (hi is not None and len(args) > hi):
+            want = f"{lo}" if lo == hi else (f"at least {lo}" if hi is None else f"{lo} to {hi}")
+            tok = self.peek()
+            raise CypherParseError(
+                f"InvalidNumberOfArguments: {written}() takes {want} argument{'' if want in ('1', 'at least 1') else 's'}, "
+                f"got {len(args)}",
+                tok.line,
+                tok.column,
+            )
+
     def _dot_starts_range(self) -> bool:
         """The next token is the first dot of a slice's `..` (`l[i..]`, `l[i..j]`), not a property access: the lexer
         spells `..` as DOT DOT, or as DOT then a FLOAT_LITERAL that starts with '.' (`i..5`)."""
@@ -1637,6 +1669,7 @@ class Parser:
                         fn_name = _OR_NULL_FUNCTIONS[fn_name]
                     elif fn_name == "btrim" and len(args) == 1:
                         fn_name = "trim"
+                    self._check_function_arity(fn_name, args, name)
                     call = ast.FunctionCall(fn_name, args)
                 if not self._dot_starts_range() and self.matches(TokenType.DOT):
                     prop_tok = self.expect(TokenType.IDENTIFIER)

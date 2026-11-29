@@ -266,3 +266,55 @@ def test_480_names_ivg_cannot_compute_are_named_cypher_errors(engines, route, q,
 def test_480_m09_truncate_of_a_with_bound_date(engines, route):
     got = ns463.rows(engines[route], "WITH date('2020-05-17') AS d RETURN date.truncate('month', d) AS r")
     assert got == [["2020-05-01"]], got
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+@pytest.mark.parametrize(
+    "q",
+    ["RETURN toString(1, 2) AS r", "RETURN substring('a') AS r", "RETURN coalesce() AS r", "RETURN range(1) AS r"],
+)
+def test_480_m12_a_call_with_the_wrong_number_of_arguments_is_a_named_error(engines, route, q):
+    with pytest.raises(Exception, match="InvalidNumberOfArguments"):
+        ns463.rows(engines[route], q)
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_480_m12_calls_that_fit_still_answer(engines, route):
+    assert ns463.rows(engines[route], "RETURN substring('abc', 1) AS a, range(1, 3) AS b, coalesce(null, 7) AS c") == [
+        ["bc", [1, 2, 3], 7]
+    ]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+@pytest.mark.parametrize("p", [None, "x", [], True])
+def test_480_m15_a_percentile_that_is_no_number_is_a_named_error(engines, route, p):
+    with pytest.raises(Exception, match="InvalidArgumentType"):
+        ns463.rows(engines[route], "UNWIND [1, 2] AS x RETURN percentileCont(x, $p) AS r", {"p": p})
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+@pytest.mark.parametrize("p", [1.5, -1])
+def test_480_m16_a_percentile_out_of_range_raises_at_run_time(engines, route, p):
+    # openCypher TCK Aggregation6 [3]-[5]: ArgumentError NumberOutOfRange, from the UDF, once a row is aggregated
+    with pytest.raises(Exception, match="NumberOutOfRange"):
+        ns463.rows(engines[route], "UNWIND [1, 2] AS x RETURN percentileDisc(x, $p) AS r", {"p": p})
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+@pytest.mark.parametrize(
+    "q,answer",
+    [
+        ("RETURN {a: 1, b: 2}['b'] AS r", 2),
+        ("RETURN {a: 1}['z'] AS r", None),
+        ("WITH {a: 1} AS m, 'a' AS k RETURN m[k] AS r", 1),
+        ("WITH {a: 1} AS m, 'z' AS k RETURN m[k] AS r", None),
+    ],
+)
+def test_480_m17_m18_a_map_read_by_a_string_key(engines, route, q, answer):
+    assert ns463.rows(engines[route], q) == [[answer]]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_480_m17_a_list_read_by_a_string_key_is_a_named_error_at_run_time(engines, route):
+    with pytest.raises(Exception, match="InvalidArgumentType"):
+        ns463.rows(engines[route], "WITH [1, 2] AS l, 'a' AS k RETURN l[k] AS r")

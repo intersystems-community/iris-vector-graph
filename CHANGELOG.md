@@ -123,6 +123,21 @@ does not implement`. Not changed: `point.distance`, `coll.*`, `string.*` and `gr
 - **`count(DISTINCT *)`, `sum(*)` and the other uses of `*` as an argument are syntax errors.** They were emitted as
   `COUNT(DISTINCT *)` and `SUM(*)`, invalid SQL. `*` is the whole argument of `count(*)` only; elsewhere it raises
   an `InvalidArgumentType` error that names `count(*)`.
+- **A scalar function called with the wrong number of arguments is an `InvalidNumberOfArguments` error.**
+  `toString(1, 2)` dropped its 2, `abs()` and `substring('a')` became invalid SQL, `coalesce()` and `split('a')`
+  answered NULL, `range(1)` answered `[]`, and `substring()`, `toString()`, `toInteger()`, `toFloat()` and `toBoolean()`
+  raised a Python `IndexError`. Each function now has the signature the manual gives it, and a call that fits none is
+  refused at compile time: `InvalidNumberOfArguments: toString() takes 1 argument, got 2`. The TCK names that error for
+  procedures only, so for functions the manual's signature decides.
+- **`percentileCont(x, $p)` and `percentileDisc(x, $p)` with a `$p` that is no number are an `InvalidArgumentType`
+  error.** A null, a string, a list, a map or a boolean raised Python's `ValueError` or `TypeError` out of the
+  translator. A number outside 0.0 to 1.0 is unchanged: the percentile function raises `NumberOutOfRange` when a row
+  is aggregated (TCK Aggregation6), not at compile time.
+- **A map read by a string subscript reads the map.** `RETURN {a: 1}['a']` and `n.m['a']` were
+  `JSON_ARRAYGET(map, CAST('a' AS INTEGER))`, a list's index read of a map; they are now the entry (a missing key is
+  NULL). `WITH {a: 1} AS m, 'a' AS k RETURN m[k]` was an unconditional type error because the WITH-bound key was read as
+  a list index; it reads the map. A list read by a string key is still the `InvalidArgumentType` error, raised at run
+  time.
 
 ### v4.7.2 (2026-11-29)
 

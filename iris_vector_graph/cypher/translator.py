@@ -24024,6 +24024,8 @@ def _expr_subscript(expr, context, segment):
                 # use runtime property access.  Otherwise emit TypeError.
                 _bound = getattr(context, "alias_param_values", {})
                 idx_pval = context.input_params.get(idx_var_name, _bound.get(idx_var_name))
+                if idx_pval is None and getattr(context, "with_value_kinds", {}).get(idx_var_name) == "str":
+                    idx_pval = ""  # 4.8.0: bound to a string by a WITH: a map's key, not a list's index
                 base_is_map = False
                 if isinstance(base, ast.Variable):
                     base_pval = context.input_params.get(base.name, _bound.get(base.name))
@@ -24072,6 +24074,20 @@ def _expr_subscript(expr, context, segment):
                     return f"{_fn('JSON_ARRAYGET')}({base_sql}, {pval})"
         idx_sql = translate_expression(idx, context, segment=segment)
         return f"{_fn('JSON_VALUE')}({base_sql}, '$.' || CAST(({idx_sql}) AS VARCHAR(3641144)))"
+    if isinstance(idx, ast.Literal) and isinstance(idx.value, str):
+        # 4.8.0: `{a: 1}['a']` and `n.m['a']` are a map's key, as `m['a']` of a variable is; they were
+        # JSON_ARRAYGET(map, CAST('a' AS INTEGER))
+        if isinstance(base, ast.MapLiteral):
+            entry = base.entries.get(idx.value)
+            return "NULL" if entry is None else translate_expression(entry, context, segment=segment)
+        base_sql = translate_expression(base, context, segment=segment)
+        value = f"{_fn('JSON_VALUE')}({base_sql}, '$.{_jsonpath_key(idx.value)}')"
+        if "?" in base_sql:
+            return value
+        return (
+            f"CASE WHEN {base_sql} IS NULL OR SUBSTRING({base_sql}, 1, 1) <> '[' THEN {value} "
+            f"ELSE {_row_error_sql(_LIST_INDEX_MSG, base_sql)} END"
+        )
     base_sql = translate_expression(base, context, segment=segment)
     if (
         isinstance(idx, ast.Literal)
@@ -29036,6 +29052,20 @@ def _scalar_statistical(fn, args, args_exprs, context):
         else:
             var_name = ""
             alias = ""
+        # 4.8.0: the percentile is a number; a null, a string, a list or a map raised float()'s ValueError / TypeError out
+        # of the translator. (A number outside 0..1 is the UDF's NumberOutOfRange at run time, TCK Aggregation6 [3]-[5].)
+        if len(args_exprs) > 1:
+            _pct = args_exprs[1]
+            if isinstance(_pct, ast.Variable) and _pct.is_parameter and _pct.name in context.input_params:
+                _pv = context.input_params[_pct.name]
+            elif isinstance(_pct, ast.Literal):
+                _pv = _pct.value
+            else:
+                _pv = 0.5
+            if isinstance(_pv, bool) or not isinstance(_pv, (int, float)):
+                raise SyntaxError(
+                    f"InvalidArgumentType: {fn}() takes a number from 0.0 to 1.0 as its percentile, not {_pv!r}"
+                )
         # Resolve the percentile value: if the 2nd arg is a named param, inline it
         # so it doesn't create a stray ? placeholder in where_params without a condition.
         if len(args_exprs) > 1 and isinstance(args_exprs[1], ast.Variable):

@@ -849,10 +849,9 @@ class TestTypeCoercion:
         assert sql is not None
 
     def test_tolist_coercion(self):
-        sql, _ = _translate(
-            "MATCH (n:Node) RETURN toList(n.tags) AS tag_list"
-        )
-        assert sql is not None
+        # 4.8.0: nothing defines toList (it was the bare SQL call TOLIST(...)); a named error, not an IRIS one
+        with pytest.raises(SyntaxError, match="UnsupportedFunction: tolist"):
+            _translate("MATCH (n:Node) RETURN toList(n.tags) AS tag_list")
 
 
 # ---------------------------------------------------------------------------
