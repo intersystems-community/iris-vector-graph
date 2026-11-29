@@ -402,30 +402,28 @@ class Parser:
     def parse_with_clause(self) -> ast.WithClause:
         self.expect(TokenType.WITH)
 
+        star = False
+        distinct = False
         if self.peek().kind == TokenType.STAR:
             self.eat()
-            where_clause = self.parse_where_clause()
-            order_by = self.parse_order_by_clause()
-            skip = self.parse_skip()
-            limit = self.parse_limit()
-            return ast.WithClause(
-                items=[], distinct=False, where_clause=where_clause, star=True,
-                order_by_clause=order_by, skip=skip, limit=limit
-            )
-
-        distinct = self.matches(TokenType.DISTINCT)
+            star = True
+        else:
+            distinct = self.matches(TokenType.DISTINCT)
         items = []
 
-        while True:
-            expr = self.parse_expression()
-            alias = None
-            if self.matches(TokenType.AS):
-                alias = self.expect_identifier_or_keyword().value
+        # `WITH *` alone, or `WITH *, expr AS name` (4.8.0: the star carries every variable in scope; the translator
+        # lowers it to those names ahead of the items)
+        if not star or self.matches(TokenType.COMMA):
+            while True:
+                expr = self.parse_expression()
+                alias = None
+                if self.matches(TokenType.AS):
+                    alias = self.expect_identifier_or_keyword().value
 
-            items.append(ast.ReturnItem(expression=expr, alias=alias))
+                items.append(ast.ReturnItem(expression=expr, alias=alias))
 
-            if not self.matches(TokenType.COMMA):
-                break
+                if not self.matches(TokenType.COMMA):
+                    break
 
         where_clause = self.parse_where_clause()
         order_by = self.parse_order_by_clause()
@@ -433,7 +431,7 @@ class Parser:
         limit = self.parse_limit()
 
         return ast.WithClause(
-            items=items, distinct=distinct, where_clause=where_clause,
+            items=items, distinct=distinct, where_clause=where_clause, star=star,
             order_by_clause=order_by, skip=skip, limit=limit
         )
 

@@ -382,3 +382,110 @@ def test_a_parameter_that_is_not_in_property_position_is_not_a_map_predicate():
     for query in ("CREATE (n:L p)", "CREATE (n:L 5)", "CREATE (n:L $)"):
         with pytest.raises(CypherParseError):
             parse_query(query)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# with-star-and-items: `WITH *, n.a AS a` (openCypher: the star carries every variable in scope, the items follow)
+
+
+def _selected(query, params=None):
+    return _sql(query, params)
+
+
+def test_with_star_and_items_carries_every_variable_and_adds_the_items():
+    star = _translate("MATCH (n)-[r]->(m) WITH *, n.a AS a RETURN a, n, r, m")
+    explicit = _translate("MATCH (n)-[r]->(m) WITH n, r, m, n.a AS a RETURN a, n, r, m")
+    assert star.sql == explicit.sql
+    assert star.parameters == explicit.parameters
+
+
+def test_with_star_and_items_orders_the_variables_as_they_were_bound():
+    a = _translate("MATCH (n) UNWIND [1, 2] AS x WITH *, x + 1 AS y RETURN n, x, y")
+    b = _translate("MATCH (n) UNWIND [1, 2] AS x WITH n, x, x + 1 AS y RETURN n, x, y")
+    assert a.sql == b.sql
+
+
+@pytest.mark.parametrize(
+    "star, explicit",
+    [
+        # WHERE, ORDER BY, SKIP and LIMIT belong to the WITH, after the items
+        (
+            "MATCH (n) WITH *, n.a AS a WHERE a > 1 RETURN a, n",
+            "MATCH (n) WITH n, n.a AS a WHERE a > 1 RETURN a, n",
+        ),
+        (
+            "MATCH (n) WITH *, n.a AS a ORDER BY a DESC SKIP 1 LIMIT 2 RETURN a, n",
+            "MATCH (n) WITH n, n.a AS a ORDER BY a DESC SKIP 1 LIMIT 2 RETURN a, n",
+        ),
+        # an aggregate item groups by the carried variables, as the explicit list does
+        (
+            "MATCH (n) UNWIND [1, 2] AS x WITH *, count(*) AS c RETURN n, x, c",
+            "MATCH (n) UNWIND [1, 2] AS x WITH n, x, count(*) AS c RETURN n, x, c",
+        ),
+        # a path, a relationship, an UNWIND variable, a name an earlier WITH made
+        (
+            "MATCH p = (a)-[r]->(b) WITH a AS first, r, p WITH *, length(p) AS len RETURN first, r, len",
+            "MATCH p = (a)-[r]->(b) WITH a AS first, r, p WITH first, r, p, length(p) AS len RETURN first, r, len",
+        ),
+        # CREATE and MERGE variables, a CALL's yielded names
+        (
+            "CREATE (n:L {a: 1}) WITH *, n.a AS a RETURN a",
+            "CREATE (n:L {a: 1}) WITH n, n.a AS a RETURN a",
+        ),
+        # two stars in a row
+        (
+            "MATCH (n) WITH *, n.a AS a WITH *, a + 1 AS b RETURN n, a, b",
+            "MATCH (n) WITH n, n.a AS a WITH n, a, a + 1 AS b RETURN n, a, b",
+        ),
+        # inside a UNION branch and after a UNION's first branch
+        (
+            "MATCH (n) WITH *, n.a AS a RETURN a UNION MATCH (m) WITH *, m.a AS a RETURN a",
+            "MATCH (n) WITH n, n.a AS a RETURN a UNION MATCH (m) WITH m, m.a AS a RETURN a",
+        ),
+    ],
+)
+def test_with_star_and_items_is_the_explicit_list(star, explicit):
+    a, b = _translate(star), _translate(explicit)
+    assert _plain(a.sql) == _plain(b.sql)
+    assert _plain(a.parameters) == _plain(b.parameters)
+
+
+def test_with_star_and_items_after_a_call_yield():
+    a = _translate("CALL ivg.neighbors('a') YIELD neighbor WITH *, 1 AS one RETURN neighbor, one")
+    b = _translate("CALL ivg.neighbors('a') YIELD neighbor WITH neighbor, 1 AS one RETURN neighbor, one")
+    assert a.sql == b.sql
+
+
+def test_a_star_with_an_item_that_names_a_variable_in_scope_is_refused():
+    with pytest.raises(SyntaxError, match="VariableAlreadyBound"):
+        _translate("MATCH (n) WITH *, 1 AS n RETURN n")
+
+
+def test_a_star_with_nothing_in_scope_is_refused():
+    with pytest.raises(SyntaxError, match="NoVariablesInScope"):
+        _translate("WITH *, 1 AS a RETURN a")
+
+
+def test_a_lone_star_with_is_as_it_was():
+    a = _translate("MATCH (n) WITH * RETURN n")
+    assert a.sql
+    assert parse_query("MATCH (n) WITH * WHERE n.a > 1 RETURN n").query_parts[0].with_clause.items == []
+
+
+def test_with_star_parses_to_a_star_with_items():
+    w = parse_query("MATCH (n) WITH *, n.a AS a, 2 AS b WHERE a > 1 RETURN a").query_parts[0].with_clause
+    assert w.star and [i.alias for i in w.items] == ["a", "b"] and w.where_clause is not None
+
+
+@pytest.mark.parametrize("query", ["MATCH (n) WITH *, RETURN n", "MATCH (n) WITH * n RETURN n", "MATCH (n) WITH ,* RETURN n"])
+def test_a_misplaced_star_is_still_a_syntax_error(query):
+    with pytest.raises(CypherParseError):
+        parse_query(query)
+
+
+def test_the_cached_tree_is_not_changed_by_the_lowering():
+    q = "MATCH (n) WITH *, n.a AS a RETURN a"
+    first = parse_query(q)
+    _translate(q)
+    again = parse_query(q)
+    assert again is first and first.query_parts[0].with_clause.star and len(first.query_parts[0].with_clause.items) == 1

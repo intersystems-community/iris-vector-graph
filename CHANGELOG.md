@@ -52,6 +52,15 @@ SET n += row.props`, `WITH {a: 1} AS m MATCH (n) SET n += m` and the same on a r
   "InvalidParameterUse" where it said "Expected )". The row-planners that batch a `CREATE` after an `UNWIND` read the
   parsed tree directly; they decline a query with a parameter map, so it takes the translator's statements.
 
+- **`WITH *, expr AS name` parses and carries the variables.** `MATCH (n) WITH *, n.a AS a RETURN a` raised "Expected
+  EOF, got ,"; the star was accepted only alone. The star beside more items is now every variable in scope, in the
+  order they were bound, followed by the items; `WHERE`, `ORDER BY`, `SKIP`, `LIMIT` and an aggregate item (it groups
+  by the carried variables) follow as in any `WITH`. The translator writes the names out before it translates, so the
+  statements are those of the explicit list (`WITH n, r, m, n.a AS a`). An item named like a variable in scope is
+  refused ("VariableAlreadyBound"), as is a star with nothing in scope ("NoVariablesInScope"); a `WITH *` alone is
+  as it was. Not covered: `WITH *, expr` after `CALL ... YIELD *` (the yielded names are not known before translation:
+  name them), and `RETURN *, expr`, which is a separate defect (the star is read as a text column).
+
 **Fixed: the revision ledger**
 
 - **A ledger enabled over edges that `BulkLoader.load_edges` wrote verifies `equal` when nobody has touched it.**

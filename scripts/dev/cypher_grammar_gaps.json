@@ -70,20 +70,6 @@
   "note": ""
  },
  {
-  "id": "with-star-and-items",
-  "kind": "root-cause",
-  "classification": "parse error",
-  "rank": 6,
-  "stage": "PARSE",
-  "message": "Expected EOF, got ,",
-  "query": "\\bWITH \\*,",
-  "tier": null,
-  "ext": false,
-  "title": "`WITH *, expr AS name` (the star beside more items)",
-  "witness": "MATCH (n) WITH *, n.a AS a RETURN a",
-  "note": ""
- },
- {
   "id": "relationships-of-carried-path",
   "kind": "root-cause",
   "classification": "unknown-variable-or-type-conflict",

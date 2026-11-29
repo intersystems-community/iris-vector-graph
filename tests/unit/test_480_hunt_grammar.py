@@ -59,11 +59,6 @@ ROOT_CAUSES = [
         "CALL ivg.neighbors('a') YIELD neighbor SET neighbor.seen = true",
     ),
     (
-        "with-star-and-items",
-        "parse error",
-        "MATCH (n) WITH *, n.a AS a RETURN a",
-    ),
-    (
         "relationships-of-carried-path",
         "unknown-variable-or-type-conflict",
         "MATCH p = (a)-->(b) WITH p RETURN relationships(p)",

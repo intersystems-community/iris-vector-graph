@@ -170,3 +170,36 @@ def test_match_and_merge_with_a_parameter_map_are_refused(engs, route):
         with pytest.raises(Exception, match="InvalidParameterUse"):
             _run(e, q, {"props": {"k": "a"}})
     assert _run(e, "MATCH (n:PF) RETURN count(n)") == [[0]]
+
+
+# --- with-star-and-items -------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_with_star_carries_the_variables_and_adds_the_items(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (:PF {k: 'a', v: 1})-[:PFR {w: 5}]->(:PF {k: 'b', v: 2})")
+    rows = _run(e, "MATCH (a:PF)-[r:PFR]->(b:PF) WITH *, a.v + b.v AS total RETURN a.k, r.w, b.k, total")
+    assert rows == [["a", 5, "b", 3]]
+    rows = _run(e, "MATCH (n:PF) WITH *, n.v * 10 AS tenfold WHERE tenfold > 10 RETURN n.k, tenfold")
+    assert rows == [["b", 20]]
+    rows = _run(e, "MATCH (n:PF) WITH *, n.v AS v ORDER BY v DESC LIMIT 1 RETURN n.k, v")
+    assert rows == [["b", 2]]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_with_star_after_unwind_and_twice(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (:PF {k: 'a', v: 1})")
+    rows = _run(
+        e, "MATCH (n:PF) UNWIND [10, 20] AS x WITH *, n.v + x AS y WITH *, y * 2 AS z RETURN n.k, x, y, z ORDER BY x"
+    )
+    assert rows == [["a", 10, 11, 22], ["a", 20, 21, 42]]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_with_star_and_an_aggregate_groups_by_the_variables(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (:PF {k: 'a'}), (:PF {k: 'b'})")
+    rows = _run(e, "MATCH (n:PF) UNWIND [1, 2, 3] AS x WITH *, count(*) AS c RETURN n.k, x, c ORDER BY n.k, x")
+    assert rows == [["a", 1, 1], ["a", 2, 1], ["a", 3, 1], ["b", 1, 1], ["b", 2, 1], ["b", 3, 1]]

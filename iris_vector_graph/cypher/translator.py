@@ -7463,12 +7463,110 @@ def _bind_pattern_param_maps(cypher_query, params):
     return bind(cypher_query)
 
 
+def _has_star_with_items(q) -> bool:
+    """A `WITH *, expr AS name` anywhere in `q`, its UNION branches, chained queries or `CALL { }` bodies."""
+    for part in q.query_parts:
+        w = part.with_clause
+        if w is not None and w.star and w.items:
+            return True
+        if any(isinstance(c, ast.SubqueryCall) and _has_star_with_items(c.inner_query) for c in part.clauses):
+            return True
+    branches = [b.get("query") if isinstance(b, dict) else b for b in q.union_queries]
+    return any(b is not None and _has_star_with_items(b) for b in branches + list(q.subsequent_queries))
+
+
+def _pattern_variable_names(patterns, named_paths=()):
+    names = []
+    for pattern in patterns:
+        for i, node in enumerate(pattern.nodes):  # in the order written: node, relationship, node ...
+            names.append(node.variable)
+            if i < len(pattern.relationships):
+                names.append(pattern.relationships[i].variable)
+    names.extend(np.variable for np in named_paths)
+    return [n for n in names if n]
+
+
+def _lower_with_star_items(cypher_query):
+    """The query with each `WITH *, expr AS name` written as `WITH <every variable in scope>, expr AS name` (4.8.0).
+
+    The star carries each variable bound so far; the translator's `WITH *` stage knows no items, so the names are
+    listed here, from the clauses before the WITH and in the order they were bound. An item that names a variable in
+    scope is refused (VariableAlreadyBound), as is a star with none in scope. The tree is cached: it is copied, never
+    changed. A query without such a WITH is returned as it is."""
+    if not _has_star_with_items(cypher_query):
+        return cypher_query
+
+    def lower_branch(b):
+        if isinstance(b, dict):
+            return {**b, "query": _lower_with_star_items(b["query"])} if b.get("query") is not None else b
+        return _lower_with_star_items(b)
+
+    scope: list = []
+    unknown = False  # a `CALL ... YIELD *` binds names the translator alone knows
+    head = cypher_query.procedure_call  # `CALL ... YIELD x WITH ...`: the parser keeps the call apart from the parts
+    if head is not None:
+        unknown = head.yield_star
+        scope.extend((y[1] or y[0]) if isinstance(y, tuple) else y for y in head.yield_items)
+    parts = []
+    for part in cypher_query.query_parts:
+        clauses = []
+        for clause in part.clauses:
+            if isinstance(clause, ast.MatchClause):
+                scope.extend(_pattern_variable_names(clause.patterns, clause.named_paths))
+            elif isinstance(clause, ast.CreateClause):
+                scope.extend(_pattern_variable_names(clause.patterns, getattr(clause, "named_paths", ())))
+            elif isinstance(clause, ast.MergeClause):
+                scope.extend(_pattern_variable_names([clause.pattern]) + [clause.path_variable or ""])
+            elif isinstance(clause, ast.UnwindClause):
+                scope.append(clause.alias)
+            elif isinstance(clause, ast.SubqueryCall):
+                clause = dataclasses.replace(clause, inner_query=_lower_with_star_items(clause.inner_query))
+                inner = clause.inner_query.return_clause
+                if inner is not None:
+                    scope.extend(
+                        i.alias or (i.expression.name if isinstance(i.expression, ast.Variable) else "")
+                        for i in inner.items
+                    )
+            clauses.append(clause)
+        call = part.procedure_call
+        if call is not None:
+            unknown = unknown or call.yield_star
+            scope.extend((y[1] or y[0]) if isinstance(y, tuple) else y for y in call.yield_items)
+        scope = list(dict.fromkeys(n for n in scope if n))
+        w = part.with_clause
+        if w is not None and w.star and w.items:
+            if unknown:
+                raise SyntaxError("WITH * with more items after CALL ... YIELD * is not supported: name the yielded columns")
+            taken = [i.alias or (i.expression.name if isinstance(i.expression, ast.Variable) else None) for i in w.items]
+            if not scope:
+                raise SyntaxError("NoVariablesInScope: WITH * is not allowed when there are no variables in scope.")
+            clash = sorted({t for t in taken if t in scope})
+            if clash:
+                raise SyntaxError(f"VariableAlreadyBound: Variable `{clash[0]}` already declared (WITH * carries it)")
+            w = dataclasses.replace(
+                w, star=False, items=[ast.ReturnItem(expression=ast.Variable(n)) for n in scope] + list(w.items)
+            )
+        if w is not None and not w.star:
+            scope = [i.alias or (i.expression.name if isinstance(i.expression, ast.Variable) else "") for i in w.items]
+            scope = [n for n in scope if n]
+        parts.append(dataclasses.replace(part, clauses=clauses, with_clause=w))
+    return dataclasses.replace(
+        cypher_query,
+        query_parts=parts,
+        union_queries=[lower_branch(b) for b in cypher_query.union_queries],
+        subsequent_queries=[lower_branch(b) for b in cypher_query.subsequent_queries],
+        param_clash=None,
+        param_twin=None,
+    )
+
+
 def _translate_to_sql(cypher_query, params, engine, procedures) -> SQLQuery:
     # The graph is stamped on whichever SQLQuery we return, so a caller that never
     # runs the SQL (the variable-length path) can still see it. Set once here rather
     # than at each of the five SQLQuery construction sites, where it would be
     # forgotten by the sixth (spec 227).
     cypher_query = _bind_pattern_param_maps(cypher_query, params)
+    cypher_query = _lower_with_star_items(cypher_query)
     cypher_query = yield_where_as_with(cypher_query)
     cypher_query, params = _isolate_colliding_parameters(cypher_query, params)
     graph_context = getattr(cypher_query, "graph_context", None)
