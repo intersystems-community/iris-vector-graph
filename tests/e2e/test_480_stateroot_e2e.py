@@ -392,7 +392,7 @@ def test_17_the_redaction_revision_holds_the_note_of_the_revisions_it_made_unrec
     w.engine.delete_nodes_by_prefix(f"{P}tb|")
     led.redact(None, prefix=f"{P}tb")
     seq = led.head().seq
-    rows = w.sql(f"SELECT op, entity_kind, entity_id, attr, new_value FROM {w.schema}.ledger_records({seq}, {seq}, 1, 1000)")
+    rows = w.sql(f"SELECT op, entity_kind, entity_id, attr, new FROM {w.schema}.ledger_records({seq}, {seq}, 1, 1000)")
     notes = [(r[2], r[4]) for r in rows if r[0] == "redact" and r[3] == "state_root"]
     assert notes == [("3", "3"), ("5", "5")]
 

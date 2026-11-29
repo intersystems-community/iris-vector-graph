@@ -79,8 +79,12 @@ ClassMethod ChainRevision(pSeq As %Integer, pKind As %String, pActor As %String,
         Set ^IVG.Ledger("rd", pSeq, tOrd) = tDigest
         Set tAcc = ..Sha256Hex(tAcc _ tDigest)
     }
-    Set tHash = ..ChainHash(tPrev, pSeq, pKind, pMs, pActor, pActorType, pConnUser, pOpCount, "", tAcc)
-    Set ^IVG.Ledger("chain", pSeq) = $ListBuild(tPrev, tHash, "", tAcc)
+    // Spec 265 FR-009: the root of the graph after this revision, from the replayed state of the revisions before it and
+    // this revision's records, in this transaction. "" when that state is not valid for the revision before (a ledger
+    // sealed by a build that recorded no roots): a revision records the right root or none, never a wrong one.
+    Set tRoot = ##class(Graph.KG.LedgerState).Advance(pSeq)
+    Set tHash = ..ChainHash(tPrev, pSeq, pKind, pMs, pActor, pActorType, pConnUser, pOpCount, tRoot, tAcc)
+    Set ^IVG.Ledger("chain", pSeq) = $ListBuild(tPrev, tHash, tRoot, tAcc)
     Set ^IVG.Ledger("meta", "chained") = 1
     Return ""
 }

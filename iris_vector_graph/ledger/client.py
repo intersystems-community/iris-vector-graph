@@ -58,6 +58,9 @@ class RevisionInfo:
     #: Spec 265: the revision's hash in the chain; None for a revision of a ledger not yet sealed, and for a revision
     #: read through SQL (history, get_revision), which does not carry it. ``ledger.anchor()`` and ``verify()`` read it.
     chain_hash: Optional[str] = None
+    #: Spec 265 FR-009: the state root recorded with the revision (docs/ledger-state-root.md); None when none was
+    #: recorded, and for a revision read through SQL, which does not carry it.
+    state_root: Optional[str] = None
 
     @classmethod
     def from_wire(cls, d: Dict[str, Any]) -> "RevisionInfo":
@@ -82,6 +85,7 @@ class RevisionInfo:
             idempotency_key=d.get("idempotency_key") or None,
             op_count=int(d.get("op_count") or 0),
             chain_hash=(d.get("chain_hash") or None),
+            state_root=(d.get("state_root") or None),
         )
 
 
