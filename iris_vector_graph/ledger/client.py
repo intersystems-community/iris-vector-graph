@@ -797,6 +797,16 @@ class GraphLedger:
         self._refuse_while_redacting()
         return resolve(self, at)
 
+    def read_as_of(self, at):
+        """The graph as it stood at ``at`` (spec 265 story 3): ``(GraphState, AsOfServed)``. ``at`` is as in
+        :meth:`resolve_as_of`. The state is the reconstruction at the revision that serves the read, bounded by the
+        reconstruction bound (``AsOfTooLargeError`` over it, never a truncated graph); ``AsOfServed`` says which
+        revision served it, which revisions a redaction touched at or before it, and which items could not be read."""
+        from .asof import read_state
+
+        self._refuse_while_redacting()
+        return read_state(self, at)
+
     def unreadable_items(self) -> List[Dict[str, Any]]:
         """What the ledger holds as unreadable now (spec 265): one dict per item, ``kind`` (``node`` or ``rel``), ``id``
         (the node id, or the relationship's tuple as canonical JSON), ``attr`` (``""`` the node or relationship,

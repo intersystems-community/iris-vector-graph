@@ -217,3 +217,43 @@ def _first_committed_after(ledger, ms: int) -> Optional[int]:
     finally:
         cur.close()
     return None if row is None or row[0] is None else int(row[0])
+
+
+def read_state(ledger, at):
+    """The graph as it stood at ``at``, and which revision served it: ``(GraphState, AsOfServed)``.
+
+    The state is the reconstruction (spec 213 FR-035), bounded by the ledger's reconstruction bound: a graph over it is
+    :class:`AsOfTooLargeError`, never a truncated graph. The served revision also lists the revisions a redaction
+    touched at or before it and the items of the state that could not be read. A read of the records that fails, at
+    any page, raises :class:`LedgerVerificationReadError`; it never leaves a smaller graph."""
+    from dataclasses import replace
+
+    from . import replay as R
+    from .errors import AsOfTooLargeError, ReconstructionTooLargeError
+
+    served = resolve(ledger, at)
+    bound = int(ledger.meta().get("recon_bound") or 250_000)
+    redacted = set()
+
+    def records():
+        try:
+            for r in R.iter_records_sql(ledger._engine.conn, ledger._schema(), 1, served.seq):
+                if r.redacted:
+                    redacted.add(r.seq)
+                yield r
+        except LedgerVerificationReadError:
+            raise
+        except Exception as e:
+            raise LedgerVerificationReadError(
+                f"could not read the records up to seq {served.seq} (ledger_records): {type(e).__name__}: {e}"
+            ) from e
+
+    try:
+        state = R.reconstruct(records(), bound=bound, stream=False)
+    except ReconstructionTooLargeError as e:
+        raise AsOfTooLargeError(e.bound, e.estimate) from e
+    return state, replace(
+        served,
+        redacted_seqs=tuple(sorted(redacted)),
+        unreadable_items=tuple(state.unreadable_items()),
+    )
