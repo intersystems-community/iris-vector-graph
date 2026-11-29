@@ -56,6 +56,8 @@ def _recorded(w):
 
 def _state_call(w, method, *args):
     out = w.native.classMethodValue(STATE, method, *args)
+    if out is None:
+        return ""
     return json.loads(out) if isinstance(out, str) and out[:1] in "{[" else out
 
 
@@ -75,11 +77,12 @@ def _write_records(w, history):
             w.native.set(lst.getBuffer(), "^IVG.Ledger", "rec", r.seq, r.ordinal)
 
 
-@pytest.mark.parametrize("seed", range(10))
+@pytest.mark.parametrize("seed", range(25))
 def test_1_the_replay_in_objectscript_gives_the_roots_of_the_python_replay(w, seed):
     history = random_history(seed, revisions=40)
     _write_records(w, history)
     want = SR.roots_by_revision(flat(history))
+    assert len(set(want.values())) >= 15, "the history changes the state: a parity of empty roots would prove nothing"
     got = _state_call(w, "RootsJson", len(history))
     assert {int(k): v for k, v in got["roots"].items()} == want
     assert got["root"] == want[len(history)]
