@@ -107,6 +107,9 @@ ClassMethod RevisionObj(pSeq As %Integer) As %DynamicObject
     // Spec 265: the revision's chain hash ("" for a revision of a ledger not yet sealed)
     Set tChainHash = $ListGet($Get(^IVG.Ledger("chain", pSeq), ""), 2)
     If tChainHash = "" { Do tObj.%Set("chain_hash", "", "null") } Else { Do tObj.%Set("chain_hash", tChainHash) }
+    // Spec 265 FR-009: the state root recorded with the revision (null when none)
+    Set tStateRoot = $ListGet($Get(^IVG.Ledger("chain", pSeq), ""), 3)
+    If tStateRoot = "" { Do tObj.%Set("state_root", "", "null") } Else { Do tObj.%Set("state_root", tStateRoot) }
     Return tObj
 }
 
@@ -357,6 +360,8 @@ ClassMethod Enable(pStrict As %Boolean = 0, pMaxOps As %Integer = 50000, pReconB
         Set ^IVG.Ledger("meta", "reconBound") = +pReconBound
         Set ^IVG.Ledger("head") = 0
         Set ^IVG.Ledger("stmtNext") = 1
+        // Spec 265 FR-009: the replayed state and the state-root tree start empty and reflect revision 0
+        Do ##class(Graph.KG.LedgerState).Reset()
         Set tSeq = 1
         Kill tRecords
         Set tRecords = 0, tFirst = "", tLast = ""

@@ -15,6 +15,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple, Union
 
 from .errors import LedgerVerificationReadError, ReconstructionTooLargeError
+from . import state_root as _state_root
 from .state_root import UNREADABLE, _Unreadable
 
 RESERVED_PROPERTIES = frozenset({"id", "__graph"})
@@ -338,6 +339,15 @@ class GraphState:
             if g is not None:
                 self.implied_endpoints.update(((g, s), (g, o)))
             st = StmtState(s, p, o, g)
+            # One statement per tuple and one tuple per id, so every reader of the state (the export, the state root
+            # of a whole state, the root a replay keeps incrementally) sees the same relationships. The server never
+            # writes a record that breaks either rule; a replay of one that did stays deterministic.
+            old = self.statements.get(r.entity_id)
+            if old is not None and self._stmt_by_tuple.get(old.tuple) == r.entity_id:
+                del self._stmt_by_tuple[old.tuple]
+            other = self._stmt_by_tuple.get(st.tuple)
+            if other is not None and other != r.entity_id:
+                self.statements.pop(other, None)
             self.statements[r.entity_id] = st
             self._stmt_by_tuple[st.tuple] = r.entity_id
             self.unreadable_rels.pop(st.tuple, None)
@@ -347,8 +357,8 @@ class GraphState:
                 self.unreadable_rels.pop(_parse_tuple(r.entity_id), None)
                 return
             st = self.statements.pop(r.entity_id, None)
-            if st is not None:
-                self._stmt_by_tuple.pop(st.tuple, None)
+            if st is not None and self._stmt_by_tuple.get(st.tuple) == r.entity_id:
+                del self._stmt_by_tuple[st.tuple]
         elif op == MARK_UNREADABLE:
             self._mark_rel(r)
         else:
@@ -388,7 +398,8 @@ class GraphState:
             return
         st = self.statements.pop(r.entity_id, None)
         if st is not None:
-            self._stmt_by_tuple.pop(st.tuple, None)
+            if self._stmt_by_tuple.get(st.tuple) == r.entity_id:
+                del self._stmt_by_tuple[st.tuple]
             t = st.tuple
         elif r.entity_id.startswith("{"):
             t = _parse_tuple(r.entity_id)
@@ -856,6 +867,7 @@ def reconstruct(records: Iterable[MutationRecord], bound: Optional[int], stream:
 class VerificationReport:
     """What ``verify()`` found, as two findings (spec 265 FR-005).
 
+    ``roots`` is the state root each revision recorded against a replay (spec 265 FR-009, FR-042).
     ``result`` is the store against the replay: ``equal`` or ``diverges``; ``redaction_in_progress`` (spec 256) and
     ``could_not_verify`` (a read the check needed failed: ``unread`` names it) are neither. ``chain`` is the history
     against itself (:class:`~iris_vector_graph.ledger.chain.ChainReport`; None while a redaction runs). ``ok`` is both:
@@ -869,6 +881,9 @@ class VerificationReport:
     classification: Optional[str] = None  # "unrecorded_writes" | "ledger_inconsistency"
     adoption_revision: Any = None
     chain: Any = None
+    #: The recorded state roots against a replay (:class:`~iris_vector_graph.ledger.state_root.RootReport`); None while
+    #: a redaction runs.
+    roots: Any = None
     unread: List[str] = field(default_factory=list)
 
     @property
@@ -877,7 +892,12 @@ class VerificationReport:
 
     @property
     def ok(self) -> bool:
-        return self.equal and self.chain is not None and self.chain.intact
+        return (
+            self.equal
+            and self.chain is not None
+            and self.chain.intact
+            and (self.roots is None or self.roots.ok)
+        )
 
 
 class _TableValue(str):
@@ -1274,7 +1294,18 @@ def verify(
         return report
     conn = ledger._engine.conn
     schema = ledger._schema()
-    replayed = reconstruct(iter_records_sql(conn, schema, 1, head.seq), bound=None, stream=False)
+    # the chain first: it carries the state roots the replay below is asked to reproduce
+    chain = ledger.verify_chain(anchor=anchor)
+    recorded_roots = dict(chain.state_roots)
+    if recorded_roots:
+        # one pass builds the state and the root after each revision that recorded one (FR-005b)
+        replayed, replayed_roots, redacted_seqs = _state_root.replay_with_roots(
+            iter_records_sql(conn, schema, 1, head.seq), wanted=set(recorded_roots)
+        )
+    else:
+        replayed = reconstruct(iter_records_sql(conn, schema, 1, head.seq), bound=None, stream=False)
+        replayed_roots, redacted_seqs = {}, set()
+    roots = _state_root.check_roots(head.seq, recorded_roots, replayed_roots, redacted_seqs)
 
     def lookup(t):
         s, p, o, g = t
@@ -1292,7 +1323,6 @@ def verify(
     _drop_temporal_marked(replayed)
     entries, classification = compare(replayed, canonical)
     result = "equal" if not entries else "diverges"
-    chain = ledger.verify_chain(anchor=anchor)
     report = VerificationReport(
         verified_head=head.revision_id,
         verified_seq=head.seq,
@@ -1300,8 +1330,11 @@ def verify(
         differences=entries,
         classification=classification,
         chain=chain,
+        roots=roots,
     )
-    failed = _record_verify(ledger, "chain_broken" if chain.status == "broken" else result)
+    failed = _record_verify(
+        ledger, "chain_broken" if chain.status == "broken" else ("state_root_mismatch" if not roots.ok else result)
+    )
     if failed:
         report.result, report.unread = COULD_NOT_VERIFY, [failed]
         return report

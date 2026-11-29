@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Set, Tuple, Union
 
 # --------------------------------------------------------------------------- #
@@ -493,6 +494,153 @@ class StateRootTracker:
         return self.root().hex()
 
 
+# --------------------------------------------------------------------------- #
+# the root after each revision, and checking the roots a ledger recorded
+# --------------------------------------------------------------------------- #
+
+#: The attribute of the record a redaction revision writes for a run of revisions whose roots it can no longer
+#: reproduce: ``op`` ``redact``, entity kind ``revision``, the first seq in ``entity_id``, the last in ``new``.
+REDACTED_ROOTS_ATTR = "state_root"
+
+
+def redacted_note_range(record) -> Optional[Tuple[int, int]]:
+    """The ``(first, last)`` seqs a redaction note names, or None when the record is not such a note."""
+    if record.op != "redact" or record.entity_kind != "revision" or record.attr != REDACTED_ROOTS_ATTR:
+        return None
+    try:
+        first, last = int(record.entity_id), int(record.new)
+    except (TypeError, ValueError):
+        raise ValueError(f"revision {record.seq}, record {record.ordinal}: a redaction note names no range of revisions") from None
+    if first < 1 or last < first:
+        raise ValueError(f"revision {record.seq}, record {record.ordinal}: a redaction note names the range {first}..{last}")
+    return first, last
+
+
+def redacted_root_seqs(records: Iterable[Any]) -> Set[int]:
+    """The revisions whose recorded roots a redaction says can no longer be recomputed (spec 265 FR-043)."""
+    out: Set[int] = set()
+    for r in records:
+        rng = redacted_note_range(r)
+        if rng is not None:
+            out.update(range(rng[0], rng[1] + 1))
+    return out
+
+
+def replay_with_roots(records: Iterable[Any], wanted: Optional[Iterable[int]] = None):
+    """Fold ``records`` (in ``(seq, ordinal)`` order) into a graph state and note the root after each wanted revision.
+
+    Returns ``(state, {seq: root hex}, redacted seqs)``. ``wanted`` None is every revision that has a record; a wanted
+    revision with no record of its own has the root of the one before it (the state did not move). The state is what
+    :func:`~iris_vector_graph.ledger.replay.reconstruct` returns, built in the same pass.
+    """
+    tracker = StateRootTracker()
+    pending = sorted(set(wanted)) if wanted is not None else None
+    roots: Dict[int, str] = {}
+    redacted: Set[int] = set()
+    cur: Optional[int] = None
+    for r in records:
+        if pending is None:
+            if cur is not None and r.seq != cur:
+                roots[cur] = tracker.root_hex()
+        else:
+            # the state now is the state after the revision before this record's: wanted ones up to it are closed
+            while pending and pending[0] < r.seq:
+                roots[pending.pop(0)] = tracker.root_hex()
+        cur = r.seq
+        rng = redacted_note_range(r)
+        if rng is not None:
+            redacted.update(range(rng[0], rng[1] + 1))
+        tracker.apply(r)
+    if pending is None:
+        if cur is not None:
+            roots[cur] = tracker.root_hex()
+    else:
+        while pending:
+            roots[pending.pop(0)] = tracker.root_hex()
+    return tracker.state, roots, redacted
+
+
+def roots_by_revision(records: Iterable[Any], wanted: Optional[Iterable[int]] = None) -> Dict[int, str]:
+    """``{seq: state root after that revision}`` from a replay of ``records``; see :func:`replay_with_roots`."""
+    return replay_with_roots(records, wanted)[1]
+
+
+@dataclass(frozen=True)
+class RootFailure:
+    """One recorded root that does not check. ``found`` is the replay's root, ``expected`` the one recorded."""
+
+    kind: str
+    seq: int
+    found: Optional[str] = None
+    expected: Optional[str] = None
+    detail: str = ""
+
+    def __str__(self) -> str:
+        text = f"{self.kind} at revision {self.seq}"
+        if self.detail:
+            text += f": {self.detail}"
+        if self.found is not None or self.expected is not None:
+            text += f" (found {self.found}, expected {self.expected})"
+        return text
+
+
+@dataclass
+class RootReport:
+    """What checking the recorded state roots found (spec 265 FR-005b, FR-042).
+
+    ``status``: ``ok``, ``mismatch`` (at least one failure) or ``none`` (the ledger recorded no root: nothing to check,
+    not a failure). ``checked`` counts the revisions with a recorded root; ``redacted`` the ones a redaction names whose
+    root the replay no longer reproduces (neither a pass nor a failure); ``not_recorded`` the revisions with no root.
+    """
+
+    status: str
+    failures: List[RootFailure] = field(default_factory=list)
+    checked: int = 0
+    redacted: List[int] = field(default_factory=list)
+    not_recorded: int = 0
+
+    @property
+    def ok(self) -> bool:
+        return self.status != "mismatch"
+
+
+def check_roots(
+    head: int, recorded: Mapping[int, str], replayed: Mapping[int, str], redacted_seqs: Iterable[int] = ()
+) -> RootReport:
+    """Compare each recorded root with the replay's. ``recorded``/``replayed``: seq -> root hex; ``redacted_seqs``: what
+    the redaction revisions name. A root the replay does not reproduce is ``redacted`` when a redaction names its
+    revision and a failure otherwise."""
+    named = set(redacted_seqs)
+    report = RootReport(status="none")
+    for seq in range(1, head + 1):
+        want = recorded.get(seq)
+        if not want:
+            report.not_recorded += 1
+            continue
+        report.checked += 1
+        got = replayed.get(seq)
+        if got == want:
+            continue
+        if seq in named:
+            report.redacted.append(seq)
+        else:
+            report.failures.append(
+                RootFailure(
+                    "state_root_mismatch", seq, got, want,
+                    "the root recorded with the revision is not the root of a replay of the history to it",
+                )
+            )
+    for seq in sorted(s for s in recorded if recorded[s] and s > head or s < 1):
+        report.failures.append(
+            RootFailure("state_root_beyond_head", seq, None, recorded[seq], f"a root is recorded for a revision beyond the head ({head})")
+        )
+    if report.failures:
+        report.status = "mismatch"
+    elif report.checked or report.redacted:
+        report.status = "ok"
+    return report
+
+
 __all__ = [
     "UNREADABLE",
     "StateTree",
@@ -510,4 +658,12 @@ __all__ = [
     "state_root_hex",
     "state_root_of",
     "state_root_from_export",
+    "roots_by_revision",
+    "replay_with_roots",
+    "redacted_root_seqs",
+    "redacted_note_range",
+    "check_roots",
+    "RootReport",
+    "RootFailure",
+    "REDACTED_ROOTS_ATTR",
 ]

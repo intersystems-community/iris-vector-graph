@@ -79,8 +79,12 @@ ClassMethod ChainRevision(pSeq As %Integer, pKind As %String, pActor As %String,
         Set ^IVG.Ledger("rd", pSeq, tOrd) = tDigest
         Set tAcc = ..Sha256Hex(tAcc _ tDigest)
     }
-    Set tHash = ..ChainHash(tPrev, pSeq, pKind, pMs, pActor, pActorType, pConnUser, pOpCount, "", tAcc)
-    Set ^IVG.Ledger("chain", pSeq) = $ListBuild(tPrev, tHash, "", tAcc)
+    // Spec 265 FR-009: the root of the graph after this revision, from the replayed state of the revisions before it and
+    // this revision's records, in this transaction. "" when that state is not valid for the revision before (a ledger
+    // sealed by a build that recorded no roots): a revision records the right root or none, never a wrong one.
+    Set tRoot = ##class(Graph.KG.LedgerState).Advance(pSeq)
+    Set tHash = ..ChainHash(tPrev, pSeq, pKind, pMs, pActor, pActorType, pConnUser, pOpCount, tRoot, tAcc)
+    Set ^IVG.Ledger("chain", pSeq) = $ListBuild(tPrev, tHash, tRoot, tAcc)
     Set ^IVG.Ledger("meta", "chained") = 1
     Return ""
 }
@@ -95,6 +99,16 @@ ClassMethod NeedsSeal() As %Boolean
     Return ($Data(^IVG.Ledger("chain", tHead)) = 0)
 }
 
+/// 1 when the ledger has a chain at its head and the replayed state and the tree do not reflect the head (a ledger sealed
+/// by a build that recorded no roots, or whose tree was lost): a seal revision builds them.
+ClassMethod NeedsRoot() As %Boolean
+{
+    Set tHead = +$Get(^IVG.Ledger("head"), 0)
+    If tHead < 1 Return 0
+    If ..NeedsSeal() Return 0
+    Return '##class(Graph.KG.LedgerState).ValidAt(tHead)
+}
+
 /// Seal inside the caller's transaction and head lock: compute the digests and chain hashes of the revisions the
 /// ledger already holds, once, and commit a revision of kind "seal" that records where the chain was computed. Nothing
 /// of an earlier revision changes but the digest and chain entries this fills in. "" or error JSON; pCreated is 1 when
@@ -102,10 +116,14 @@ ClassMethod NeedsSeal() As %Boolean
 ClassMethod SealInLock(pActor As %String, Output pCreated As %Boolean) As %String
 {
     Set pCreated = 0
-    If '..NeedsSeal() Return ""
+    Set tChain = ..NeedsSeal()
+    If 'tChain && '..NeedsRoot() Return ""
     Set tHead = +$Get(^IVG.Ledger("head"), 0)
     Set tPrev = ..#ZERO
-    For tSeq = 1:1:tHead {
+    // A chain that exists (a ledger sealed by a build that recorded no roots) is kept as it is: the seal only builds the
+    // replayed state and the tree, and records the root.
+    If 'tChain Set tPrev = $ListGet($Get(^IVG.Ledger("chain", tHead), ""), 2)
+    For tSeq = 1:1:$Select(tChain: tHead, 1: 0) {
         Set tRev = ##class(Graph.KG.LedgerRevision).%OpenId(tSeq)
         If '$IsObject(tRev) Return ##class(Graph.KG.Ledger).Err("inconsistent", "cannot seal: the row of revision " _ tSeq _ " is missing")
         Set tAcc = ..#ZERO, tOrd = ""
@@ -124,6 +142,9 @@ ClassMethod SealInLock(pActor As %String, Output pCreated As %Boolean) As %Strin
         Set tPrev = tHash
     }
     Set ^IVG.Ledger("meta", "chained") = 1
+    // Spec 265 FR-009: replay every record once, to the replayed state and the tree the seal's own root and every later
+    // revision's are computed from. The revisions before the seal record no root (the chain names the field as empty).
+    Do ##class(Graph.KG.LedgerState).Build(tHead)
     Kill tRecords
     Set tRecords = 0
     Set tNote = {}
@@ -131,9 +152,10 @@ ClassMethod SealInLock(pActor As %String, Output pCreated As %Boolean) As %Strin
     Do tNote.%Set("hash", tPrev)
     Do ##class(Graph.KG.LedgerApply).Rec(.tRecords, "seal", "revision", tHead, "", "N", "S" _ tNote.%ToJSON(), "", "seal")
     Set tParent = $Get(^IVG.Ledger("idBySeq", tHead), "")
-    Set tErr = ##class(Graph.KG.Ledger).WriteRevision(tHead + 1, "seal", $Select(pActor = "": "system:ledger-seal", 1: pActor), "system", "seal: chain computed over revisions 1 to " _ tHead, "", "", "", tParent, .tRecords, "", "")
+    Set tMessage = $Select(tChain: "seal: chain computed over revisions 1 to " _ tHead, 1: "seal: state root built over revisions 1 to " _ tHead)
+    Set tErr = ##class(Graph.KG.Ledger).WriteRevision(tHead + 1, "seal", $Select(pActor = "": "system:ledger-seal", 1: pActor), "system", tMessage, "", "", "", tParent, .tRecords, "", "")
     If tErr '= "" Return tErr
-    Set ^IVG.Ledger("sealed") = $ListBuild(tHead + 1, tHead, ##class(Graph.KG.Ledger).NowMs())
+    If tChain Set ^IVG.Ledger("sealed") = $ListBuild(tHead + 1, tHead, ##class(Graph.KG.Ledger).NowMs())
     Set pCreated = 1
     Return ""
 }

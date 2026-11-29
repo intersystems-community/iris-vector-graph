@@ -1240,6 +1240,18 @@ and `report.chain.original_from` say which span was hashed after the fact. A red
 read that failed. The state root of a revision (`engine.ledger.state_root(revision_id)`) is a published construction you
 can recompute from an export file without IVG: [docs/ledger-state-root.md](ledger-state-root.md).
 
+Each revision also records the state root of the graph as it stands after it (`RevisionInfo.state_root`), inside the
+chain hash and in the same transaction as the revision; a ledger's first revision records the root of the graph it
+adopted. A recorded root is the replay's root or it is empty, never a guess: a ledger sealed by a build that recorded no
+roots records none until `seal()` (or the next commit) builds the tree. `verify()` replays the records and compares, and
+`report.roots` says what it found: `report.roots.status` is `ok`, `mismatch` or `none` (no root was recorded), with the
+counts `checked` and `not_recorded`, the list `redacted` (revisions whose root a redaction made unrecomputable) and, for
+a mismatch, `report.roots.failures`, each naming the revision (`seq`), the root the replay gives (`found`) and the one
+recorded (`expected`). A root the replay cannot reproduce because a redaction removed content its state held is `redacted`, not
+a mismatch, when a redaction revision names it (a record of kind `revision`, attribute `state_root`); it is a mismatch
+when none does. `report.ok` needs the roots to hold as well. A commit costs about 10% more than without the root
+(median, a 100-operation changeset; measured in [docs/ledger-state-root.md](ledger-state-root.md)).
+
 A qualifier's number compares by value: a graph loaded with a qualifier of 0.8 verifies `'equal'` right after
 `enable()` (the genesis stores the number as IRIS spells it, `.8`; 4.7.1 read it back as `0.8` and reported
 `'diverges'`). A string `"0.8"` is a different value from the number 0.8, and a changed number is still a difference.

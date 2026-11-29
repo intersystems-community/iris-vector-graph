@@ -106,7 +106,7 @@ def _recompute_chain(w, revisions_info):
             records_digest = C.records_digest(digests)
         h = C.chain_hash(
             prev, e["seq"], e["kind"], e["committed_ms"], e["actor"], e["actor_type"], e["conn_user"], e["op_count"],
-            "", records_digest,
+            (e["chain"] or {}).get("state_root", ""), records_digest,
         )
         out[e["seq"]] = h
         prev = h
