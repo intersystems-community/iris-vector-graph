@@ -60,7 +60,7 @@ ROOT_CAUSES = [
     ),
     (
         "optional-vlp-after-unwind",
-        "translator crash",
+        "unsupported-feature",
         "UNWIND [1] AS x OPTIONAL MATCH (n)-[:T*1..2]->(m) RETURN m",
     ),
     (

@@ -286,6 +286,98 @@ def test_a_question_mark_inside_a_sql_string_is_not_a_parameter_of_a_set_value(q
     assert tr(query).sql
 
 
+# --- 10 (v). a write to a name nothing bound is an error ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "MATCH (n:X) SET other.k = 1",
+        "MATCH (n:X) WITH n SET other.k = 1",
+        "MATCH (n:X) SET n.a = 1 SET other.k = 1",
+        "MATCH (n:X) SET other += {k: 1}",
+        "MATCH (n:X) SET other:L",
+        "MATCH (n:X) REMOVE other.k",
+        "MATCH (n:X) REMOVE other:L",
+        "MATCH (n:X) WITH n.k AS k SET n.v = k",  # a name the WITH dropped
+    ],
+)
+def test_a_write_to_an_undefined_name_is_an_error(query):
+    with pytest.raises(SyntaxError, match="Undefined variable"):
+        tr(query)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "MATCH (n:X) SET n.k = 1",
+        "CREATE (n:X) SET n.k = 1",
+        "MERGE (n:X {id: 1}) SET n.k = 1",
+        "MATCH (n:X) WITH n SET n.k = 1 REMOVE n.j",
+        "MATCH (a:X)-[r:T]->(b) SET r.k = 1 REMOVE r.j",
+        "UNWIND [1] AS x MATCH (n:X) SET n.k = x",
+        "MATCH p = (a:X)-[:T]->(b) SET a.k = 1",
+        "MERGE (n:X {id: 1}) ON CREATE SET n.k = 1 ON MATCH SET n.k = 2",
+    ],
+)
+def test_a_write_to_a_bound_name_is_unchanged(query):
+    assert tr(query).sql
+
+
+# --- 9. a comprehension's own variable shadows an outer name, and gives it back --------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "MATCH (n:X) WITH n, 1 AS x RETURN [x IN [1, 2] | x + 1] AS l, x",
+        "WITH 1 AS x RETURN [x IN [1, 2] WHERE x > 1] AS l, x",
+        "WITH 1 AS x RETURN any(x IN [1, 2] WHERE x > 1) AS l, x",
+        "WITH 1 AS x RETURN all(x IN [1, 2] WHERE x > 1) AS a, none(x IN [1] WHERE x > 1) AS b, x",
+        "WITH 1 AS x RETURN reduce(s = 0, x IN [1, 2] | s + x) AS l, x",
+        "WITH 1 AS x RETURN [x IN [1, 2] | x] AS l, [x IN [3] | x * 2] AS m, x",
+        "MATCH (n:X) WITH n.k AS x RETURN [x IN [10, 20] | x * 2] AS l, x",
+    ],
+)
+def test_a_comprehension_variable_gives_the_outer_name_back(query):
+    # the local variable was deleted when the comprehension ended, so a name of the same spelling after it was undefined
+    assert tr(query).sql
+
+
+def test_a_comprehension_variable_is_not_an_outer_name():
+    with pytest.raises(SyntaxError, match="Undefined variable"):
+        tr("MATCH (n:X) RETURN [y IN [1, 2] | y] AS l, y")
+
+
+# --- 9. a variable-length path the engine walks, after a clause that makes rows -----------------------------------------
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "UNWIND [1] AS x OPTIONAL MATCH (n)-[:T*1..2]->(m) RETURN m",
+        "WITH 1 AS x OPTIONAL MATCH (n)-[:T*1..2]->(m) RETURN m",
+        "UNWIND [1] AS x OPTIONAL MATCH p = (n)-[:T*1..2]->(m) RETURN length(p)",
+    ],
+)
+def test_an_optional_variable_length_path_after_unwind_or_with_is_a_clean_refusal(query):
+    # it was an AttributeError (an UNWIND first) or an IndexError (a WITH first); the walk would drop the rows before it
+    with pytest.raises(SyntaxError, match="UnsupportedFeature: a variable-length path"):
+        tr(query)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "UNWIND [1] AS x MATCH (n)-[:T*1..2]->(m) RETURN m",
+        "WITH 1 AS x MATCH (n)-[:T*1..2]->(m) RETURN m",
+        "MATCH (a:X) OPTIONAL MATCH (a)-[:T*1..2]->(m) RETURN a, m",
+    ],
+)
+def test_a_variable_length_path_that_translates_still_does(query):
+    assert tr(query).sql
+
+
 # --- 8. a SET value computed from what a WITH carried -------------------------------------------------------------------
 
 

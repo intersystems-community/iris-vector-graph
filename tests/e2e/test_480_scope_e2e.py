@@ -218,6 +218,35 @@ def test_set_a_value_read_from_a_map_parameter(engs, route):
     assert _run(e, "MATCH (c:SC) RETURN c.v, c.w") == [[5, "x"]]
 
 
+# --- 9. a comprehension's own variable shadows an outer name, and gives it back ------------------------------------------
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_a_comprehension_variable_gives_the_outer_name_back(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (:SC {id: 'a', k: 5})")
+    got = _run(e, "MATCH (n:SC) WITH n, 7 AS x RETURN [x IN [1, 2] | x + 1] AS l, x, n.k")
+    assert ns463.typed(got) == ns463.typed([[[2, 3], 7, 5]])
+    got = _run(e, "WITH 7 AS x RETURN [x IN [1, 2, 3] WHERE x > 1] AS l, any(x IN [1, 2] WHERE x > 1) AS a, "
+                  "all(x IN [1, 2] WHERE x > 1) AS b, x")
+    assert ns463.typed(got) == ns463.typed([[[2, 3], True, False, 7]])
+    got = _run(e, "MATCH (n:SC) WITH n.k AS x RETURN [x IN [10, 20] | x * 2] AS l, x")
+    assert ns463.typed(got) == ns463.typed([[[20, 40], 5]])
+
+
+# --- 10 (v). a write to a name nothing bound is an error ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+@pytest.mark.parametrize("write", ["SET other.k = 1", "SET other:SCY", "REMOVE other.k", "SET other += {k: 1}"])
+def test_a_write_to_an_undefined_name_raises_and_writes_nothing(engs, route, write):
+    e = engs[route]
+    _run(e, "CREATE (:SC {id: 'm1', k: 0})")
+    with pytest.raises(Exception, match="Undefined variable"):
+        _run(e, f"MATCH (n:SC) {write}")
+    assert _run(e, "MATCH (n:SC) RETURN n.k, labels(n)") == [[0, ["SC"]]]
+
+
 # --- 8. a SET value computed from what a WITH carried ------------------------------------------------------------------
 
 

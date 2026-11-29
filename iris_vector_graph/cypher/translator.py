@@ -4863,6 +4863,23 @@ def _forget_dropped_variables(context, with_clause, carried: dict) -> None:
                 state.discard(v)
 
 
+def _shadow(context, name):
+    """What `name` stands for before a comprehension, list predicate or reduce binds it as its own variable."""
+    return context.variable_aliases.get(name), name in context.scalar_variables
+
+
+def _unshadow(context, name, prev) -> None:
+    """Give `name` back what it stood for before `_shadow`. The local variable was deleted, so `[x IN [1] | x] AS l, x`
+    left the `x` after it undefined."""
+    alias, was_scalar = prev
+    if alias is None:
+        context.variable_aliases.pop(name, None)
+    else:
+        context.variable_aliases[name] = alias
+    if not was_scalar:
+        context.scalar_variables.discard(name)
+
+
 def _mask_quoted(sql: str) -> str:
     """`sql` with the inside of each '...' literal and "..." identifier blanked: the same length, so an index into the
     result is an index into `sql`, and what it finds is outside a quote."""
@@ -6421,12 +6438,15 @@ def _tts_collect_path_funcs(cypher_query, vl):
 
     path_funcs = []
     path_var = vl[0].get("target_var") or vl[0].get("source_var")
-    named_path_vars = {
-        np.variable
-        for np in (
-            cypher_query.query_parts[0].clauses[0].named_paths if cypher_query.query_parts else []
+    first_clauses = cypher_query.query_parts[0].clauses if cypher_query.query_parts else []
+    if cypher_query.query_parts and not (first_clauses and isinstance(first_clauses[0], ast.MatchClause)):
+        # `UNWIND [1] AS x OPTIONAL MATCH (n)-[:T*1..2]->(m)`: the engine's walk answers the hop alone and would drop the
+        # rows before it. It raised AttributeError (an UNWIND first) or IndexError (a WITH first)
+        raise SyntaxError(
+            "UnsupportedFeature: a variable-length path the engine walks (here after an UNWIND, WITH or CALL) is not "
+            "supported there: MATCH the path first, or run it as its own query"
         )
-    }
+    named_path_vars = {np.variable for np in (first_clauses[0].named_paths if first_clauses else [])}
     path_named_var = None  # the Cypher variable name for the path (e.g. "p")
     for item in cypher_query.return_clause.items:
         expr = item.expression
@@ -14762,12 +14782,21 @@ def _return_reads_captured_nodes(context) -> None:
 _INLINE_GRAPH_RE = r"COALESCE\({t}\.graph_id, ''\) = COALESCE\('(?:[^']|'')*', ''\)"
 
 
+def _require_bound_write_target(expression, context) -> None:
+    """`SET other.k = 1` and `REMOVE other:L` of a name nothing bound is an error, as DELETE's is: it was accepted, and
+    the write matched no row."""
+    name = getattr(expression, "variable", None) or getattr(expression, "name", None)
+    if name and name not in context.variable_aliases and name not in getattr(context, "foreach_literals", {}):
+        raise SyntaxError(f"Undefined variable: {name}")
+
+
 def translate_set_clause(set_cl, context, metadata):
     # Track which properties are being SET so we can exclude them from the final SELECT WHERE clause
     if not hasattr(context, "_set_properties"):
         context._set_properties = set()
 
     for item in set_cl.items:
+        _require_bound_write_target(item.expression, context)
         entries = None
         if isinstance(item.expression, ast.Variable) and not isinstance(item.value, list):
             entries = _set_map_entries(item.value, context)
@@ -14874,6 +14903,7 @@ def translate_remove_clause(remove, context, metadata):
         context._removed_labels = set()
 
     for item in remove.items:
+        _require_bound_write_target(item.expression, context)
         if isinstance(item.expression, ast.Variable) and item.label:
             alias = context.variable_aliases.get(item.expression.name)
             cte, subquery, subparams = _node_write_ids(context, item.expression.name, alias)
@@ -21589,6 +21619,7 @@ def _list_predicate_sql(expr, context, segment):
     # match bind-param floats/ints due to IRIS internal type precision.
     # VARCHAR comparisons work when params are stringified (done below).
     col_type = "VARCHAR(1000)"
+    _shadowed = _shadow(context, expr.variable)
     context.variable_aliases[expr.variable] = f"{alias}"
     context.scalar_variables.add(expr.variable)
     _pek = None if null_sentinel else _pek_src
@@ -21647,8 +21678,7 @@ def _list_predicate_sql(expr, context, segment):
         return f"'{m.group(1)}'"
 
     pred_sql = _re_qp.sub(r"CAST\('([^']+)' AS DOUBLE\)", _cast_double_to_str, pred_sql)
-    del context.variable_aliases[expr.variable]
-    context.scalar_variables.discard(expr.variable)
+    _unshadow(context, expr.variable, _shadowed)
     context.path_elem_vars.pop(expr.variable, None)
     if _pek_prev:
         context.path_elem_vars[expr.variable] = _pek_prev
@@ -21884,6 +21914,7 @@ def _expr_list_comprehension(expr, context, segment):
             for d in (context.path_node_aliases, context.path_edge_aliases):
                 if _src_arg.name in d:
                     d[expr.variable] = d[_src_arg.name]
+        _shadowed = _shadow(context, expr.variable)
         context.variable_aliases[expr.variable] = "__lc_collect__"
         context.scalar_variables.add(expr.variable)
         # Over collect(n) of a MATCH-bound node the variable is n's id on each aggregated row, as an element of
@@ -21929,8 +21960,7 @@ def _expr_list_comprehension(expr, context, segment):
                     f"|| '\"_labels\":' || {labels_subquery(select_expr)} || ',' "
                     f"|| '\"_props\":' || COALESCE({properties_subquery(select_expr)}, '[]') || '}}'"
                 )
-        del context.variable_aliases[expr.variable]
-        context.scalar_variables.discard(expr.variable)
+        _unshadow(context, expr.variable, _shadowed)
         context.path_elem_vars.pop(expr.variable, None)
         if _lc_pek_prev:
             context.path_elem_vars[expr.variable] = _lc_pek_prev
@@ -22023,6 +22053,7 @@ def _expr_list_comprehension(expr, context, segment):
     # Map the variable to the table alias only (not alias.var) — consistent with
     # _expr_list_predicate. _expr_variable resolves scalar vars as "{alias}.{name}",
     # so storing just the alias avoids the double-dot bug (alias.var.var).
+    _shadowed = _shadow(context, expr.variable)
     context.variable_aliases[expr.variable] = f"{alias}"
     # Mark as scalar variable so property access uses JSON_VALUE
     context.scalar_variables.add(expr.variable)
@@ -22065,8 +22096,7 @@ def _expr_list_comprehension(expr, context, segment):
     # translated source, predicate, projection; written projection, source, predicate (a SELECT list's own parameters
     # when the comprehension is in one)
     _bind_in_text_order(context, [_lc_m0, _lc_m1, _lc_m2, _lc_m3], [2, 0, 1], to_select=_in_select_list(context, segment))
-    del context.variable_aliases[expr.variable]
-    context.scalar_variables.discard(expr.variable)
+    _unshadow(context, expr.variable, _shadowed)
     context.collected_node_variables.discard(expr.variable)
     context.path_elem_vars.pop(expr.variable, None)
     if _pek_prev:
@@ -22945,15 +22975,16 @@ def _expr_reduce(expr, context, segment):
     source_sql = translate_expression(expr.source, context, segment=segment)
     alias = context.next_alias("re")
     # Map the variable to the JSON_TABLE alias, the table alone: a scalar variable reads as `{alias}.{name}`, so `{alias}.{name}` here made `re4.x.x` (-23)
+    _shadowed = _shadow(context, expr.variable)
+    _shadowed_acc = _shadow(context, acc)
     context.variable_aliases[expr.variable] = alias
     # Mark as scalar variable so property access uses JSON_VALUE
     context.scalar_variables.add(expr.variable)
     context.variable_aliases[acc] = "__acc__"
     body_sql = translate_expression(expr.body, context, segment=segment)
     body_sql = body_sql.replace("__acc__.node_id", "0").replace("__acc__", "0")
-    del context.variable_aliases[expr.variable]
-    context.scalar_variables.discard(expr.variable)
-    del context.variable_aliases[acc]
+    _unshadow(context, expr.variable, _shadowed)
+    _unshadow(context, acc, _shadowed_acc)
     init_sql = translate_expression(expr.init, context, segment=segment)
     return (
         f"({init_sql} + (SELECT SUM({body_sql}) FROM "

@@ -58,14 +58,14 @@
  {
   "id": "optional-vlp-after-unwind",
   "kind": "root-cause",
-  "classification": "translator crash",
+  "classification": "unsupported-feature",
   "rank": 10,
   "stage": "TRANS",
-  "message": "'UnwindClause' object has no attribute 'named_paths'|list index out of range",
+  "message": "a variable-length path the engine walks \\(here after an UNWIND, WITH or CALL\\) is not supported there",
   "query": null,
   "tier": null,
   "ext": false,
-  "title": "OPTIONAL MATCH with a variable-length hop right after UNWIND or WITH ... AS crashes the translator (AttributeError, IndexError)",
+  "title": "OPTIONAL MATCH (or a shortest path) with a variable-length hop right after UNWIND, WITH ... AS or CALL: refused with an UnsupportedFeature error (it was an AttributeError, an IndexError)",
   "witness": "UNWIND [1] AS x OPTIONAL MATCH (n)-[:T*1..2]->(m) RETURN m",
   "note": ""
  },

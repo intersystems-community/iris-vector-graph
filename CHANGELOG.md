@@ -392,6 +392,14 @@ datetime()}]->(b)` and the same under MERGE were refused in 4.6.0 to 4.7.x (and 
 m.v = relationships(p)`) it failed with SQLCODE -29, and `UNWIND $rows AS row MATCH (m {id: row.id}) WITH m, row SET
 m.q = row.t` wrote nothing and said so to no one (`row.t` was read as a stored property of a node `row`). A boolean a
   WITH carried (`WITH n, true AS b SET n.p = b`) was stored as the integer 1.
+- **A comprehension's own variable gives the outer name back.** `WITH 1 AS x RETURN [x IN [1, 2] | x + 1] AS l, x`
+  raised `Undefined variable: x`: the comprehension's `x` was deleted when it ended, taking the outer `x` with it. A
+  list predicate (`any`, `all`, `none`, `single`) and `reduce` did the same.
+- **A write to a name nothing bound is an error.** `MATCH (n:X) SET other.k = 1`, `SET other:L`, `SET other += {...}`
+  and `REMOVE other.k` were accepted and wrote nothing; they raise `Undefined variable: other`, as a DELETE does.
+- **A variable-length path the engine walks, after an UNWIND, WITH or CALL, is a clean refusal.** `UNWIND [1] AS x
+OPTIONAL MATCH (n)-[:T*1..2]->(m)` raised `AttributeError` (and `IndexError` after a leading WITH); it raises an
+  `UnsupportedFeature` error naming the shape, and writes nothing.
 
 ### v4.7.2 (2026-11-29)
 
