@@ -99,3 +99,16 @@ def test_the_chain_stores_live_in_the_ledger_global_so_purge_takes_them():
     for sub in ('"rd"', '"chain"', '"sealed"'):
         assert f"^IVG.Ledger({sub}" in src
     assert "Kill ^IVG.Ledger" in _method(_cls("Ledger"), "PurgeAll")
+
+
+def test_canonical_record_writes_every_text_field_as_a_string():
+    """A relationship's id is stored in the record as a number, and %Set without a type writes that as a JSON number
+    (`"entity_id":1`) while the SQL reader, the changeset schema and every outside recomputation say `"1"`. The digest
+    would then match nothing but the server's own code. Found by the live e2e (chain hash differs from seq 3)."""
+    body = _method(_cls("Ledger"), "CanonicalRecord")
+    for field in ("attr", "entity_id", "entity_kind", "graph", "new", "prior"):
+        lines = [ln for ln in body.splitlines() if f'tObj.%Set("{field}"' in ln]
+        assert lines, field
+        for ln in lines:
+            for call in re.findall(rf'tObj\.%Set\("{field}",[^}}]*', ln):
+                assert '"string")' in call or '"null")' in call, f"{field} is written untyped: {call}"

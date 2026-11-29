@@ -605,20 +605,20 @@ ClassMethod CanonicalRecord(pSeq As %Integer, pOrdinal As %Integer) As %String
         Do tObj.%Set("seq", pSeq, "number")
         Return tObj.%ToJSON()
     }
-    Do tObj.%Set("attr", $ListGet(tRec, 4))
-    Do tObj.%Set("entity_id", $ListGet(tRec, 3))
-    Do tObj.%Set("entity_kind", $ListGet(tRec, 2))
+    Do tObj.%Set("attr", $ListGet(tRec, 4), "string")
+    Do tObj.%Set("entity_id", $ListGet(tRec, 3), "string")
+    Do tObj.%Set("entity_kind", $ListGet(tRec, 2), "string")
     Set tFlags = [], tF = $ListGet(tRec, 8)
     For tI = 1:1:$Length(tF, ",") { If $Piece(tF, ",", tI) '= "" Do tFlags.%Push($Piece(tF, ",", tI)) }
     Do tObj.%Set("flags", tFlags)
     Set tG = $ListGet(tRec, 7)
-    If tG = "" { Do tObj.%Set("graph", "", "null") } Else { Do tObj.%Set("graph", tG) }
+    If tG = "" { Do tObj.%Set("graph", "", "null") } Else { Do tObj.%Set("graph", tG, "string") }
     Set tNew = $ListGet(tRec, 6)
-    If $Extract(tNew) = "N" { Do tObj.%Set("new", "", "null") } Else { Do tObj.%Set("new", $Extract(tNew, 2, *)) }
+    If $Extract(tNew) = "N" { Do tObj.%Set("new", "", "null") } Else { Do tObj.%Set("new", $Extract(tNew, 2, *), "string") }
     Do tObj.%Set("op", $ListGet(tRec, 1))
     Do tObj.%Set("ordinal", pOrdinal, "number")
     Set tPrior = $ListGet(tRec, 5)
-    If $Extract(tPrior) = "N" { Do tObj.%Set("prior", "", "null") } Else { Do tObj.%Set("prior", $Extract(tPrior, 2, *)) }
+    If $Extract(tPrior) = "N" { Do tObj.%Set("prior", "", "null") } Else { Do tObj.%Set("prior", $Extract(tPrior, 2, *), "string") }
     Do tObj.%Set("seq", pSeq, "number")
     Return tObj.%ToJSON()
 }
