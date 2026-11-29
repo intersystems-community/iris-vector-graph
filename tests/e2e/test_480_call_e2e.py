@@ -211,3 +211,56 @@ def test_a_whole_float_computed_into_a_relationship_property_reads_back_a_float(
     _run(e, "MATCH (a:CL {id: 'a1'}), (b:CL {id: 'b1'}) CREATE (a)-[:CW {w: a.k * 1.0, v: a.k + 1, z: 2.0}]->(b)")
     assert ns463.typed(_run(e, "MATCH (:CL {id: 'a1'})-[r:CW]->() RETURN r.w AS w, r.v AS v, r.z AS z")) == [
         [(1.0, "float"), (2, "int"), (2.0, "float")]]
+
+
+# --- 3. a correlated CALL { } subquery: the columns follow the RETURN, the value reads in a WITH, an UNWIND value is a value
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+@pytest.mark.parametrize(
+    "form",
+    ["CALL (a) { MATCH (a)-[:CR]->(m) RETURN count(m) AS c }", "CALL { WITH a MATCH (a)-[:CR]->(m) RETURN count(m) AS c }"],
+)
+def test_a_correlated_aggregate_keeps_the_order_of_the_return(graph, route, form):
+    e = graph[route]
+    r = e.execute_cypher(f"MATCH (a:CL) WHERE a.id STARTS WITH 'a' {form} RETURN a.id, c ORDER BY a.id", {},
+                         raise_on_error=True)
+    assert list(r.columns) == ["a.id", "c"] and r.rows == [["a1", 2], ["a2", 1]]
+    r = e.execute_cypher(f"MATCH (a:CL) WHERE a.id STARTS WITH 'a' {form} RETURN c, a.id ORDER BY a.id", {},
+                         raise_on_error=True)
+    assert list(r.columns) == ["c", "a.id"] and r.rows == [[2, "a1"], [1, "a2"]]
+    r = e.execute_cypher(f"MATCH (a:CL) WHERE a.id STARTS WITH 'a' {form} RETURN a.id AS i, c AS n, a.k AS k "
+                         "ORDER BY i", {}, raise_on_error=True)
+    assert list(r.columns) == ["i", "n", "k"] and r.rows == [["a1", 2, 1], ["a2", 1, 2]]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_a_correlated_aggregate_the_return_does_not_name_is_not_a_column(graph, route):
+    e = graph[route]
+    r = e.execute_cypher("MATCH (a:CL) WHERE a.id STARTS WITH 'a' CALL (a) { MATCH (a)-[:CR]->(m) RETURN count(m) AS c } "
+                         "RETURN a.id ORDER BY a.id", {}, raise_on_error=True)
+    assert list(r.columns) == ["a.id"] and r.rows == [["a1"], ["a2"]]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_a_correlated_aggregate_can_be_filtered_and_ordered_by(graph, route):
+    e = graph[route]
+    assert _run(e, "MATCH (a:CL) CALL (a) { MATCH (a)-[:CR]->(m) RETURN count(m) AS c } WITH a, c WHERE c > 1 "
+                   "RETURN a.id AS id, c") == [["a1", 2]]
+    assert _run(e, "MATCH (a:CL) CALL (a) { MATCH (a)-[:CR]->(m) RETURN count(m) AS c } "
+                   "RETURN a.id AS id ORDER BY c DESC, id LIMIT 3") == [["a1"], ["a2"], ["b1"]]
+    assert _run(e, "MATCH (a:CL) CALL (a) { MATCH (a)-[:CR]->(m) RETURN count(m) AS c } WITH a, c * 10 AS d "
+                   "RETURN a.id AS id, d ORDER BY d DESC, id LIMIT 2") == [["a1", 20], ["a2", 10]]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_a_value_imported_from_an_unwind_is_a_value(engs, route):
+    e = engs[route]
+    assert _run(e, "UNWIND [1, 2] AS x CALL { WITH x RETURN x * 10 AS y } RETURN x, y ORDER BY x") == [
+        [1, 10], [2, 20]]
+    assert _run(e, "UNWIND [1, 2] AS x CALL (x) { RETURN x + 1 AS y } RETURN x, y ORDER BY x") == [[1, 2], [2, 3]]
+    assert _run(e, "UNWIND ['p', 'q'] AS s CALL (s) { RETURN s + '!' AS t } RETURN s, t ORDER BY s") == [
+        ["p", "p!"], ["q", "q!"]]
+    assert _run(e, "WITH 5 AS w CALL (w) { RETURN w + 2 AS y } RETURN w, y") == [[5, 7]]
+    _run(e, "CREATE (:CL {id: 'iv', i: 3})")
+    assert _run(e, "MATCH (a:CL {id: 'iv'}) WITH a.i AS w CALL (w) { RETURN w * 2 AS y } RETURN w, y") == [[3, 6]]

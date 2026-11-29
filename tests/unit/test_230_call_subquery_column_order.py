@@ -1,18 +1,9 @@
-"""`RETURN` column order is not preserved across a `CALL { ... }` subquery.
+"""`RETURN` column order across a correlated `CALL { ... }` subquery (4.8.0).
 
-Pins a known deviation rather than a guarantee (see `docs/KNOWN_ISSUES.md`, "Cypher
-expression semantics"). A correlated `CALL { ... }` whose body returns one aggregate is
-translated into a scalar subquery appended to `context.select_items` at
-`translator.py:6050` — which happens while the `CALL` clause is being translated, before
-the outer `RETURN` clause is looked at. The subquery's column therefore always comes
-first, whatever position it holds in the `RETURN` list.
-
-Values and column names are right; only the order differs, so a caller that maps
-`columns` to `rows` (what `execute_cypher` returns) reads the correct answer. A caller
-that indexes rows positionally against the `RETURN` text does not.
-
-If the projection is ever reordered to follow `RETURN`, this file should fail — that is
-the point. Update it deliberately and drop the KNOWN_ISSUES entry with it.
+A correlated `CALL { ... }` whose body returns one aggregate is a scalar subquery. It used to be appended to the SELECT
+list while the CALL clause was translated, before the outer RETURN was looked at, so its column came first whatever
+position the RETURN gave it (and it came at all when the RETURN did not name it). The subquery is now an expression the
+variable stands for, so each RETURN item takes its own place, and a WITH or WHERE can read it.
 """
 
 from iris_vector_graph.cypher.parser import parse_query
@@ -42,28 +33,35 @@ def _select_list(sql):
     raise AssertionError(f"no top-level FROM in:\n{sql}")
 
 
-def test_the_subquery_column_is_projected_before_the_outer_expression():
+def test_the_subquery_column_is_projected_where_the_return_puts_it():
     result = translate_to_sql(parse_query(CORRELATED_DEGREE), {})
     select_list = _select_list(result.sql)
+    assert select_list.index(" AS p_node_id") < select_list.index(" AS deg"), select_list
 
-    deg_at = select_list.index(" AS deg")
-    node_at = select_list.index(" AS p_node_id")
-    assert deg_at < node_at, (
-        "RETURN names p.node_id first; the CALL aggregate is still projected first "
-        f"(documented deviation):\n{select_list}"
-    )
+
+def test_the_subquery_column_comes_first_when_the_return_says_so():
+    q = CORRELATED_DEGREE.replace("RETURN p.node_id, deg", "RETURN deg, p.node_id")
+    select_list = _select_list(translate_to_sql(parse_query(q), {}).sql)
+    assert select_list.index(" AS deg") < select_list.index(" AS p_node_id"), select_list
 
 
 def test_both_columns_are_present_and_named_from_the_return_clause():
-    """Order aside, nothing is dropped or renamed — that is why this is a deviation."""
     result = translate_to_sql(parse_query(CORRELATED_DEGREE), {})
     assert " AS deg" in result.sql
     assert " AS p_node_id" in result.sql
     assert result.column_name_map.get("p_node_id") == "p.node_id", result.column_name_map
 
 
-def test_the_scalar_subquery_carries_its_own_predicate_parameter():
-    """The relationship type is bound, not inlined — it is the first parameter because
-    the subquery it belongs to is the first thing in the SELECT list."""
+def test_a_return_that_does_not_name_the_subquery_column_does_not_project_it():
+    q = CORRELATED_DEGREE.replace("RETURN p.node_id, deg", "RETURN p.node_id")
+    select_list = _select_list(translate_to_sql(parse_query(q), {}).sql)
+    assert " AS deg" not in select_list and "COUNT" not in select_list, select_list
+
+
+def test_the_scalar_subquery_has_no_parameter_of_its_own_to_misplace():
+    """The subquery's constants are written into it, so the expression can stand wherever the variable is read
+    (a SELECT item, a WHERE, a WITH) without a bound value drifting out of its place."""
     result = translate_to_sql(parse_query(CORRELATED_DEGREE), {})
-    assert result.parameters[0][:2] == ["INTERACTS_WITH", "Protein"], result.parameters
+    flat = [v for group in result.parameters for v in (group if isinstance(group, list) else [group])]
+    assert flat == ["Protein"], result.parameters
+    assert "'INTERACTS_WITH'" in result.sql

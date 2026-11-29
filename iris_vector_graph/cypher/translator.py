@@ -1611,6 +1611,9 @@ class TranslationContext:
 
         # Variables that are scalar (not graph nodes) — skip node expansion in RETURN
         self.scalar_variables: set = set() if parent is None else parent.scalar_variables.copy()
+        # A correlated `CALL { ... RETURN count(x) AS c }` is no column of any table: its variable stands for the
+        # scalar subquery's own SQL, written where the variable is read
+        self.scalar_exprs: Dict[str, str] = {} if parent is None else parent.scalar_exprs.copy()
 
         self.graph_context: Optional[str] = None if parent is None else parent.graph_context
 
@@ -15932,13 +15935,28 @@ def _subquery_correlated_scalar(subquery, inner, child_ctx, context):
                 inner_sql_parts.extend(child_ctx.join_clauses[1:])
     if child_ctx.where_conditions:
         inner_sql_parts.append(f"WHERE {' AND '.join(child_ctx.where_conditions)}")
-    scalar_sql = "\n".join(inner_sql_parts)
-    all_params = child_ctx.select_params + child_ctx.join_params + child_ctx.where_params
-    for p in all_params:
-        context.select_params.append(p)
-    context.select_items.append(f"COALESCE(({scalar_sql}), 0) AS {alias}")
+    # one line: the engine lifts an ORDER BY key into a column by a pattern that stops at a line end
+    scalar_sql = " ".join(inner_sql_parts)
+    # the subquery's constants are written into it (as a lateral one's are), so the expression stands wherever the
+    # variable is read, a SELECT item, a WHERE or a WITH, with no bound value out of its place
+    context.scalar_exprs[alias] = f"COALESCE(({scalar_sql}), 0)"
     context.scalar_variables.add(alias)
     context.variable_aliases[alias] = "scalar"
+
+
+def _subquery_import_variable(child_ctx, context, var):
+    """An imported variable reads in the subquery as it does outside it: a node by its id, and a value (an UNWIND
+    variable, a WITH item, another subquery's count) as that value. The child took the alias only, so an UNWIND
+    variable read as `u0.node_id`, a column its list has not (SQLCODE -29, 4.8.0)."""
+    child_ctx.variable_aliases[var] = context.variable_aliases[var]
+    if var in context.scalar_variables:
+        child_ctx.scalar_variables.add(var)
+    if var in context.scalar_exprs:
+        child_ctx.scalar_exprs[var] = context.scalar_exprs[var]
+    if var in context.variable_types:
+        child_ctx.variable_types[var] = context.variable_types[var]
+    if var in getattr(context, "collected_node_variables", ()):
+        child_ctx.collected_node_variables = set(getattr(child_ctx, "collected_node_variables", ())) | {var}
 
 
 def _subquery_lateral_inline_param(val):
@@ -15959,7 +15977,7 @@ def _subquery_correlated_lateral(subquery, inner, context, metadata):
     child_ctx_lateral.input_params = context.input_params
     child_ctx_lateral._alias_counter = context._alias_counter
     for var in subquery.import_variables:
-        child_ctx_lateral.variable_aliases[var] = context.variable_aliases[var]
+        _subquery_import_variable(child_ctx_lateral, context, var)
 
     child_ctx_lateral.add_join_param = _subquery_lateral_inline_param
     child_ctx_lateral.add_where_param = _subquery_lateral_inline_param
@@ -16026,24 +16044,26 @@ def _subquery_correlated(subquery, inner, context, metadata):
     for var in subquery.import_variables:
         if var not in context.variable_aliases:
             raise ValueError(f"Imported variable '{var}' is not defined in outer scope")
-        child_ctx.variable_aliases[var] = context.variable_aliases[var]
 
+    is_single_scalar = len(inner.return_clause.items) == 1 and isinstance(
+        inner.return_clause.items[0].expression, (ast.AggregationFunction,)
+    )
+    if not is_single_scalar:
+        _subquery_correlated_lateral(subquery, inner, context, metadata)
+        return
+
+    for var in subquery.import_variables:
+        _subquery_import_variable(child_ctx, context, var)
+    child_ctx.add_join_param = _subquery_lateral_inline_param
+    child_ctx.add_where_param = _subquery_lateral_inline_param
+    child_ctx.add_select_param = _subquery_lateral_inline_param
     for part in inner.query_parts:
         for clause in part.clauses:
             if isinstance(clause, ast.MatchClause):
                 translate_match_clause(clause, child_ctx, metadata)
             elif isinstance(clause, ast.WhereClause):
                 translate_where_clause(clause, child_ctx)
-
-    num_return_cols = len(inner.return_clause.items)
-    is_single_scalar = num_return_cols == 1 and isinstance(
-        inner.return_clause.items[0].expression, (ast.AggregationFunction,)
-    )
-
-    if is_single_scalar:
-        _subquery_correlated_scalar(subquery, inner, child_ctx, context)
-    else:
-        _subquery_correlated_lateral(subquery, inner, context, metadata)
+    _subquery_correlated_scalar(subquery, inner, child_ctx, context)
 
 
 def _subquery_uncorrelated(subquery, inner, context, metadata):
@@ -25814,6 +25834,8 @@ def _expr_variable(expr, context, segment):
     if expr.name in context.scalar_variables:
         if alias.startswith("Stage"):
             return f"{alias}.{_safe_alias(expr.name)}"
+        if alias == "scalar" and expr.name in context.scalar_exprs:
+            return f"({context.scalar_exprs[expr.name]})"
         if alias == "scalar" or alias in _PROC_CTE_ALIASES:
             return expr.name
         return f"{alias}.{_safe_alias(expr.name)}"
@@ -32733,6 +32755,12 @@ def translate_return_clause(ret, context):
                     context._return_alias_map[prefix] = var_name
                 continue
             if alias_name == "scalar":
+                # a correlated CALL subquery's value: the expression is projected here, where the RETURN puts it
+                col = translate_expression(item.expression, context, segment="select")
+                context.select_items.append(f"{col} AS {_safe_alias(item.alias or var_name)}")
+                context.optional_null_row_items.append("NULL")
+                if has_agg:
+                    context.group_by_items.append(col)
                 continue
             # A WITH alias of `nodes(p)` holds node ids; return the nodes themselves.
             if is_scalar and getattr(context, "path_elem_lists", {}).get(var_name) == "node":

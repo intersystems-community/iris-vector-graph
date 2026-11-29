@@ -471,6 +471,12 @@ neighbor CALL ivg.neighbors('b') YIELD neighbor AS nb2 RETURN neighbor, nb2` rai
   list a row holds takes only a step of the form `acc + <expression of x>`; any other raises `UnsupportedFeature`.
 - **A whole float computed into a relationship property stays a float.** `CREATE (a)-[:T {w: a.k * 1.0}]->(b)` stored
   3.0 as the number 3, which `r.w` read back as the integer 3; it reads back 3.0, as a literal 2.0 did.
+- **A correlated `CALL { ... }` subquery's aggregate takes the place the `RETURN` gives it.** `MATCH (a) CALL { WITH a
+MATCH (a)-[:R]->(q) RETURN count(q) AS deg } RETURN a.id, deg` answered the columns `['deg', 'id']`, and a `RETURN`
+  that did not name `deg` answered it anyway; the columns follow the `RETURN`, and the value can be read in a `WITH`,
+  a `WHERE` and an `ORDER BY` (a `WITH a, deg WHERE deg > 1` was invalid SQL).
+- **A value imported into a `CALL { WITH x ... }` or `CALL (x) { ... }` is a value.** `UNWIND [1, 2] AS x CALL { WITH x
+RETURN x * 10 AS y } RETURN x, y` failed with SQLCODE -29, because an `UNWIND` variable read as a node's `node_id`.
 
 ### v4.7.2 (2026-11-29)
 

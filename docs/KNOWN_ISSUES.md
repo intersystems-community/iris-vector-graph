@@ -65,26 +65,15 @@ rows
 # → [['', 'bos'], ['trips', 'bos']]
 ```
 
-### A `CALL { ... }` subquery's column comes first, whatever `RETURN` says
+### A product of a constant `WITH` value inside a `CALL { }` answers null
 
-- **Symptom:** in `... CALL { WITH a ... RETURN count(q) AS deg } RETURN a.node_id AS id, deg` the result's columns are
-  `['deg', 'id']`. `CALL (a) { ... }` (4.8.0) is the same subquery and answers the same order.
-- **Versions:** all 4.x (a deliberate deviation).
-- **Workaround:** read rows by column name, not by position.
-- **Check:** `result["columns"]`.
-
-```python
-for n in ("co1", "co2", "co3"):
-    engine.create_node(n, labels=["CO"])
-engine.create_edge("co1", "R", "co2")
-engine.create_edge("co1", "R", "co3")
-r = engine.execute_cypher(
-    "MATCH (a:CO {id: 'co1'}) CALL { WITH a MATCH (a)-[:R]->(q) RETURN count(q) AS deg } "
-    "RETURN a.node_id AS id, deg"
-)
-[dict(zip(r["columns"], row)) for row in r["rows"]]
-# → [{'id': 'co1', 'deg': 2}]
-```
+- **Symptom:** `WITH 5 AS w CALL (w) { RETURN w * 2 AS y } RETURN w, y` answers `[[5, None]]`; `w + 2` answers 7, and
+  `MATCH (a) WITH a.i AS w CALL (w) { RETURN w * 2 AS y } RETURN w, y` answers the product.
+- **Cause:** IRIS (2026.3) answers null for the `CASE` that guards a `*` when the lateral subquery reads a column of a
+  CTE that is a constant; the same SQL outside the lateral subquery, and with a column read from a node, answers.
+- **Versions:** 4.8.0.
+- **Workaround:** compute the product outside the subquery, or import a value read from the graph or a parameter.
+- **Check:** `RETURN w, y` has a `None` in `y`.
 
 ### A relationship property computed from a node the same clause creates is refused
 
