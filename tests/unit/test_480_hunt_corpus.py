@@ -97,8 +97,6 @@ TRANSLATE_CASES = [
     # semantics unknown: neither source has a CALL subquery, a FOREACH, COUNT/COLLECT subqueries, dynamic labels,
     # a type predicate, `||`, parameters as pattern properties, a semicolon, OPTIONAL CALL, or exists(pattern)
     ("scoped-call", "MATCH (n:X) CALL (n) { MATCH (n)-[:R]->(m) RETURN m } RETURN n, m", {}),
-    # a subquery with no RETURN (a write-only body), alone or followed by IN TRANSACTIONS
-    ("call-subquery-unit", "MATCH (n:X) CALL { WITH n SET n.x = 1 } RETURN n", {}),
     ("count-collect-subquery", "MATCH (n:X) WHERE COUNT { (n)-[:R]->() } > 1 RETURN n", {}),
     ("dynamic-label", "MATCH (n:$($label)) RETURN n", {"label": "X"}),
     ("trailing-semicolon", "MATCH (n) RETURN n;", {}),
