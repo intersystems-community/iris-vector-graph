@@ -396,6 +396,54 @@ replays to that revision and compares:
 `report.ok` needs the chain intact, the store equal and no `mismatch`. A report counts the roots checked, `redacted` and
 `not_recorded` separately, so a reader sees how much of the history the roots cover.
 
+### What a redaction accounts for
+
+The chain cannot tell a redaction from an edit: a tombstone keeps the digest of the record it replaced, so a record
+replaced by a tombstone with that digest leaves every chain hash as it was, whoever replaced it. What tells them apart
+is the revision the redaction commits, which is chained like any other. For each revision the redaction tombstoned
+records of, it holds one record: `op` `redact`, entity kind `revision`, entity id the seq, `new` the number of records
+tombstoned (with no attribute; the note of the previous section has the attribute `state_root`).
+
+`verify()` holds the tombstones the history contains to those accounts, in the same pass as the replay, and reports the
+result as `report.redactions`:
+
+| Finding                        | Meaning                                                                                                  |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------- |
+| `tombstone_unaccounted`        | a revision holds more tombstones than the redactions that name it say they wrote (none, for most edits)  |
+| `redaction_undone`             | a redaction says it tombstoned more records of a revision than are tombstones now: a record was put back |
+| `redaction_names_future`       | a redaction names a revision that is not before it                                                       |
+| `redaction_account_unreadable` | an account whose count or seq is not a number                                                            |
+
+Each names the `seq`, the record ordinal where there is one, and the number found and the number the accounts give.
+`report.ok` needs `report.redactions.ok`. An erasure with no redaction after it (live rows gone, records intact)
+tombstones nothing, so it has nothing to account for.
+
+### What stays append-only, and what does not
+
+Nothing in IVG edits, reorders or deletes a revision or a record. A revision row is refused an `UPDATE` (the one
+exception is the redaction's clearing of the four free-text columns, and only for a revision the redaction tombstoned
+records of), a `DELETE` and an object save or delete; a record is held in a global, has no SQL write path, and is written
+by the commit and the redaction only. The chain hash and the record digests are written by the commit and the seal only,
+and a redaction leaves every one of them as it was. The tests pin each writer by name
+(`tests/unit/test_480_append_only_sources.py`) and attempt each path against a live ledger
+(`tests/e2e/test_480_append_e2e.py`).
+
+Three things are outside that guarantee, and the chain finds them rather than prevents them:
+
+- **An administrator's edit.** `UPDATE %NOTRIGGER`, `DELETE %NOTRIGGER`, a direct write to `^IVG.Ledger` and a row
+  `INSERT` (an insert beyond the head, or a gap) are not refused by IVG; `verify()` names the revision, record and kind
+  of each. `Graph.KG.Ledger.PurgeAll` is the test and admin reset: it removes the whole ledger, and no IVG interface
+  calls it.
+- **A chain removed whole.** A ledger whose chain entries are all gone looks like one written before 4.8.0, and a seal
+  then computes a chain over the records as they are. `verify()` reports the sealed span (`sealed_through`,
+  `original_from`), and an anchor kept outside IVG (`ledger.anchor()`) finds it (`anchor_hash_differs`). A chain that
+  lost only some entries is different: if the head's entry is missing while the ledger records that it had a chain,
+  the ledger is **damaged, not unsealed**, and a commit, a seal and a redaction refuse it, writing nothing.
+- **A restored backup.** An older copy of the ledger restored over a newer one is a shorter chain; an anchor held
+  outside IVG reports it (`anchor_beyond_head`). `restore_snapshot` itself refuses an archive that carries a ledger when
+  the ledger it would overwrite has revisions (`LedgerHistoryExistsError`, before anything is erased); a restore into a
+  database whose ledger is empty is unchanged.
+
 ### What the chain does not cover
 
 The root and the chain cover graph content and the facts a redaction leaves in place. A revision's free text (message,

@@ -1236,6 +1236,23 @@ A ledger written before 4.8.0 has no chain, so `verify()` reports `chain.status 
 (or the first commit or redaction, which seals it in the same transaction) adds one revision of kind `seal` that
 computes the hashes of the revisions already there. The chain is original from the seal on; `report.chain.sealed_through`
 and `report.chain.original_from` say which span was hashed after the fact. A redaction (ADR-0013) changes no chain hash.
+A ledger that has had a chain and has lost its head's entry is damaged, not unsealed: `verify()` reports
+`missing_chain_hash`, and `commit`, `seal` and `redact` refuse it (`LedgerInconsistencyError`) and write nothing, because
+a seal would compute a chain over the records as they are and vouch for them.
+
+The history is append-only: no IVG interface edits, reorders or deletes a revision or a record (an `UPDATE`, a `DELETE`
+and an object save or delete of a revision are refused), and the one exception is a redaction. A redaction changes no
+chain hash and no record digest; it clears the free text (message, source, correlation id, idempotency key) of the
+revisions it touched, and its own revision holds one record per touched revision, naming the seq and how many records
+were tombstoned. A tombstone keeps its record's digest, so the chain cannot see one that no redaction wrote; `verify()`
+holds each to those records and reports `report.redactions` (`ok`, `failures`, `tombstones`, `redaction_revisions`), which
+`report.ok` needs. After a redaction `verify()` says the chain is intact and the store equal, and lists in
+`report.roots.redacted` the revisions whose recorded root can no longer be recomputed: they are still covered by the chain,
+so they are proven unaltered, and they are neither a pass nor a failure. The redaction revision records them too. What
+IVG does not prevent but the chain finds (an administrator's `%NOTRIGGER` edit, a row inserted by SQL) is listed in
+[docs/ledger-state-root.md](ledger-state-root.md). `restore_snapshot` refuses an archive that carries a ledger when the
+database's own ledger has revisions (`LedgerHistoryExistsError`), because the restore writes the archive's records over
+the ones there.
 `verify()` raises `LedgerVerificationReadError` when it cannot read something it needs; it never reports `'equal'` for a
 read that failed. The state root of a revision (`engine.ledger.state_root(revision_id)`) is a published construction you
 can recompute from an export file without IVG: [docs/ledger-state-root.md](ledger-state-root.md).
