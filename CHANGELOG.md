@@ -400,6 +400,14 @@ m.q = row.t` wrote nothing and said so to no one (`row.t` was read as a stored p
 - **A variable-length path the engine walks, after an UNWIND, WITH or CALL, is a clean refusal.** `UNWIND [1] AS x
 OPTIONAL MATCH (n)-[:T*1..2]->(m)` raised `AttributeError` (and `IndexError` after a leading WITH); it raises an
   `UnsupportedFeature` error naming the shape, and writes nothing.
+- **A property map in an `EXISTS` pattern narrows the match.** `MATCH (n:X) WHERE EXISTS { (n)-->(:Y {k: 1}) }`
+  answered for any `Y`, as `(n)-[:T {w: 1}]->()` did for any relationship, and `(n {k: 1})-->()` for any `n`; an
+  unnamed `(:Y)` beside a `WHERE` lost its label. Each map is a condition on the subquery's row now (a node's through
+  its property rows, a relationship's through its qualifiers). `RETURN EXISTS { ... } AS e` answered NULL; it answers
+  true or false.
+- **A `SKIP` or `LIMIT` in an `EXISTS` subquery's `RETURN` is no longer ignored.** `EXISTS { MATCH (n)-->(m) RETURN m
+SKIP 2 }` was true for a node with one neighbour. `SKIP 0` and a positive integer `LIMIT`, which cannot change
+  whether the subquery has a row, are read past; any other `SKIP` or `LIMIT` raises `UnsupportedFeature`.
 
 ### v4.7.2 (2026-11-29)
 

@@ -119,6 +119,30 @@ s * 2` raise `UndefinedVariable: Variable 's' not defined` and write nothing. Th
   second statement `UNWIND $rows AS row MATCH (m:L {id: row.id}) WITH m, row SET m.q = row.t`.
 - **Check:** `MATCH (m:L) RETURN m.q`.
 
+### A second `CALL`, and a `CALL` after a `MATCH`, fail
+
+- **Symptom:** `CALL ivg.neighbors('a') YIELD neighbor CALL ivg.neighbors('b') YIELD neighbor AS nb2 RETURN neighbor,
+nb2` raises `Undefined variable: neighbor`; `MATCH (n:X) CALL ivg.neighbors('a') YIELD neighbor RETURN n.id, neighbor`
+  fails with SQLCODE -29 (or -23 with a `WITH n, neighbor` after it), and `MATCH (n:X) CALL ivg.neighbors(n.id)` says
+  the argument must be a literal or parameter. `CALL db.labels() YIELD label CALL db.relationshipTypes() ...` says a
+  second call is not supported. Each raises; none returns a wrong row.
+- **Cause:** a procedure becomes one CTE named for the procedure (`Neighbors`), yielded names are registered against
+  it, and `YIELD x AS y` keeps the procedure's own name. Only a `CALL` that opens the query adds the CTE to the
+  statement's `FROM`; a second call of the same procedure would reuse the CTE's name.
+- **Versions:** all.
+- **Workaround:** run the second call as its own statement and join the rows in Python, or put the first call's
+  literal argument in the second statement's `$parameter`.
+- **Check:** the statement raises.
+
+### `EXISTS (...)` with several patterns refuses a property map
+
+- **Symptom:** `EXISTS { (a)-->(b), (b)-->(c {k: 1}) }` raises "does not support a property map on a node: use WHERE".
+- **Cause:** the several-pattern form builds one subquery over every pattern and does not apply a map (a single pattern
+  does, 4.8.0).
+- **Versions:** 4.8.0.
+- **Workaround:** `EXISTS { (a)-->(b), (b)-->(c) WHERE c.k = 1 }`.
+- **Check:** the statement raises.
+
 ### `MERGE ... ON CREATE SET n = {...}` and `ON MATCH SET n = {...}` on a node are refused
 
 - **Symptom:** `MERGE (n:L {k: 1}) ON MATCH SET n = {k: 1, z: 2}` raises `SyntaxError` ("MERGE ... SET n = {...} on a

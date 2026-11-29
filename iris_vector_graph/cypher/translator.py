@@ -18526,6 +18526,7 @@ def _mpt_exists_one_expansion(nodes, rels, context) -> str:
     import dataclasses
 
     child_ctx = TranslationContext()
+    child_ctx.select_params_as_where = True
     child_ctx.input_params = context.input_params
     child_ctx._alias_counter = context._alias_counter
     child_ctx.variable_aliases = dict(context.variable_aliases)
@@ -18536,7 +18537,7 @@ def _mpt_exists_one_expansion(nodes, rels, context) -> str:
     for i, node in enumerate(nodes):
         if node is not None and not node.variable:
             interior = 0 < i < len(nodes) - 1
-            if interior or node.labels:
+            if interior or node.labels or node.properties:
                 node = dataclasses.replace(node, variable=f"__mpt_anon{i}")
         named.append(node)
 
@@ -18567,7 +18568,10 @@ def _mpt_exists_one_expansion(nodes, rels, context) -> str:
         edge_alias = child_ctx.next_alias("ex")
         sub_froms.append(f"{_table('rdf_edges')} {edge_alias}")
         sub_wheres.extend(_exists_edge_conds(rel, left_node, right_node, edge_alias, child_ctx))
+        sub_wheres.extend(_exists_rel_prop_conds(rel, edge_alias, child_ctx))
         edge_aliases.append(edge_alias)
+    for node in named:
+        sub_wheres.extend(_exists_node_prop_conds(node, child_ctx))
     for i, a in enumerate(edge_aliases):
         for b in edge_aliases[i + 1 :]:
             sub_wheres.append(f"{a}.edge_id <> {b}.edge_id")
@@ -18598,6 +18602,56 @@ def _register_unbound_node(node, child_ctx, sub_froms, sub_wheres):
             f"{lbl_alias}.s = {node_alias}.node_id"
             f" AND {lbl_alias}.label = {child_ctx.add_where_param(lbl)}"
         )
+
+
+def _exists_node_prop_conds(node, child_ctx) -> list:
+    """The conditions a node's `{k: v}` map adds inside an EXISTS pattern (4.8.0: the map was ignored, so
+    `EXISTS { (n)-->(:Y {k: 1}) }` answered for any `Y`). The node is registered (or bound) in `child_ctx`; the key
+    parameter is added before the value's, as the SQL reads them."""
+    if node is None or not node.variable or not node.properties:
+        return []
+    alias = child_ctx.variable_aliases.get(node.variable)
+    if alias is None:
+        return []
+    ref = _bound_node_id_ref(alias, node.variable)
+    conds = []
+    for k, v in node.properties.items():
+        if _is_node_id_key(k, v):
+            conds.append(f"{ref} = {_prop_value_sql(v, child_ctx)}")
+            continue
+        key_sql = child_ctx.add_where_param(k)
+        p_alias = child_ctx.next_alias("p")
+        val_sql = _prop_value_sql(v, child_ctx)
+        conds.append(
+            f"EXISTS (SELECT 1 FROM {_table('rdf_props')} {p_alias} WHERE {p_alias}.s = {ref}"
+            f' AND {p_alias}."key" = {key_sql} AND {_prop_eq_sql(f"{p_alias}.val", v, val_sql, child_ctx)})'
+        )
+    return conds
+
+
+def _exists_rel_prop_conds(rel, edge_alias, child_ctx) -> list:
+    """The conditions a relationship's `{k: v}` map adds inside an EXISTS pattern: MATCH's own, on the edge's
+    qualifiers, taken out of the context's list so they sit where the subquery reads them."""
+    if rel is None or not rel.properties:
+        return []
+    before = len(child_ctx.where_conditions)
+    _trp_apply_rel_inline_props(rel, edge_alias, child_ctx)
+    new = child_ctx.where_conditions[before:]
+    del child_ctx.where_conditions[before:]
+    return new
+
+
+def _exists_name_pattern_nodes(nodes, prefix) -> list:
+    """The pattern's nodes, each one nobody named that carries a label or a map given a name of its own, so the
+    subquery has a row to hold the label and the map against (an unnamed `(:Y)` was dropped, label and all)."""
+    import dataclasses
+
+    out = []
+    for i, node in enumerate(nodes):
+        if node is not None and not node.variable and (node.labels or node.properties):
+            node = dataclasses.replace(node, variable=f"__{prefix}{i}")
+        out.append(node)
+    return out
 
 
 def _bind_exists_rel_variable(rel, edge_alias, child_ctx) -> None:
@@ -18747,19 +18801,23 @@ def _boolean_expr_exists(expr, context) -> Optional[str]:
                     sub_froms = []
                     sub_wheres = []
                     # Register unbound nodes
-                    for node in pat.nodes:
+                    count_nodes = _exists_name_pattern_nodes(pat.nodes, "exists_anon")
+                    for node in count_nodes:
                         _register_unbound_node(node, child_ctx, sub_froms, sub_wheres)
                     # Add edge conditions for each relationship
                     for i, rel in enumerate(pat.relationships):
-                        left_node = pat.nodes[i] if i < len(pat.nodes) else None
-                        right_node = pat.nodes[i + 1] if i + 1 < len(pat.nodes) else None
+                        left_node = count_nodes[i] if i < len(count_nodes) else None
+                        right_node = count_nodes[i + 1] if i + 1 < len(count_nodes) else None
                         edge_alias = child_ctx.next_alias("ex")
                         sub_froms.append(f"{_table('rdf_edges')} {edge_alias}")
                         conds = _exists_edge_conds(
                             rel, left_node, right_node, edge_alias, child_ctx
                         )
                         sub_wheres.extend(conds)
+                        sub_wheres.extend(_exists_rel_prop_conds(rel, edge_alias, child_ctx))
                         _bind_exists_rel_variable(rel, edge_alias, child_ctx)
+                    for node in count_nodes:
+                        sub_wheres.extend(_exists_node_prop_conds(node, child_ctx))
                     if expr.where_condition:
                         wc_sql = translate_boolean_expression(expr.where_condition, child_ctx)
                         _absorb_child_joins(child_ctx, context, sub_froms, sub_wheres)
@@ -18795,7 +18853,8 @@ def _boolean_expr_exists(expr, context) -> Optional[str]:
         sub_wheres = []
 
         # Register all unbound nodes first so _exists_edge_conds can resolve them
-        for node in pat.nodes:
+        pat_nodes = _exists_name_pattern_nodes(pat.nodes, "exists_anon")
+        for node in pat_nodes:
             if node and node.variable and node.labels and node.variable in context.variable_aliases:
                 # A label on an already-bound node narrows it: (a)-[:T]->(b:Label).
                 _bound_ref = _bound_node_id_ref(context.variable_aliases[node.variable], node.variable)
@@ -18808,13 +18867,16 @@ def _boolean_expr_exists(expr, context) -> Optional[str]:
 
         # Add one rdf_edges row per relationship and connect to the surrounding nodes
         for i, rel in enumerate(pat.relationships):
-            left_node = pat.nodes[i] if i < len(pat.nodes) else None
-            right_node = pat.nodes[i + 1] if i + 1 < len(pat.nodes) else None
+            left_node = pat_nodes[i] if i < len(pat_nodes) else None
+            right_node = pat_nodes[i + 1] if i + 1 < len(pat_nodes) else None
             edge_alias = child_ctx.next_alias("ex")
             sub_froms.append(f"{_table('rdf_edges')} {edge_alias}")
             conds = _exists_edge_conds(rel, left_node, right_node, edge_alias, child_ctx)
             sub_wheres.extend(conds)
+            sub_wheres.extend(_exists_rel_prop_conds(rel, edge_alias, child_ctx))
             _bind_exists_rel_variable(rel, edge_alias, child_ctx)
+        for node in pat_nodes:
+            sub_wheres.extend(_exists_node_prop_conds(node, child_ctx))
 
         if expr.where_condition:
             where_sql = translate_boolean_expression(expr.where_condition, child_ctx)
@@ -18844,6 +18906,8 @@ def _boolean_expr_exists(expr, context) -> Optional[str]:
         # Register any unbound node variables from the pattern
         for node in pat.nodes:
             _register_unbound_node(node, child_ctx, sub_froms, sub_wheres)
+        for node in pat.nodes:
+            sub_wheres.extend(_exists_node_prop_conds(node, child_ctx))
         # Translate the WHERE condition in the child scope
         where_sql = translate_boolean_expression(expr.where_condition, child_ctx)
         _absorb_child_joins(child_ctx, context, sub_froms, sub_wheres)
@@ -31302,7 +31366,8 @@ def translate_expression(expr, context, segment="select") -> str:
         return _expr_aggregation(expr, context, segment)
     if isinstance(expr, ast.FunctionCall):
         return _expr_function_call(expr, context, segment)
-    if isinstance(expr, ast.BooleanExpression):
+    if isinstance(expr, (ast.BooleanExpression, ast.ExistsExpression)):
+        # an EXISTS { ... } as a value (`RETURN EXISTS { ... } AS e`) answered NULL: it falls to the predicate's 1 / 0
         return _expr_boolean(expr, context, segment)
     if isinstance(expr, ast.LabelPredicate):
         alias = context.variable_aliases.get(expr.variable)

@@ -196,34 +196,6 @@
   "note": ""
  },
  {
-  "id": "comprehension-variable-shadowing",
-  "kind": "root-cause",
-  "classification": "translator crash",
-  "rank": 26,
-  "stage": "TRANS",
-  "message": "^'\\w+'$",
-  "query": null,
-  "tier": null,
-  "ext": false,
-  "title": "A comprehension or quantifier variable that reuses the name of one in an enclosing comprehension raises KeyError: `[x IN l | [x IN range(1, 3) | x]]`",
-  "witness": "RETURN [x IN [1, 2, 3] | [x IN range(1, 3) | x]] AS v",
-  "note": ""
- },
- {
-  "id": "comprehension-variable-same-as-alias",
-  "kind": "root-cause",
-  "classification": "unknown-variable-or-type-conflict",
-  "rank": 27,
-  "stage": "TRANS",
-  "message": "Undefined variable: x",
-  "query": "\\bUNWIND\\b.*\\b(\\w+)\\b.*\\bAS \\1\\b",
-  "tier": null,
-  "ext": false,
-  "title": "UNWIND [x IN list | x] AS x: the alias named like the comprehension variable",
-  "witness": "UNWIND [x IN range(1, 3) | x] AS x RETURN x",
-  "note": ""
- },
- {
   "id": "unpredictable-toboolean-in-comprehension",
   "kind": "root-cause",
   "classification": "translator crash",

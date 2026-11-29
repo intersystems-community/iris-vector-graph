@@ -99,16 +99,6 @@ ROOT_CAUSES = [
         "UNWIND [1] AS x CREATE (n) UNWIND range(0, 2) AS s RETURN s",
     ),
     (
-        "comprehension-variable-shadowing",
-        "translator crash",
-        "RETURN [x IN [1, 2, 3] | [x IN range(1, 3) | x]] AS v",
-    ),
-    (
-        "comprehension-variable-same-as-alias",
-        "unknown-variable-or-type-conflict",
-        "UNWIND [x IN range(1, 3) | x] AS x RETURN x",
-    ),
-    (
         "unpredictable-toboolean-in-comprehension",
         "translator crash",
         "RETURN [x IN [1, 2] | toBoolean('true')] AS v",

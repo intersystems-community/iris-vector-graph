@@ -340,3 +340,65 @@ def test_a_write_after_a_with_that_reads_a_changed_label_is_refused_and_writes_n
         _run(e, "MATCH (n:SC) SET n:SCX WITH n WHERE n:SCX CREATE (n)-[:SCT]->(:SCY {id: 'y'})")
     assert _run(e, "MATCH (n:SCX) RETURN count(n)") == [[0]]
     assert _run(e, "MATCH (n:SCY) RETURN count(n)") == [[0]]
+
+
+# --- 10 (iii). a property map in an EXISTS pattern narrows the match --------------------------------------------------
+
+
+def _ids(e, q, params=None):
+    return [r[0] for r in _run(e, q, params)]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_an_exists_pattern_applies_its_node_and_relationship_maps(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (a:SC {id: 'n1'}), (b:SC {id: 'n2'}), (a)-[:SCT {w: 1}]->(:SCY {k: 1}), "
+            "(b)-[:SCT {w: 2}]->(:SCY {k: 2}), (b)-[:SCT {w: 3}]->(:SCY {k: 3})")
+    pick = "MATCH (n:SC) WHERE {} RETURN n.id ORDER BY n.id"
+    # a node map, unnamed and named, with and without a label
+    assert _ids(e, pick.format("EXISTS { (n)-[:SCT]->(:SCY {k: 1}) }")) == ["n1"]
+    assert _ids(e, pick.format("EXISTS { (n)-[:SCT]->(y {k: 1}) }")) == ["n1"]
+    assert _ids(e, pick.format("EXISTS { (n)-[:SCT]->(y:SCY {k: 3}) }")) == ["n2"]
+    assert _ids(e, pick.format("EXISTS { (n)-[:SCT]->(:SCY {k: 9}) }")) == []
+    assert _ids(e, pick.format("NOT EXISTS { (n)-[:SCT]->(:SCY {k: 1}) }")) == ["n2"]
+    assert _ids(e, pick.format("EXISTS { (n)-[:SCT]->(:SCY {k: $v}) }"), {"v": 2}) == ["n2"]
+    # a map and a WHERE together
+    assert _ids(e, pick.format("EXISTS { (n)-[:SCT]->(y:SCY {k: 3}) WHERE y.k > 2 }")) == ["n2"]
+    assert _ids(e, pick.format("EXISTS { (n)-[:SCT]->(y:SCY {k: 1}) WHERE y.k > 2 }")) == []
+    # a relationship's map, and the bound node's own map
+    assert _ids(e, pick.format("EXISTS { (n)-[r:SCT {w: 1}]->(:SCY) }")) == ["n1"]
+    assert _ids(e, pick.format("EXISTS { (n)-[:SCT {w: 3}]->() }")) == ["n2"]
+    assert _ids(e, pick.format("EXISTS { (n)-[:SCT {zz: 1}]->(:SCY) }")) == []
+    assert _ids(e, pick.format("EXISTS { (n {id: 'n2'})-[:SCT]->() }")) == ["n2"]
+    # the same pattern as a value
+    assert _run(e, "MATCH (n:SC) RETURN n.id, EXISTS { (n)-[:SCT]->(:SCY {k: 1}) } AS e ORDER BY n.id") == [
+        ["n1", True], ["n2", False]]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_a_skip_or_limit_in_an_exists_is_refused_or_changes_nothing(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (a:SC {id: 'n1'}), (b:SC {id: 'n2'}), (a)-[:SCT]->(:SCY {k: 1}), (b)-[:SCT]->(:SCY {k: 2}), "
+            "(b)-[:SCT]->(:SCY {k: 3})")
+    for tail in ("SKIP 1", "LIMIT 0", "SKIP 0 + 1"):
+        with pytest.raises(Exception, match="SKIP or LIMIT"):
+            _run(e, f"MATCH (n:SC) WHERE EXISTS {{ MATCH (n)-->(m) RETURN m {tail} }} RETURN n.id")
+    for tail in ("SKIP 0", "LIMIT 1", "ORDER BY m.k DESC SKIP 0 LIMIT 2"):
+        assert _ids(e, f"MATCH (n:SC) WHERE EXISTS {{ MATCH (n)-->(m) RETURN m {tail} }} RETURN n.id ORDER BY n.id") == [
+            "n1", "n2"]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_rand_in_a_skip_or_limit_is_drawn_for_each_run(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (:SCY {k: 1}), (:SCY {k: 2}), (:SCY {k: 3}), (:SCY {k: 4})")
+    counts = {len(_run(e, "MATCH (n:SCY) RETURN n.k ORDER BY n.k LIMIT toInteger(rand() * 4)")) for _ in range(25)}
+    assert len(counts) > 1 and counts <= {0, 1, 2, 3}, counts
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_an_exists_unnamed_labelled_node_keeps_its_label_beside_a_where(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (a:SC {id: 'n1'}), (b:SC {id: 'n2'}), (a)-[:SCT]->(:SCY {k: 1}), (b)-[:SCT]->(:SCX {k: 1})")
+    q = "MATCH (n:SC) WHERE EXISTS { (n)-[:SCT]->(:SCY) WHERE n:SC } RETURN n.id ORDER BY n.id"
+    assert _ids(e, q) == ["n1"]

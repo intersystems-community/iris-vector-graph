@@ -477,3 +477,70 @@ def test_a_stage_value_is_a_json_leaf_in_the_qualifiers():
 def test_a_dropped_name_is_undefined_not_a_stale_node():
     with pytest.raises((SyntaxError, CypherParseError), match="n"):
         tr("MATCH (n:X) WITH n.id AS i RETURN n")
+
+
+# --- 10 (iii). a property map in an EXISTS pattern narrows the match ----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "query, needle",
+    [
+        # a node's map, unnamed or named, in each EXISTS form
+        ("MATCH (n:SC) WHERE EXISTS { (n)-[:T]->(:Y {k: 1}) } RETURN n.id", '."key" ='),
+        ("MATCH (n:SC) WHERE EXISTS { (n)-[:T]->(y {k: 1}) } RETURN n.id", '."key" ='),
+        ("MATCH (n:SC) WHERE EXISTS { (n)-[:T]->(y:Y {k: 1}) WHERE y:Y } RETURN n.id", '."key" ='),
+        ("MATCH (n:SC) WHERE NOT EXISTS { (n)-[:T]->(:Y {k: $v}) } RETURN n.id", '."key" ='),
+        ("MATCH (n:SC) WHERE EXISTS { (n)-[:T]->(:Y {id: 'a'}) } RETURN n.id", "'a'"),
+        # the bound node's own map
+        ("MATCH (n:SC) WHERE EXISTS { (n {k: 1})-[:T]->() } RETURN n.id", '."key" ='),
+        # a relationship's map
+        ("MATCH (n:SC) WHERE EXISTS { (n)-[r:T {w: 1}]->(:Y) } RETURN n.id", "qualifiers"),
+        ("MATCH (n:SC) WHERE EXISTS { (n)-[:T {w: 1}]->() } RETURN n.id", "qualifiers"),
+        ("MATCH (n:SC) WHERE EXISTS { (n)-[:T {w: 1}]->() WHERE n:SC } RETURN n.id", "qualifiers"),
+        ("MATCH (n:SC) RETURN EXISTS { (n)-[:T]->(:Y {k: 1}) } AS e", '."key" ='),
+    ],
+)
+def test_an_exists_pattern_applies_its_property_map(query, needle):
+    sql = one_sql(query, {"v": 1})
+    inside = sql.split("EXISTS (", 1)[1]  # the MATCH's own property joins sit outside the subquery
+    assert needle in inside, sql
+    arity_ok(query, {"v": 1})
+
+
+# --- 10 (iv). SKIP and LIMIT inside an EXISTS subquery: a no-op, or a refusal ---------------------------------------
+
+
+@pytest.mark.parametrize(
+    "tail",
+    ["SKIP 1", "SKIP 2", "LIMIT 0", "SKIP $s", "LIMIT $l", "SKIP 1 LIMIT 1", "LIMIT 1 + 0", "SKIP 0 + 1"],
+)
+def test_a_skip_or_limit_in_an_exists_that_could_change_the_answer_is_refused(tail):
+    # read past and ignored, `EXISTS { MATCH (n)-->(m) RETURN m SKIP 2 }` was true for a node with one neighbour
+    q = f"MATCH (n:SC) WHERE EXISTS {{ MATCH (n)-->(m) RETURN m {tail} }} RETURN n.id"
+    with pytest.raises((SyntaxError, CypherParseError), match="SKIP or LIMIT"):
+        tr(q, {"s": 1, "l": 1})
+
+
+@pytest.mark.parametrize(
+    "tail",
+    ["", "SKIP 0", "LIMIT 1", "LIMIT 5", "ORDER BY m.k", "ORDER BY m.k DESC SKIP 0 LIMIT 3", "SKIP 0 LIMIT 1"],
+)
+def test_a_skip_or_limit_in_an_exists_that_cannot_change_the_answer_is_read_past(tail):
+    q = f"MATCH (n:SC) WHERE EXISTS {{ MATCH (n)-->(m) RETURN m {tail} }} RETURN n.id"
+    assert "EXISTS (SELECT 1" in one_sql(q)
+
+
+# --- 10 (vi). rand() in a SKIP / LIMIT is read once per run, not once per parse ----------------------------------------
+
+
+def test_rand_in_a_limit_is_drawn_again_for_each_translation():
+    # the parsed query is cached, so a value folded into the tree would repeat; each run draws its own
+    q = "MATCH (n:SC) RETURN n.id LIMIT toInteger(rand() * 1000)"
+    drawn = {re.search(r"(?:TOP|FETCH FIRST) (\d+)", one_sql(q)).group(1) for _ in range(40)}
+    assert len(drawn) > 1, drawn
+
+
+def test_an_exists_unnamed_labelled_node_keeps_its_label_beside_a_where():
+    # the WHERE form dropped the label of a node nobody named
+    sql = one_sql("MATCH (n:SC) WHERE EXISTS { (n)-[:T]->(:Y) WHERE n:SC } RETURN n.id")
+    assert sql.split("EXISTS (", 1)[1].count("rdf_labels") >= 1, sql
