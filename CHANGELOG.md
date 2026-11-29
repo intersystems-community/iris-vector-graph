@@ -87,6 +87,17 @@ None.node_id`: only a literal list was expanded, and any other list ran the body
 - **A `FOREACH` inside a `FOREACH` writes.** `FOREACH (i IN [1, 2] | FOREACH (j IN [1] | CREATE (:P {i: i, j: j})))`
   translated to no statement: the inner FOREACH was not an updating clause to the translator and was skipped, so the
   query wrote nothing and said nothing. It is expanded in each outer iteration, with both variables bound.
+- **`id(r)` and `elementId(r)` of a relationship read the relationship's `edge_id`.** `MATCH (a)-[r:KNOWS]->(b) RETURN
+id(r)` translated to `e3.node_id`; `rdf_edges` has no `node_id` column (its key is the identity column `edge_id`), so
+  the statement failed with SQLCODE -29. `id(r)` is now the integer `edge_id` (the same column `WHERE id(r) = 5` already
+  read) and `elementId(r)` is its text, for a directed or an undirected relationship and for one a WITH passed on
+  (`WITH r RETURN id(r)`, also after a grouping). `id()` of the list a variable-length pattern binds is a named
+  `InvalidArgumentType` error instead of SQL that names a column of no table.
+- **`RETURN *, expr` projects the variables and the expression.** `MATCH (n) RETURN *, 1 AS x` answered a column named
+  `___` holding the text `*` beside `x`: only a lone `RETURN *` was expanded. The star is now replaced, where it was
+  written, by the variables in scope (alphabetical, nodes, relationships, paths and the columns a WITH projected, each
+  as `RETURN name` would project it). A name listed twice (`RETURN n, *`) is the usual `ColumnNameConflict`; no
+  variable in scope is `NoVariablesInScope`. A lone `RETURN *` is unchanged. `WITH *, expr` still does not parse.
 
 ### v4.7.2 (2026-11-29)
 

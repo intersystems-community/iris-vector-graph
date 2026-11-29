@@ -56,22 +56,6 @@ def _translates_or_clean_error(query, params=None):
         return None
 
 
-@pytest.mark.xfail(strict=True, reason="m02")
-def test_480_m02_id_and_elementid_of_relationship_read_missing_column():
-    """functions/scalar: `id(r)` and `elementId(r)` of a relationship; rdf_edges has no node_id column (its key is edge_id)."""
-    for fn in ("id", "elementId"):
-        sql = _sql(f"MATCH (a:Person)-[r:KNOWS]->(b:Person) RETURN {fn}(r) AS x")
-        for alias in re.findall(r"rdf_edges (\w+)", sql):
-            assert f"{alias}.node_id" not in sql, (fn, sql)
-
-
-@pytest.mark.xfail(strict=True, reason="m03")
-def test_480_m03_return_star_with_more_items_projects_a_literal_star():
-    """clauses/return: `RETURN *, expr` projects every variable and the expression; it projects the text '*'."""
-    sql = _sql("MATCH (n) RETURN *, 1 AS x")
-    assert "CAST('*'" not in sql, sql
-
-
 @pytest.mark.xfail(strict=True, reason="m06")
 def test_480_m06_unit_subquery_translates_to_invalid_sql():
     """clauses/call-subquery: `CALL { CREATE (:X) }` (a subquery with no RETURN) emits `WITH SubQuery0 AS ( SELECT )`."""

@@ -191,3 +191,30 @@ def test_480_m04_foreach_over_a_property_is_a_named_error_and_writes_nothing(eng
     with pytest.raises(Exception, match="UnsupportedClause"):
         ns463.rows(engines[route], "MATCH (n:T480G) FOREACH (x IN n.tags | CREATE (:T480H {i: x}))")
     assert ns463.rows(chain, "MATCH (n:T480H) RETURN count(n)") == [[0]]
+
+
+# --- m02: id(r) / elementId(r); m03: RETURN *, expr ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_480_m02_id_and_element_id_of_a_relationship(engines, chain, route):
+    """Two relationships give two different ids; elementId is the same number as text; `WHERE id(r) = <it>` finds it."""
+    ns463.rows(chain, "MATCH (a:T480G {id: 'g:b'}) CREATE (a)-[:R480B]->(:T480G {id: 'g:c'})")
+    rows = ns463.rows(engines[route], "MATCH (:T480G)-[r]->(:T480G) RETURN id(r), elementId(r) ORDER BY id(r)")
+    assert len(rows) == 2, rows
+    (i1, e1), (i2, e2) = rows
+    assert isinstance(i1, int) and i1 != i2, rows
+    assert (e1, e2) == (str(i1), str(i2)), rows
+    again = ns463.rows(engines[route], "MATCH (:T480G)-[r]->(:T480G) WHERE id(r) = $i RETURN type(r)", {"i": i2})
+    assert again == [["R480B"]], again
+    kept = ns463.rows(engines[route], "MATCH (:T480G)-[r:R480]->(:T480G) WITH r RETURN id(r)")
+    assert kept == [[i1]], kept
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_480_m03_return_star_with_an_expression(engines, chain, route):
+    res = engines[route].execute_cypher(
+        "MATCH (n:T480G {id: 'g:a'}) RETURN *, n.id AS nid, 1 AS x", {}, raise_on_error=True)
+    assert len(res.rows) == 1 and res.rows[0][-2:] == ["g:a", 1], res.rows
+    assert len(res.rows[0]) == 3, res.rows  # the node n, nid and x; no '*' column
+    assert "*" not in res.rows[0], res.rows

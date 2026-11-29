@@ -29414,6 +29414,24 @@ def _expr_fn_node_funcs(fn, args_exprs, args, context):
             if elem:
                 return elem  # an element of a collected node list: its JSON's _id (R256: -29 as above)
             context_alias = context.variable_aliases.get(var_name, "")
+            if context.variable_types.get(var_name) == "relationship" and context_alias:
+                # 4.8.0: a relationship's id is its edge_id (an identity column); rdf_edges has no node_id (-29)
+                if context_alias.startswith("Stage"):
+                    col = f"__edge_{var_name}_id"
+                    if f"AS {col}" in " ".join(getattr(context, "stages", [])):
+                        context_alias = f"{context_alias}.{col}"
+                    else:
+                        raise SyntaxError(
+                            f"UnsupportedFunction: {fn}() of a relationship `{var_name}` a WITH passed on without its id"
+                        )
+                elif context_alias.startswith("e"):
+                    context_alias = f"{context_alias}.edge_id"
+                else:
+                    raise SyntaxError(
+                        f"InvalidArgumentType: {fn}() takes a node or a relationship, not the list a variable-length "
+                        f"pattern binds to `{var_name}`"
+                    )
+                return context_alias if fn == "id" else f"CAST({context_alias} AS VARCHAR(64))"
             # a node a WITH passed on is its stage's column of ids, which the argument reads (4.6.0 R295:
             # `MATCH (n) WITH n RETURN id(n)` read Stage1.node_id, -29)
             if context_alias and not context_alias.startswith("Stage"):
@@ -30588,7 +30606,35 @@ def _expr_references_variable(expr) -> bool:
     return False
 
 
+def _is_star_item(item) -> bool:
+    return isinstance(item.expression, ast.Literal) and item.expression.value == "*"
+
+
+def _expand_return_star(ret, context):
+    """`RETURN *, expr` as the RETURN it means: the star's variables (alphabetical, as a lone `RETURN *` lists them), each
+    as `RETURN name` would project it, in the star's place among the other items (4.8.0: the star was projected as the
+    text '*')."""
+    star_paths = {p for p in context.named_paths if p in (context.path_node_aliases or {})}
+    names = [
+        n
+        for n in sorted(set(context.variable_aliases) | star_paths)
+        if not n.startswith("__") and not n.startswith(_MERGE_PATH_PREFIX)
+        and (n in star_paths or context.variable_aliases.get(n))
+    ]
+    if not names:
+        raise SyntaxError("NoVariablesInScope: RETURN * is not allowed when there are no variables in scope.")
+    items = []
+    for item in ret.items:
+        if _is_star_item(item):
+            items.extend(ast.ReturnItem(expression=ast.Variable(n), alias=None, source_text=n) for n in names)
+        else:
+            items.append(item)
+    return ast.ReturnClause(items=items, distinct=ret.distinct)
+
+
 def translate_return_clause(ret, context):
+    if len(ret.items) > 1 and any(_is_star_item(i) for i in ret.items):
+        ret = _expand_return_star(ret, context)
     # RETURN * — star is parsed as Literal('*') or as a special ReturnStar item.
     is_return_star = (
         len(ret.items) == 1
