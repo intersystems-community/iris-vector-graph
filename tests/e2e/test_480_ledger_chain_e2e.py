@@ -172,11 +172,13 @@ def test_3_a_stored_digest_that_no_longer_matches_its_record_names_the_revision_
 
 
 def _edit_record(w, seq, ordinal, element, text):
-    """Change one element of a stored record, outside the ledger. `iris.IRISList` is how the Native API reads and writes
-    a $LIST; if this driver spells it differently, this is the one place to change."""
-    rec = w.native.get("^IVG.Ledger", "rec", seq, ordinal)
+    """Change one element (1-based) of a stored record, outside the ledger. The Native API reads a $LIST as bytes
+    (`getBytes`; `get` gives a str) and `iris.IRISList` decodes and re-encodes it, as test_460_r311_trust_boundary does."""
+    import iris
+
+    rec = iris.IRISList(w.native.getBytes("^IVG.Ledger", "rec", seq, ordinal))
     rec.set(element, text)
-    w.native.set(rec, "^IVG.Ledger", "rec", seq, ordinal)
+    w.native.set(rec.getBuffer(), "^IVG.Ledger", "rec", seq, ordinal)
 
 
 def test_4_a_record_edited_after_commit_names_the_revision_and_the_record(w):

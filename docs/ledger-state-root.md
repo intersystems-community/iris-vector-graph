@@ -229,6 +229,8 @@ chain_hash(k)     = SHA-256-hex( enc("ivg-ledger-chain-v1")  || enc(prev) || enc
 - `d_i` is the **record digest** of the revision's i-th mutation record in ordinal order: the SHA-256, lowercase hex,
   of the record's canonical JSON (keys in alphabetical order, compact, as `Graph.KG.Ledger.CanonicalRecord` writes
   it). A redacted record (spec 256) keeps its digest, so a redaction changes no `d_i`.
+  Every text field in it (`attr`, `entity_id`, `entity_kind`, `graph`, `new`, `prior`) is a JSON string, a
+  relationship's numeric id included (`"entity_id":"1"`), and an absent value is `null`.
 - `prev` is the previous revision's chain hash; for revision 1 it is 64 zeros.
 - `seq`, `committed_ms` and `op_count` are decimal integers with no leading zeros. `kind` is the revision kind
   (`genesis`, `changeset`, `adoption`, `redaction`, `seal`).
