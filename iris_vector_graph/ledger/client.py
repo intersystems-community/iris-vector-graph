@@ -797,6 +797,17 @@ class GraphLedger:
         self._refuse_while_redacting()
         return resolve(self, at)
 
+    def prepare_as_of(self) -> None:
+        """Make the scratch tables an as-of read loads a reconstruction into (spec 265 story 3), if they are not there.
+
+        It writes: it creates four SQL global temporary tables in the schema ``IVGASOF1`` of this namespace, once. The
+        rows of a read are private to its connection and never reach the live tables, so nothing else is written and
+        nothing is ever left behind. An as-of read makes them itself the first time; run this as a user who may create
+        tables when the users who read may not."""
+        from .asof_scratch import AsOfScratch
+
+        AsOfScratch(self._engine.conn).ensure()
+
     def read_as_of(self, at):
         """The graph as it stood at ``at`` (spec 265 story 3): ``(GraphState, AsOfServed)``. ``at`` is as in
         :meth:`resolve_as_of`. The state is the reconstruction at the revision that serves the read, bounded by the
