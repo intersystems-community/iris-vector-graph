@@ -522,13 +522,33 @@ def _needed(item: Item, terms: Set[str]) -> bool:
 
 def blocking_unreadable(
     items: Iterable[Dict[str, Any]], ops: Sequence[Dict[str, Any]], scope: Set[str], parsed: _Parsed
-) -> List[Item]:
-    """The unreadable items, in the scope and after the changeset, that a shape not registered with an allowance needs."""
+) -> Tuple[List[Item], Set[Item]]:
+    """``(blocking, now)``: ``now`` is every unreadable item in the scope once the changeset is applied; ``blocking``
+    the ones a shape not registered with an allowance needs."""
     held = {_item_from_ledger(d) for d in items}
     held = {i for i in held if (i[1] in scope if i[0] == "node" else (i[1][0] in scope or i[1][2] in scope))}
     now = _after_ops(held, ops)
     strict = [t for name, t in parsed.terms.items() if not parsed.tolerant[name]]
-    return sorted((i for i in now if any(_needed(i, terms) for terms in strict)), key=lambda i: (i[0], str(i[1]), i[2]))
+    blocking = sorted(
+        (i for i in now if any(_needed(i, terms) for terms in strict)), key=lambda i: (i[0], str(i[1]), i[2])
+    )
+    return blocking, now
+
+
+def _could_stem(item: Item, r: Dict[str, Any]) -> bool:
+    """Could the violation ``r`` be what an item that could not be read stands in for? A shape registered with the
+    allowance counts an unreadable item as satisfying what it was asked for, so such a violation is not one."""
+    from iris_vector_graph._engine._rdf_utils import _mint_iri, _prop_predicate
+
+    kind, key, attr = item
+    ends = {r["focus"], r["value"]}
+    if kind == "node":
+        if key not in ends:
+            return False
+        if attr in ("", "labels"):
+            return True
+        return r["path"] is not None and r["path"] == str(_prop_predicate(attr[5:])) and key == r["focus"]
+    return key[0] == r["focus"] and attr == "" and r["path"] == _mint_iri(key[1])
 
 
 def _to_rdflib(proj: Projection, ids: Iterable[str]):
@@ -648,7 +668,7 @@ def check_changeset(
     touched, last = touched_nodes(changeset)
     touched = touched | set(extra_touched)
     before, touched, tied = load_scope(reader, touched, scope_limit)
-    blocked = blocking_unreadable(unreadable, changeset.ops, set(before.nodes), parsed)
+    blocked, unread_now = blocking_unreadable(unreadable, changeset.ops, set(before.nodes), parsed)
     if blocked:
         named = [_item_named(i) for i in blocked]
         shown = ", ".join(f"{k} {i!r} {a!r}" if a else f"{k} {i!r}" for k, i, a in named[:10])
@@ -666,6 +686,12 @@ def check_changeset(
     focus_ids = touched | tied
 
     results = [r for r in _results(_run(pyshacl, data_after, shapes_graph), back, owner, shapes_graph) if r["focus"] in focus_ids]
+    if unread_now:
+        results = [
+            r
+            for r in results
+            if not (parsed.tolerant.get(r["shape_name"], False) and any(_could_stem(i, r) for i in unread_now))
+        ]
 
     reject = [r for r in results if r["severity"] == "Violation"]
     warn = [r for r in results if r["severity"] != "Violation"]

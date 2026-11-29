@@ -459,8 +459,8 @@ class GraphLedger:
         """The digest of the shape set ``revision_id`` was validated against (spec 265 FR-034), or None when no shape
         was in force for it (or it is a revision the system made: genesis, adoption, seal, redaction, a shape's own
         registration). It is the digest ``shapes(at=...).digest`` gives for the revision before it."""
-        out = self._call("Get", str(revision_id), cls=SHAPELOG_CLASS)
-        return out or None
+        out = _class_value(self._iris(), SHAPELOG_CLASS, "Get", str(revision_id))
+        return str(out) if out else None
 
     def _commit_plain(self, changeset: Changeset, kind: str) -> CommitResult:
         """:meth:`commit` without the shape gate: the transport, in the caller's transaction when it has one."""

@@ -68,6 +68,22 @@ def test_a_shape_registered_with_the_allowance_lets_the_commit_through_and_is_st
     assert [v.focus for v in bad.violations] == ["q"]
 
 
+def test_marking_the_property_a_tolerant_shape_needs_unreadable_is_not_a_violation_of_that_shape():
+    """The mark commit takes the value out of sight: under the allowance an unreadable property satisfies the shape,
+    so the commit that records it is not refused for the absence it records."""
+    w = World({"p": {"labels": {"Person"}}})
+    ok = check_changeset(cs(lambda c: c.mark_property_unreadable("p", "name", "timeout")), NAMES_TOLERANT, w)
+    assert ok.conforms
+    # the same mark under a strict shape is refused (could not validate), tested above
+    # an unrelated violation in the same changeset is still reported
+    def build(c):
+        c.mark_property_unreadable("p", "name", "timeout")
+        c.create_node("q", ["Person"])
+
+    bad = check_changeset(cs(build), NAMES_TOLERANT, w)
+    assert [v.focus for v in bad.violations] == ["q"]
+
+
 def test_the_allowance_is_per_shape():
     mixed = ShapeSet((Shape("names", PERSON_NAME, allow_unreadable=True), Shape("edges", EDGE_ON_SOURCE)))
     w = World({"a": {"labels": {"A"}}, "b": {"labels": {"B"}}}, [("a", "T", "b", None, {})])

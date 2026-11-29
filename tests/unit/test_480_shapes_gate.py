@@ -385,10 +385,15 @@ def test_a_failure_to_record_the_digest_takes_the_commit_back():
 
 
 def test_a_revision_reports_the_digest_it_was_validated_against_and_none_when_none_was_recorded():
-    gl = GraphLedger(MagicMock())
-    with patch.object(gl, "_call", side_effect=lambda m, *a, cls=None, via=None: "abc123" if a == ("rev6",) else ""):
-        assert gl.validated_against("rev6") == "abc123"
-        assert gl.validated_against("rev1") is None
+    engine = MagicMock()
+    answers = {"rev6": "abc123", "rev2": None}  # the class method answers "" or None for a revision with no record
+    engine._iris_obj.return_value.classMethodValue.side_effect = (
+        lambda cls, method, rid: answers.get(rid, "") if (cls, method) == ("Graph.KG.LedgerShapeLog", "Get") else "wrong"
+    )
+    gl = GraphLedger(engine)
+    assert gl.validated_against("rev6") == "abc123"
+    assert gl.validated_against("rev1") is None
+    assert gl.validated_against("rev2") is None
 
 
 def test_the_shape_warnings_ride_on_the_result_not_on_the_error():
