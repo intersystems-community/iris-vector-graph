@@ -219,3 +219,116 @@ def test_a_label_expression_on_a_variable_length_hop_is_a_named_error():
 def test_a_malformed_label_expression_is_a_parse_error(q):
     with pytest.raises(CypherParseError):
         parse_query(q)
+
+
+# --- 5. the type predicate: IS [NOT] :: <type> ----------------------------------------------------------------------------
+
+
+def _truth(query, params=None):
+    """The 0 or 1 a query of the shape `RETURN <predicate> AS t` folds to, or None when it is not folded."""
+    sql = _sql(query, params)
+    for text, value in (("SELECT 1 AS t", True), ("SELECT 0 AS t", False)):
+        if sql.strip().startswith(text):
+            return value
+    return None
+
+
+@pytest.mark.parametrize(
+    "expr, expected",
+    [
+        ("1 IS :: INTEGER", True),
+        ("1 IS :: INT", True),
+        ("1 IS :: SIGNED INTEGER", True),
+        ("1 IS :: FLOAT", False),
+        ("1.5 IS :: FLOAT", True),
+        ("1.5 IS :: INTEGER", False),
+        ("'a' IS :: STRING", True),
+        ("'a' IS :: INTEGER", False),
+        ("true IS :: BOOLEAN", True),
+        ("true IS :: INTEGER", False),
+        ("1 IS :: BOOLEAN", False),
+        ("[1, 2] IS :: LIST", True),
+        ("[1, 2] IS :: LIST<INTEGER>", True),
+        ("[1, 'a'] IS :: LIST<INTEGER>", False),
+        ("[1, 'a'] IS :: LIST<INTEGER | STRING>", True),
+        ("[1, 'a'] IS :: LIST<ANY>", True),
+        ("[] IS :: LIST<STRING>", True),
+        ("[[1], [2]] IS :: LIST<LIST<INTEGER>>", True),
+        ("1 IS :: LIST", False),
+        ("{a: 1} IS :: MAP", True),
+        ("1 IS :: MAP", False),
+        ("null IS :: INTEGER", True),
+        ("null IS :: INTEGER NOT NULL", False),
+        ("null IS :: NULL", True),
+        ("1 IS :: NULL", False),
+        ("1 IS :: ANY", True),
+        ("null IS :: ANY", True),
+        ("1 IS :: ANY VALUE", True),
+        ("1 IS :: INTEGER | STRING", True),
+        ("true IS :: INTEGER | STRING", False),
+        ("1 IS :: INTEGER NOT NULL", True),
+        ("1 IS NOT :: STRING", True),
+        ("1 IS NOT :: INTEGER", False),
+        ("1 IS TYPED INTEGER", True),
+        ("1 IS NOT TYPED INTEGER", False),
+        ("1 IS :: integer", True),
+        ("1 IS :: NODE", False),
+        ("1 IS :: RELATIONSHIP", False),
+        ("1 IS :: PATH", False),
+        ("1 + 1 IS :: INTEGER", True),
+        ("1 IS :: INTEGER AND 'a' IS :: STRING", None),
+    ],
+)
+def test_the_type_predicate_of_a_value_the_query_holds_is_decided_when_it_is_translated(expr, expected):
+    assert _truth(f"RETURN {expr} AS t") is expected or expected is None
+    assert _sql(f"RETURN {expr} AS t")
+
+
+def test_the_type_predicate_reads_a_parameter_it_is_given():
+    assert _truth("RETURN $p IS :: STRING AS t", {"p": "x"}) is True
+    assert _truth("RETURN $p IS :: STRING AS t", {"p": 1}) is False
+    assert _truth("RETURN $p IS :: LIST<INTEGER> AS t", {"p": [1, 2]}) is True
+    assert _truth("RETURN $p IS :: MAP AS t", {"p": {"a": 1}}) is True
+
+
+def test_the_type_predicate_names_graph_elements():
+    assert "1 AS t" in _sql("MATCH (n:X) RETURN n IS :: NODE AS t")
+    assert "0 AS t" in _sql("MATCH (n:X) RETURN n IS :: RELATIONSHIP AS t")
+    assert "1 AS t" in _sql("MATCH (a)-[r:R]->(b) RETURN r IS :: RELATIONSHIP AS t")
+    assert "0 AS t" in _sql("MATCH (a)-[r:R]->(b) RETURN r IS :: NODE AS t")
+    assert "1 AS t" in _sql("MATCH p = (a)-[:R]->(b) RETURN p IS :: PATH AS t")
+    assert "0 AS t" in _sql("MATCH p = (a)-[:R]->(b) RETURN p IS :: NODE AS t")
+
+
+def test_the_type_predicate_of_a_stored_property_reads_the_stored_type():
+    sql = _sql("MATCH (n:X) WHERE n.v IS :: INTEGER RETURN n.id AS i")
+    assert "$LISTBUILD(%EXACT(" in sql and "IS NULL" in sql
+    sql = _sql("MATCH (n:X) WHERE n.v IS NOT :: STRING RETURN n.id AS i")
+    assert "$LISTBUILD(%EXACT(" in sql
+    assert _sql("MATCH (n:X) RETURN n.v IS :: FLOAT | INTEGER AS t")
+    assert _sql("MATCH (n:X) RETURN n.v IS :: LIST AS t")
+    assert _sql("MATCH (n:X) RETURN n.v IS :: BOOLEAN AS t")
+
+
+@pytest.mark.parametrize("type_name", ["DATE", "TIME", "DATETIME", "LOCAL DATETIME", "ZONED DATETIME", "DURATION",
+                                       "POINT", "VECTOR", "DECIMAL", "BYTES", "PROPERTY VALUE"])
+def test_a_type_ivg_stores_no_marker_for_is_a_named_error(type_name):
+    with pytest.raises(CypherParseError, match="UnsupportedFeature: IS :: " + type_name.split()[0]):
+        parse_query(f"RETURN 1 IS :: {type_name} AS t")
+
+
+def test_a_list_with_an_element_type_on_a_stored_property_is_a_named_error():
+    with pytest.raises(SyntaxError, match="UnsupportedFeature: IS :: LIST<T> of a stored property"):
+        _translate("MATCH (n:X) RETURN n.v IS :: LIST<INTEGER> AS t")
+
+
+def test_an_operand_the_type_predicate_cannot_decide_is_a_named_error():
+    with pytest.raises(SyntaxError, match="UnsupportedFeature: IS :: of "):
+        _translate("MATCH (n:X) RETURN n.v + n.w IS :: INTEGER AS t")
+
+
+@pytest.mark.parametrize("q", ["RETURN 1 IS :: AS t", "RETURN 1 IS : INTEGER AS t", "RETURN 1 IS :: LIST< AS t",
+                               "RETURN 1 IS :: NOSUCH AS t", "RETURN 1 IS :: INTEGER NOT AS t"])
+def test_a_malformed_type_predicate_is_a_parse_error(q):
+    with pytest.raises(CypherParseError):
+        parse_query(q)

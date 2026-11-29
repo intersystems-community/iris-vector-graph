@@ -19652,6 +19652,8 @@ def _translate_boolean_expression(expr, context, direct: bool) -> str:
         if isinstance(expr, ast.ListPredicateExpression):
             case_sql = translate_expression(expr, context, segment="where")
             return f"({case_sql} = 1)"
+        if isinstance(expr, ast.FunctionCall) and expr.function_name == "__is_typed__":
+            return f"({translate_expression(expr, context, segment='where')} = 1)"  # IS :: <type> (4.8.0)
         # Map property access (e.g. input.fixed) returns a string value in IRIS JSON_VALUE.
         # Cypher booleans are stored as 'true'/'false' in JSON — coerce to comparison.
         if isinstance(expr, ast.PropertyAccessExpression):
@@ -22957,7 +22959,7 @@ def _container_kind(e, context) -> Optional[str]:
     return None
 
 
-_BOOL_VALUED_FUNCS = frozenset({"exists", "toboolean", "tobooleanornull", "isempty"})
+_BOOL_VALUED_FUNCS = frozenset({"exists", "toboolean", "tobooleanornull", "isempty", "__is_typed__"})
 
 
 def _is_map_access_valued(e, context) -> bool:
@@ -30381,11 +30383,139 @@ _UNIMPLEMENTED_FUNCTIONS = frozenset(
 )
 
 
+
+# --- the type predicate `x IS [NOT] :: <type>` (4.8.0) -----------------------------------------------------------------
+
+
+def _value_kind(value) -> str:
+    """The kind of a Python value a query holds: null, boolean, integer, float, string, list or map."""
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, int):
+        return "integer"
+    if isinstance(value, float):
+        return "float"
+    if isinstance(value, str):
+        return "string"
+    if isinstance(value, (list, tuple)):
+        return "list"
+    if isinstance(value, dict):
+        return "map"
+    raise SyntaxError(f"UnsupportedFeature: IS :: of a {type(value).__name__} value")
+
+
+def _member_matches_kind(member, kind: str, value=None, has_value: bool = False) -> bool:
+    """Does one member of a type (`INTEGER`, `LIST<STRING>`, `ANY` ...) hold a value of `kind`? A list with an element
+    type needs the value (`has_value`)."""
+    name, element, not_null = member
+    if kind == "null":
+        return name in ("NULL", "ANY") or not not_null and name != "NULL"
+    if name == "ANY":
+        return True
+    if name == "LIST" and kind == "list" and element is not None and has_value:
+        return all(_type_holds(element, v) for v in value)
+    return {"INTEGER": "integer", "FLOAT": "float", "STRING": "string", "BOOLEAN": "boolean", "LIST": "list",
+            "MAP": "map"}.get(name) == kind
+
+
+def _type_holds(spec, value) -> bool:
+    return any(_member_matches_kind(m, _value_kind(value), value, True) for m in spec[1])
+
+
+def _expr_is_typed(expr, context, segment):
+    """`x IS :: T`: 1 or 0. Decided when the query is translated for a value it holds (a literal, a parameter, a
+    graph element's variable) and, for a node property, in SQL from the type the row stores the value with. A value
+    is of every type that allows null unless the type says `NOT NULL`, as in GQL; `IS NOT ::` is the opposite."""
+    operand, spec, negated = expr.arguments[0], expr.arguments[1].value, expr.arguments[2].value
+    members = spec[1]
+
+    def answer(held: bool) -> str:
+        return "1" if held != negated else "0"
+
+    if isinstance(operand, ast.Variable) and not operand.is_parameter:
+        kind = context.variable_types.get(operand.name)
+        alias = context.variable_aliases.get(operand.name, "")
+        if kind is None and (operand.name in context.named_paths or _is_fixed_named_path(context, operand.name)):
+            kind = "path"
+        if kind is None and _is_relationship_alias(operand.name, alias, context):
+            kind = "relationship"
+        if kind in ("node", "relationship", "path"):
+            names = {m[0] for m in members}
+            return answer(bool(names & {"ANY", kind.upper()}))
+    ok, value = (False, None)
+    if isinstance(operand, (ast.Variable, ast.SubscriptExpression, ast.PropertyAccessExpression)):
+        ok, value = _param_access_value(operand, context)
+    if not ok and _is_fully_literal(operand):
+        ok, value = True, _literal_to_python(operand)
+    if not ok and isinstance(operand, (ast.FunctionCall, ast.BooleanExpression)):
+        ok, value = _cy_try_fold(operand)
+    if not ok and isinstance(operand, ast.FunctionCall) and not _reads_a_row(operand, context) and (
+        _arith_operand_type(operand, context) in ("int", "float")
+    ):
+        ok, value = True, 0 if _arith_operand_type(operand, context) == "int" else 0.0
+    if ok:
+        return answer(_type_holds(spec, value))
+    if isinstance(operand, ast.PropertyReference) and not any(
+        m[0] == "LIST" and m[1] is not None and not any(e[0] == "ANY" for e in m[1][1]) for m in members
+    ):
+        return _stored_property_is_typed(operand, members, negated, context, segment)
+    if isinstance(operand, ast.PropertyReference):
+        raise SyntaxError(
+            "UnsupportedFeature: IS :: LIST<T> of a stored property: IVG stores a list as its JSON text and does not "
+            "test the type of each element; use IS :: LIST"
+        )
+    raise SyntaxError(
+        f"UnsupportedFeature: IS :: of {type(operand).__name__} is not decided: the operand must be a literal, a "
+        "parameter, a node property or a node, relationship or path variable"
+    )
+
+
+def _reads_a_row(e, context) -> bool:
+    """`e` holds a property or a variable that is not a parameter, so its value is known only when the query runs."""
+    if isinstance(e, (ast.PropertyReference, ast.PropertyAccessExpression)):
+        return True
+    if isinstance(e, ast.Variable):
+        return not _is_value_parameter(e, context)
+    if isinstance(e, ast.FunctionCall):
+        return any(_reads_a_row(a, context) for a in e.arguments)
+    return not isinstance(e, ast.Literal)
+
+
+def _stored_property_is_typed(operand, members, negated: bool, context, segment) -> str:
+    """The SQL of `n.p IS :: T`: the stored value's kind, read as IVG reads it (`_stored_number_test`; 'true' and
+    'false' are booleans, text that begins `[` or `{` a list or a map), is one T allows."""
+    x = translate_expression(operand, context, segment=segment)
+    if "?" in x:
+        raise SyntaxError("UnsupportedFeature: IS :: of a property read that takes a parameter")
+    allowed = {k for k in ("null", "boolean", "integer", "float", "string", "list", "map")
+               if any(_member_matches_kind(m, k) for m in members)}
+    if len(allowed) == 7:
+        return "0" if negated else "1"
+    number = _stored_number_test(x)
+    text = f"%EXACT({x})"
+    kind = (
+        f"CASE WHEN {x} IS NULL THEN 'null' "
+        f"WHEN {number} THEN CASE WHEN {text} LIKE '%.%' OR {text} LIKE '%E%' OR {text} LIKE '%e%' "
+        f"THEN 'float' ELSE 'integer' END "
+        f"WHEN {text} IN ('true', 'false') THEN 'boolean' "
+        f"WHEN SUBSTRING({text}, 1, 1) = '[' THEN 'list' "
+        f"WHEN SUBSTRING({text}, 1, 1) = '{{' THEN 'map' ELSE 'string' END"
+    )
+    if not allowed:
+        return "1" if negated else "0"
+    names = ", ".join(f"'{k}'" for k in sorted(allowed))
+    held, other = ("0", "1") if negated else ("1", "0")
+    return f"CASE WHEN ({kind}) IN ({names}) THEN {held} ELSE {other} END"
+
 _UNDEFINED_NAMESPACES = frozenset({"coll", "string", "graph", "point", "apoc", "util"})
 
 
 def _expr_function_body(expr, context, segment):
     fn = expr.function_name.lower()
+    if fn == "__is_typed__":
+        return _expr_is_typed(expr, context, segment)
 
     # Handle temporal namespace functions (duration.between, datetime.fromepoch, etc.)
     if "." in fn:

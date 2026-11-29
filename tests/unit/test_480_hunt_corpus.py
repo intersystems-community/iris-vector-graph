@@ -95,7 +95,6 @@ TRANSLATE_CASES = [
     ("namespaced-function", "RETURN a.b.c(1) AS v", {}),
     ("param-properties", "MATCH (n:X $p) RETURN n", {"p": {"a": 1}}),
     ("optional-call", "OPTIONAL CALL db.labels() YIELD label RETURN label", {}),
-    ("type-predicate", "MATCH (n:X) WHERE n.v IS :: INTEGER RETURN n", {}),
     ("foreach-binding", "MATCH (n:X) FOREACH (x IN [1, 2] | SET n.v = x)", {}),
     ("set-dynamic-property", "MATCH (n:X) SET n[$k] = $v", {"k": "a", "v": 1}),
     ("pattern-expression", "MATCH (p:P) WHERE exists((p)-[:R]->()) RETURN p", {}),

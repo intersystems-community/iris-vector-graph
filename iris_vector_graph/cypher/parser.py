@@ -772,6 +772,86 @@ class Parser:
             self._refuse_label_expression(tok, "is accepted in the patterns of MATCH and OPTIONAL MATCH only")
         return names, False, ("and", rest) if len(rest) > 1 else rest[0]
 
+    # --- the type predicate: `x IS [NOT] :: <type>` ----------------------------------------------------------------
+
+    #: the words that start a type IVG decides, by the name it answers to
+    _VALUE_TYPE_NAMES = {
+        "INTEGER": "INTEGER", "INT": "INTEGER", "SIGNED": "INTEGER", "FLOAT": "FLOAT", "DOUBLE": "FLOAT",
+        "STRING": "STRING", "VARCHAR": "STRING", "BOOLEAN": "BOOLEAN", "BOOL": "BOOLEAN", "LIST": "LIST",
+        "ARRAY": "LIST", "MAP": "MAP", "NODE": "NODE", "VERTEX": "NODE", "RELATIONSHIP": "RELATIONSHIP",
+        "EDGE": "RELATIONSHIP", "PATH": "PATH", "NULL": "NULL", "ANY": "ANY",
+    }
+    #: types of the language that IVG keeps no marker for (a date is stored as text)
+    _VALUE_TYPE_UNSUPPORTED = frozenset(
+        {"DATE", "TIME", "TIMESTAMP", "DATETIME", "LOCAL", "ZONED", "DURATION", "POINT", "VECTOR", "DECIMAL", "DEC",
+         "BYTES", "BINARY", "PROPERTY", "NOTHING", "NEVER", "REAL", "SMALLINT", "BIGINT", "UINT"}
+    )
+
+    def _type_word(self) -> Optional[str]:
+        tok = self.peek()
+        if tok.value and tok.value.replace("_", "").isalnum() and not tok.value[0].isdigit():
+            return tok.value.upper()
+        return None
+
+    def _parse_value_type(self) -> tuple:
+        """`T (| T)*` as ("union", [(name, element type or None, not_null)...]); a name is one of
+        `_VALUE_TYPE_NAMES`' values."""
+        members = [self._parse_value_type_member()]
+        while self.peek().kind == TokenType.PIPE and (
+            self.lexer.peek_ahead(1).value or ""
+        ).upper() in (*self._VALUE_TYPE_NAMES, *self._VALUE_TYPE_UNSUPPORTED):
+            self.eat()
+            members.append(self._parse_value_type_member())
+        return ("union", members)
+
+    def _parse_value_type_member(self) -> tuple:
+        tok = self.peek()
+        word = self._type_word()
+        if word is None:
+            raise CypherParseError(f"Expected a value type after `IS ::`, got {tok.value or tok.kind.value}",
+                                   tok.line, tok.column)
+        if word in self._VALUE_TYPE_UNSUPPORTED:
+            raise CypherParseError(
+                f"UnsupportedFeature: IS :: {word}: IVG keeps no type marker for dates, times, durations, points, "
+                "vectors or decimals (they are stored as text), so it cannot say whether a value is one",
+                tok.line, tok.column,
+            )
+        if word not in self._VALUE_TYPE_NAMES:
+            raise CypherParseError(f"Unknown value type `{tok.value}` after `IS ::`", tok.line, tok.column)
+        self.eat()
+        name = self._VALUE_TYPE_NAMES[word]
+        nxt = self._type_word()
+        if word == "SIGNED" and nxt in ("INTEGER", "INT"):
+            self.eat()
+        elif word == "DOUBLE" and nxt == "PRECISION":
+            self.eat()
+        elif word == "ANY" and nxt in ("VALUE", "PROPERTY"):
+            self.eat()
+            if nxt == "PROPERTY":
+                self.eat()  # ANY PROPERTY VALUE
+        element = None
+        if name == "LIST" and self.peek().kind == TokenType.LESS_THAN:
+            self.eat()
+            element = self._parse_value_type()
+            self.expect(TokenType.GREATER_THAN)
+        not_null = False
+        if self.peek().kind == TokenType.NOT and self.lexer.peek_ahead(1).kind == TokenType.NULL:
+            self.eat()
+            self.eat()
+            not_null = True
+        return (name, element, not_null)
+
+    def _parse_type_predicate(self, left: Any, negated: bool) -> Any:
+        """After `IS [NOT]`, at `::` or `TYPED`: the predicate on `left`."""
+        if self.matches(TokenType.COLON):
+            self.expect(TokenType.COLON)
+        else:
+            self.eat()  # TYPED
+        spec = self._parse_value_type()
+        return ast.FunctionCall(
+            function_name="__is_typed__", arguments=[left, ast.Literal(value=spec), ast.Literal(value=negated)]
+        )
+
     def parse_unwind_clause(self) -> ast.UnwindClause:
         """Parse UNWIND [1,2,3] AS x"""
         self.expect(TokenType.UNWIND)
@@ -1866,6 +1946,15 @@ class Parser:
             match tok.kind:
                 case TokenType.IS:
                     self.eat()  # IS
+                    is_not = self.peek().kind == TokenType.NOT
+                    after = self.lexer.peek_ahead(1 if is_not else 0)
+                    if after.kind == TokenType.COLON or (
+                        after.kind == TokenType.IDENTIFIER and (after.value or "").upper() == "TYPED"
+                    ):
+                        if is_not:
+                            self.eat()
+                        left = self._parse_type_predicate(left, is_not)
+                        continue
                     if self.matches(TokenType.NOT):
                         self.expect(TokenType.NULL)
                         left = ast.BooleanExpression(
