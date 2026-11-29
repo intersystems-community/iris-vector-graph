@@ -40,9 +40,23 @@ _REVS = [
 ]
 
 
+class _DataRow(tuple):
+    """A DB-API row that dies with its cursor, as the IRIS driver's DataRow does (a read after close() raises)."""
+
+    def __new__(cls, values, cursor):
+        obj = super().__new__(cls, values)
+        obj._cursor = cursor
+        return obj
+
+    def __getitem__(self, i):
+        if self._cursor.closed:
+            raise RuntimeError("DataRow is inaccessible and/or Cursor is closed")
+        return super().__getitem__(i)
+
+
 class Cursor:
     def __init__(self, revs, fail=None):
-        self.revs, self.fail, self._rows = revs, fail, []
+        self.revs, self.fail, self._rows, self.closed = revs, fail, [], False
 
     def execute(self, sql, params=None):
         if self.fail and self.fail in sql:
@@ -61,13 +75,15 @@ class Cursor:
             raise AssertionError(f"unexpected SQL: {sql}")
 
     def fetchone(self):
-        return self._rows[0] if self._rows else None
+        if not self._rows:
+            return None
+        return _DataRow(self._rows[0], self)
 
     def fetchall(self):
         return list(self._rows)
 
     def close(self):
-        pass
+        self.closed = True
 
 
 class Server:

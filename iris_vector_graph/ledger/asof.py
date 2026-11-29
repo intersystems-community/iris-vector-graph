@@ -210,13 +210,15 @@ def _first_committed_after(ledger, ms: int) -> Optional[int]:
         try:
             cur.execute(f"SELECT MIN(seq) FROM {ledger._schema()}.ledger_revisions WHERE committed_ms > ?", [int(ms)])
             row = cur.fetchone()
+            # read the value before the cursor closes: a DataRow dies with its cursor
+            value = None if row is None or row[0] is None else int(row[0])
         except Exception as e:
             raise LedgerVerificationReadError(
                 f"could not read the commit times (ledger_revisions): {type(e).__name__}: {e}"
             ) from e
     finally:
         cur.close()
-    return None if row is None or row[0] is None else int(row[0])
+    return value
 
 
 def read_state(ledger, at):
