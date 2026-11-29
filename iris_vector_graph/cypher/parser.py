@@ -1240,6 +1240,14 @@ class Parser:
             )
         return left
 
+    def _dot_starts_range(self) -> bool:
+        """The next token is the first dot of a slice's `..` (`l[i..]`, `l[i..j]`), not a property access: the lexer
+        spells `..` as DOT DOT, or as DOT then a FLOAT_LITERAL that starts with '.' (`i..5`)."""
+        if self.peek().kind != TokenType.DOT:
+            return False
+        nxt = self.lexer.peek_ahead(1)
+        return nxt.kind == TokenType.DOT or (nxt.kind == TokenType.FLOAT_LITERAL and nxt.value.startswith("."))
+
     def parse_power_expression(self) -> Any:
         base = self.parse_primary_expression()
         while self.peek().kind == TokenType.CARET:
@@ -1603,7 +1611,7 @@ class Parser:
                     return ast.AggregationFunction(name.lower(), arg, distinct)
                 else:
                     call = ast.FunctionCall(name.lower(), args)
-                if self.matches(TokenType.DOT):
+                if not self._dot_starts_range() and self.matches(TokenType.DOT):
                     prop_tok = self.expect(TokenType.IDENTIFIER)
                     if (
                         call.function_name == "properties"
@@ -1620,7 +1628,7 @@ class Parser:
                     )
                 return call
 
-            if self.matches(TokenType.DOT):
+            if not self._dot_starts_range() and self.matches(TokenType.DOT):
                 prop_tok = self.expect(TokenType.IDENTIFIER)
                 if prop_tok.value is None:
                     raise CypherParseError(

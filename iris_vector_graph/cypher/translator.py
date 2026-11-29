@@ -24017,6 +24017,15 @@ def _expr_slice(expr, context, segment):
     base_is_string_literal = isinstance(expr.expression, ast.Literal) and isinstance(
         expr.expression.value, str
     )
+    # 4.8.0: a bound known to be no integer (`[..'x']`, `[[]..]`, `[true..]`, `[1.5..]`, `[..{a: 1}]`) is a named error;
+    # int() raised its own ValueError / TypeError out of the translator for some and passed the rest on to SQL
+    for _b in (expr.start, expr.end):
+        if isinstance(_b, ast.MapLiteral) or (
+            isinstance(_b, ast.Literal)
+            and _b.value is not None
+            and (isinstance(_b.value, (bool, float, str, list, dict)) or not isinstance(_b.value, int))
+        ):
+            raise SyntaxError("InvalidArgumentType: a list slice takes integer bounds")
     bound = _bound_param_value_sql(expr, context, segment)
     if bound is not None:
         return bound

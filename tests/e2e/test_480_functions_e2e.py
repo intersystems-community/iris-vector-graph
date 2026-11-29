@@ -111,3 +111,32 @@ def test_480_m08_duration_of_a_stored_value_is_a_named_error(engines, route):
 @pytest.mark.parametrize("route", ns463.ROUTES)
 def test_480_m08_duration_of_null_is_null(engines, route):
     assert _one(engines, route, "RETURN duration.between(null, date('2020-02-01')) AS r") == (None, "NoneType")
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+@pytest.mark.parametrize(
+    "q,answer",
+    [
+        ("l[i..]", [2, 3]),
+        ("l[i..j]", [2]),
+        ("l[i .. size(l)]", [2, 3]),
+        ("l[0..i]", [1]),
+        ("l[size(l) - 2..]", [2, 3]),
+    ],
+)
+def test_480_m19_list_slice_with_a_variable_bound(engines, route, q, answer):
+    got = ns463.rows(engines[route], f"WITH [1, 2, 3] AS l, 1 AS i, 2 AS j RETURN {q} AS r")
+    assert got == [[answer]], got
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_480_m19_list_slice_of_a_stored_list(engines, route):
+    rows = ns463.rows(engines[route], "WITH $xs AS l, 1 AS i RETURN l[i..] AS r", {"xs": [10, 20, 30]})
+    assert rows == [[[20, 30]]], rows
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+@pytest.mark.parametrize("bound", ["..'x'", "[]..", "true..", "1.5.."])
+def test_480_m20_list_slice_bound_that_is_no_integer(engines, route, bound):
+    with pytest.raises(Exception, match="InvalidArgumentType"):
+        ns463.rows(engines[route], f"RETURN [1, 2, 3][{bound}] AS r")

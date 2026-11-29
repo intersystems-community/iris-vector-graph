@@ -64,6 +64,16 @@ SET n += row.props`, `WITH {a: 1} AS m MATCH (n) SET n += m` and the same on a r
   `UnsupportedFunction: duration.between() takes temporal values known when the query is translated`; IVG has no SQL
   that computes a duration between two stored values yet. A null argument still answers null. The same change stops a
   temporal constructor that fails to fold from leaving its parameters in the statement's binds.
+- **A list slice takes a variable as its start: `l[i..]`, `l[i..j]`, `l[i .. size(l)]`.** `WITH [1, 2, 3] AS l, 1 AS i
+RETURN l[i..]` raised `Expected IDENTIFIER, got .`: the parser read `i..` as the property access `i.` followed by a
+  dot. A dot that begins `..` (the lexer's DOT DOT, or DOT and a `.5` float) is no longer taken as a property access
+  after a name or a function call, so a name, a property (`n.xs[n.i..n.j]`) or a call (`l[head(l)..]`) can be either
+  bound. The slice translation itself was already there (`l[$s..]`, `l[0..i]` worked).
+- **A list slice bound that can be no integer is a named error.** `[1, 2, 3][..'x']` and `[1, 2, 3][[]..]` raised
+  Python's `ValueError` / `TypeError` out of the translator, and `[true..]`, `[1.5..]` and `[..{a: 1}]` were passed on
+  to SQL. A literal bound that is a string, a list, a map, a boolean or a float raises `InvalidArgumentType: a list
+slice takes integer bounds`. Integers and `null` (a null bound answers null) are unchanged. The openCypher manual
+  does not say what a float bound does; the TCK slices only integers and null.
 
 ### v4.7.2 (2026-11-29)
 

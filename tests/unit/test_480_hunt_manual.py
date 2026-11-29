@@ -177,23 +177,6 @@ def test_480_m18_map_subscript_by_a_string_variable_is_a_type_error():
     assert "TYPEERROR" not in sql.upper(), sql
 
 
-@pytest.mark.xfail(strict=True, reason="m19")
-def test_480_m19_list_slice_with_a_variable_lower_bound_does_not_parse():
-    """operators/list: `l[i..]`, `l[i..j]`, `l[i .. size(l)]`; `i..` is read as the property access `i.` then `.`
-    (the grammar: <slicing>, openCypher.bnf `<postfix operator>`)."""
-    for q in ("WITH [1, 2, 3] AS l, 1 AS i RETURN l[i..] AS r",
-              "WITH [1, 2, 3] AS l, 1 AS i, 2 AS j RETURN l[i..j] AS r",
-              "WITH [1, 2, 3] AS l, 1 AS i RETURN l[i .. size(l)] AS r"):
-        _sql(q)
-
-
-@pytest.mark.xfail(strict=True, reason="m20")
-def test_480_m20_list_slice_bound_of_the_wrong_type_raises_a_python_error():
-    """operators/list: `[1,2,3][..'x']` and `[1,2,3][[]..]` raise int()'s ValueError/TypeError from the translator."""
-    _clean_error("RETURN [1, 2, 3][..'x'] AS r")
-    _clean_error("RETURN [1, 2, 3][[]..] AS r")
-
-
 @pytest.mark.xfail(strict=True, reason="m21")
 def test_480_m21_count_distinct_star_is_emitted_as_sql():
     """functions/aggregating: `count(DISTINCT *)` is a syntax error in Cypher; the translation is COUNT(DISTINCT *)."""
