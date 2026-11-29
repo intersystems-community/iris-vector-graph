@@ -144,7 +144,7 @@ def run_as_of(
 
     state, served = engine.ledger.read_as_of(as_of)
     unreadable_items = list(served.unreadable_items)
-    deps = unreadable_dependencies(parsed, unreadable_items)
+    deps = unreadable_dependencies(parsed, unreadable_items, parameters)
     if deps and unreadable == "fail":
         raise AsOfUnreadableError(deps)
 

@@ -233,7 +233,7 @@ def test_an_sql_error_comes_back_on_the_result_or_raises_when_asked(scratch):
 def test_the_marker_in_an_answer_the_analysis_did_not_expect_fails_the_read_rather_than_returning_it(scratch, monkeypatch):
     # the statement is judged not to depend on the unreadable item, and the answer holds the marker anyway
     eng = Engine(_state(unreadable=True), FakeStore(rows=[("Ann",), (S.MARKER,)]))
-    monkeypatch.setattr(AR, "unreadable_dependencies", lambda parsed, items: [])
+    monkeypatch.setattr(AR, "unreadable_dependencies", lambda parsed, items, params=None: [])
     with pytest.raises(AsOfUnreadableError) as ei:
         run(eng, Q)
     assert ei.value.items == [("node", "b", "prop:name")]

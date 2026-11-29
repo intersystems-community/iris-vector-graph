@@ -12,14 +12,16 @@ refusal naming the item and never a result with fewer rows than the graph held. 
   entity variable that is returned, carried by a WITH or passed to anything but ``id``, ``type``, ``labels``, ``count``.
   Whose key it is, a node's or a relationship's, is decided by the pattern variable; an owner it cannot tell is both.
 * labels: a label in a pattern or a ``n:Label`` test, ``labels(n)``, or the whole entity.
-* a node: any node pattern. A relationship: any relationship pattern, in a MATCH, an EXISTS or a pattern comprehension.
+* a node: any node pattern, unless every node pattern is pinned by ``{id: 'x'}`` (or ``{id: $x}``) to other nodes, in
+  which case only the nodes pinned are read. A relationship: any relationship pattern, in a MATCH, an EXISTS or a
+  pattern comprehension.
 """
 
 from __future__ import annotations
 
 import dataclasses
 from dataclasses import dataclass, field
-from typing import Any, Iterator, List, Set
+from typing import Any, Dict, Iterator, List, Optional, Set
 
 from .errors import AsOfUnsupportedError, AsOfWriteRefusedError
 
@@ -95,6 +97,8 @@ class _Reads:
     rel_patterns: bool = False
     whole_node: bool = False
     whole_rel: bool = False
+    #: the ids every node pattern is pinned to by ``{id: ...}``; None when some node pattern is not pinned
+    pinned_ids: Optional[Set[str]] = field(default_factory=set)
 
 
 def _collect_vars(root, node_vars: Set[str], rel_vars: Set[str], path_vars: Set[str]) -> None:
@@ -112,7 +116,24 @@ def _collect_vars(root, node_vars: Set[str], rel_vars: Set[str], path_vars: Set[
         stack.extend(_children(node))
 
 
-def _reads_of(parsed) -> _Reads:
+def _pinned_id(node, parameters: Optional[Dict[str, Any]]) -> Optional[str]:
+    """The id a node pattern is pinned to by ``{id: 'x'}`` or ``{id: $x}``, or None."""
+    from iris_vector_graph.cypher import ast
+
+    props = node.properties or {}
+    if "id" not in props or node.properties_param:
+        return None
+    v = props["id"]
+    if isinstance(v, ast.Literal) and isinstance(v.value, str):
+        return v.value
+    if isinstance(v, str):
+        return v
+    if isinstance(v, ast.Variable) and v.is_parameter and parameters and isinstance(parameters.get(v.name), str):
+        return parameters[v.name]
+    return None
+
+
+def _reads_of(parsed, parameters: Optional[Dict[str, Any]] = None) -> _Reads:
     from iris_vector_graph.cypher import ast
 
     node_vars: Set[str] = set()
@@ -141,6 +162,11 @@ def _reads_of(parsed) -> _Reads:
     def visit(node, safe_entity: bool = False) -> None:
         if isinstance(node, ast.NodePattern):
             r.node_patterns = True
+            pin = _pinned_id(node, parameters)
+            if pin is None:
+                r.pinned_ids = None
+            elif r.pinned_ids is not None:
+                r.pinned_ids.add(pin)
             if node.labels or any(isinstance(lb, ast.DynamicLabel) for lb in node.labels):
                 r.labels = True
             r.node_keys.update(str(k) for k in (node.properties or {}))
@@ -222,14 +248,16 @@ def _walk(root) -> Iterator[Any]:
         stack.extend(_children(node))
 
 
-def unreadable_dependencies(parsed, items: List[tuple]) -> List[tuple]:
+def unreadable_dependencies(parsed, items: List[tuple], parameters: Optional[Dict[str, Any]] = None) -> List[tuple]:
     """Of ``items`` (``(kind, id, attr)`` triples, as ``GraphState.unreadable_items()`` gives them), those ``parsed``
-    could read, in the order given. See the module doc for the rule."""
-    r = _reads_of(parsed)
+    could read, in the order given. See the module doc for the rule. ``parameters`` resolve ``{id: $x}``."""
+    r = _reads_of(parsed, parameters)
     out = []
     for kind, ident, attr in items:
         if kind == "node":
-            if attr == "":
+            if r.pinned_ids is not None and ident not in r.pinned_ids:
+                hit = False  # every node pattern is pinned by id, to nodes other than this one
+            elif attr == "":
                 hit = r.node_patterns
             elif attr == "labels":
                 hit = r.labels or r.whole_node

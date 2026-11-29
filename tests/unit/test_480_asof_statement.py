@@ -180,6 +180,30 @@ def test_any_statement_that_matches_nodes_depends_on_a_node_that_could_not_be_re
     assert deps("UNWIND [1] AS x RETURN x", NODE) == []
 
 
+def test_a_statement_pinned_to_other_nodes_by_id_does_not_depend_on_a_node_that_could_not_be_read():
+    assert deps("MATCH (n {id: 'a'}) RETURN n.age", NODE) == []
+    assert deps("MATCH (n {id: 'b'}) RETURN n.age", NODE) == [NODE]
+    assert deps("MATCH (n {id: 'a'}) RETURN n.age", NODE, PROP, LABELS) == []  # b's property and labels are not read
+    assert deps("MATCH (n {id: 'b'}) RETURN n.name", PROP) == [PROP]
+    assert deps("MATCH (a {id: 'a'})-[r]->(b {id: 'c'}) RETURN r.w", NODE) == []
+    assert deps("MATCH (a {id: 'a'}), (c {id: 'c'}) RETURN a.age", NODE) == []
+
+
+def test_one_node_pattern_that_is_not_pinned_makes_the_statement_depend_on_any_unreadable_node():
+    assert deps("MATCH (a {id: 'a'})-[r]->(b) RETURN b.age", NODE) == [NODE]
+    assert deps("MATCH (n {id: 'a'}) WHERE (n)-[:KNOWS]->() RETURN n.age", NODE) == [NODE]
+    assert deps("MATCH (n {id: 'a'}) MATCH (m) RETURN n.age", NODE) == [NODE]
+    assert deps("MATCH (n {name: 'x'}) RETURN n.age", NODE) == [NODE]
+
+
+def test_a_pin_by_parameter_is_resolved_and_one_that_cannot_be_is_not_a_pin():
+    parsed = A.check_statement("MATCH (n {id: $x}) RETURN n.age")
+    assert A.unreadable_dependencies(parsed, [NODE], {"x": "a"}) == []
+    assert A.unreadable_dependencies(parsed, [NODE], {"x": "b"}) == [NODE]
+    assert A.unreadable_dependencies(parsed, [NODE], {}) == [NODE]
+    assert A.unreadable_dependencies(parsed, [NODE]) == [NODE]
+
+
 def test_a_relationship_that_could_not_be_read_is_depended_on_by_any_pattern_with_a_relationship():
     assert deps("MATCH (a)-[r:KNOWS]->(b) RETURN a.id", REL) == [REL]
     assert deps("MATCH (a)-[]->(b) RETURN count(*)", REL) == [REL]
