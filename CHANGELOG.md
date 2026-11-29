@@ -52,8 +52,11 @@
   and records, in its own revision, each run of earlier revisions whose recorded root the remaining records no longer
   reproduce (record kind `revision`, attribute `state_root`); `verify()` reports those as `redacted`, and any other root
   that does not match as a mismatch.
-- **The replay keeps one statement per relationship tuple.** Reusing a statement id for a different tuple left the old
-  tuple pointing at it, so a replay of the same records could disagree with itself; it now agrees.
+- **Parallel statements have one defined state root.** Statements that share a `(s, p, o, graph)` tuple (parallel edges,
+  told apart by their qualifiers) stay separate in the replay and in the export, and the tuple's entity in the tree
+  hashes all of them, sorted, so the root no longer depends on which of them a reader met last; a tuple with one
+  statement hashes as it always did. A statement id used again for another tuple now leaves its old tuple, where it used
+  to leave a stale entry that made a replay disagree with itself.
 - **"Could not look" is a value in the ledger.** A changeset can say that a node, a label set, a property, a
   relationship or a qualifier could not be read (`mark_node_unreadable`, `mark_labels_unreadable`,
   `mark_property_unreadable`, `mark_relationship_unreadable`, `mark_qualifier_unreadable`; reason `error`, `timeout`,

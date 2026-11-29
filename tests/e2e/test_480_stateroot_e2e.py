@@ -108,6 +108,43 @@ def test_3_a_revision_after_a_tree_that_is_not_the_one_before_it_records_nothing
     assert _state_call(w, "Advance", 5) == SR.roots_by_revision(flat(history))[5]
 
 
+def _revisions(*steps):
+    """Records of the tests/unit/test_480_ledger_parallel_statements.py kind, one revision each, seq and ordinal set."""
+    from dataclasses import replace
+
+    return [[replace(r, seq=seq, ordinal=i + 1) for i, r in enumerate(rev)] for seq, rev in enumerate(steps, 1)]
+
+
+def test_3b_statements_that_share_a_tuple_are_one_entity_of_the_hashes_of_all_of_them(w):
+    from tests.unit.test_480_ledger_parallel_statements import T, create, delete, mark, qual, _tj
+
+    other = ("a", "R", "c", None)
+    history = _revisions(
+        [create("1"), qual("1", "w", "2")],
+        [create("2"), qual("2", "w", "1")],  # a second statement at the tuple: parallel edges
+        [create("3"), qual("3", "w", "1")],  # a third, with the qualifiers of the second
+        [delete("1")],  # one of three goes
+        [create("2", other)],  # an id used again for another tuple takes its statement from the old one
+        [create("9"), mark("9", prior=_tj(T), attr="")],  # the tuple could not be read: every statement of it goes
+        [create("4"), qual("4", "w", "0")],  # and a statement resolves it
+    )
+    want = SR.roots_by_revision(flat(history))
+    assert len(set(want.values())) == 7
+    # the roots from the independent construction, by hand, for the states after the second and the fourth revision
+    from tests.unit.test_480_ledger_state_root import _ref_root
+
+    assert want[2] == _ref_root({}, {T: [{"w": "2"}, {"w": "1"}]})
+    assert want[3] == _ref_root({}, {T: [{"w": "2"}, {"w": "1"}, {"w": "1"}]})
+    assert want[4] == _ref_root({}, {T: [{"w": "1"}, {"w": "1"}]})
+    assert want[5] == _ref_root({}, {T: {"w": "1"}, other: {}})
+    assert want[6] == _ref_root({}, {T: SR.UNREADABLE, other: {}})
+    assert want[7] == _ref_root({}, {T: {"w": "0"}, other: {}})
+    _write_records(w, history)
+    got = _state_call(w, "RootsJson", len(history))
+    assert {int(k): v for k, v in got["roots"].items()} == want
+    assert got["root"] == want[7]
+
+
 # --------------------------------------------------------------------------- #
 # the commit path: the root recorded with each revision is the root of the state built by hand
 # --------------------------------------------------------------------------- #

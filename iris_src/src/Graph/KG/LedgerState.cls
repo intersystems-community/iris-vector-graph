@@ -15,7 +15,7 @@
 ///   ("sh","ni","k"_id,gs)                    "" the named graphs that hold the id
 ///   ("sh","s","i"_stmtId)                    $LB(s, p, o, graph)   a statement
 ///   ("sh","s","i"_stmtId,"q","k"_key)        "S"_value | "U"       a qualifier
-///   ("sh","t","k"_s,"k"_p,"k"_o,gs)          "i"_stmtId   the statement of a tuple
+///   ("sh","t","k"_s,"k"_p,"k"_o,gs,"i"_stmtId)  ""  a live statement of a tuple (several may share one: parallel edges)
 ///   ("sh","u","k"_s,"k"_p,"k"_o,gs)          ""  a relationship that could not be read
 ///   ("tr",kind,"E",path4,hex(H(key)))        $LB(entity hash, key bytes)      kind "n" (nodes) | "r" (relationships)
 ///   ("tr",kind,path)                         the hash of the bucket at path (1 to 4 hex digits)
@@ -130,6 +130,47 @@ ClassMethod RelHash(ByRef pQuals) As %String
 {
     Kill tTop
     Set tTop("kq") = ..ValuesHash(.pQuals)
+    Return ..Interior(.tTop)
+}
+
+/// The entity of a tuple, from the live statements it holds ("" when it holds none; an unreadable tuple is the caller's).
+/// One statement is its RelHash; several are interior({"m": interior({u32be(i): hash_i})}) over their RelHash values
+/// sorted as bytes (docs/ledger-state-root.md, "Statements that share a tuple"), equal ones kept.
+ClassMethod RelEntity(pTuple As %List) As %String
+{
+    Set tRef = ..TupleRef("t", pTuple)
+    Kill tH, tRaw
+    Set tN = 0, tOne = "", tStmt = ""
+    For {
+        Set tStmt = $Order(@tRef@(tStmt))
+        Quit:tStmt=""
+        Kill tQuals
+        Set tX = ""
+        For {
+            Set tX = $Order(^IVG.Ledger("sh", "s", tStmt, "q", tX), 1, tV)
+            Quit:tX=""
+            Set tQuals(tX) = tV
+        }
+        Set tHash = ..RelHash(.tQuals)
+        Set tHk = "k" _ ..Hex(tHash)
+        Set tH(tHk) = $Get(tH(tHk)) + 1
+        Set tRaw(tHk) = tHash
+        Set tN = tN + 1, tOne = tHash
+    }
+    If tN = 0 Return ""
+    If tN = 1 Return tOne
+    Kill tM
+    Set tI = 0, tHk = ""
+    For {
+        Set tHk = $Order(tH(tHk))
+        Quit:tHk=""
+        For tJ = 1:1:tH(tHk) {
+            Set tM("k" _ ..U32(tI)) = tRaw(tHk)
+            Set tI = tI + 1
+        }
+    }
+    Kill tTop
+    Set tTop("km") = ..Interior(.tM)
     Return ..Interior(.tTop)
 }
 
@@ -386,20 +427,27 @@ ClassMethod TupleRef(pGlobalKind As %String, pTuple As %List) As %String
     Return $Name(^IVG.Ledger("sh", pGlobalKind, "k" _ $ListGet(pTuple, 1), "k" _ $ListGet(pTuple, 2), "k" _ $ListGet(pTuple, 3), ..GS($ListGet(pTuple, 4))))
 }
 
-ClassMethod StmtOf(pTuple As %List) As %String
-{
-    Set tRef = ..TupleRef("t", pTuple)
-    Return $Get(@tRef, "")
-}
-
-/// Close a statement: take it out, and its tuple's entry when the entry is this statement's (one statement per tuple).
+/// Close a statement: take it out, and its place in its tuple's set (a tuple may hold several statements).
 ClassMethod DropStmt(pStmt As %String)
 {
     If '$Data(^IVG.Ledger("sh", "s", pStmt)) Return
     Set tTuple = ^IVG.Ledger("sh", "s", pStmt)
     Kill ^IVG.Ledger("sh", "s", pStmt)
     Set tRef = ..TupleRef("t", tTuple)
-    If $Get(@tRef) = pStmt Kill @tRef
+    Kill @tRef@(pStmt)
+}
+
+/// Take out every statement of a tuple (GraphState._drop_tuple).
+ClassMethod DropTuple(pTuple As %List)
+{
+    Set tRef = ..TupleRef("t", pTuple)
+    Set tStmt = ""
+    For {
+        Set tStmt = $Order(@tRef@(tStmt))
+        Quit:tStmt=""
+        Kill ^IVG.Ledger("sh", "s", tStmt)
+    }
+    Kill @tRef
 }
 
 ClassMethod ApplyRel(pOp As %String, pId As %String, pAttr As %String, pPriorV As %String, pNewV As %String)
@@ -407,14 +455,12 @@ ClassMethod ApplyRel(pOp As %String, pId As %String, pAttr As %String, pPriorV A
     Set tStmt = "i" _ pId
     If pOp = "create_rel" {
         Set tTuple = ..ParseTuple(pNewV)
-        // one statement per tuple and one tuple per id (GraphState.apply)
-        Do ..DropStmtTuple(tStmt)
-        Set tOther = ..StmtOf(tTuple)
-        If (tOther '= "") && (tOther '= tStmt) Do ..DropStmt(tOther)
-        Kill ^IVG.Ledger("sh", "s", tStmt)
+        // a statement is its id: an id used again replaces its statement and leaves its old tuple; statements that
+        // share a tuple stay separate (GraphState.apply)
+        Do ..DropStmt(tStmt)
         Set ^IVG.Ledger("sh", "s", tStmt) = tTuple
         Set tRef = ..TupleRef("t", tTuple)
-        Set @tRef = tStmt
+        Set @tRef@(tStmt) = ""
         Set tRef = ..TupleRef("u", tTuple)
         Kill @tRef
         Return
@@ -441,15 +487,8 @@ ClassMethod ApplyRel(pOp As %String, pId As %String, pAttr As %String, pPriorV A
     }
 }
 
-/// Before a create_rel replaces a statement of the same id: the tuple entry of the old one goes when it is its own.
-ClassMethod DropStmtTuple(pStmt As %String)
-{
-    If '$Data(^IVG.Ledger("sh", "s", pStmt)) Return
-    Set tRef = ..TupleRef("t", ^IVG.Ledger("sh", "s", pStmt))
-    If $Get(@tRef) = pStmt Kill @tRef
-}
-
-/// A relationship, or one qualifier, could not be read (GraphState._mark_rel).
+/// A relationship, or one qualifier, could not be read (GraphState._mark_rel). Nothing is known of any statement at the
+/// tuple then: all of them go, and the tuple is unreadable until a statement is created there.
 ClassMethod MarkRel(pStmt As %String, pId As %String, pAttr As %String, pPriorV As %String)
 {
     If $Extract(pAttr, 1, 5) = "qual:" {
@@ -461,17 +500,12 @@ ClassMethod MarkRel(pStmt As %String, pId As %String, pAttr As %String, pPriorV 
         Do ..DropStmt(pStmt)
     } ElseIf $Extract(pId) = "{" {
         Set tTuple = ..ParseTuple(pId)
-        Set tOther = ..StmtOf(tTuple)
-        If tOther '= "" {
-            Set tRef = ..TupleRef("t", tTuple)
-            Kill @tRef
-            Kill ^IVG.Ledger("sh", "s", tOther)
-        }
     } ElseIf pPriorV '= "" {
         Set tTuple = ..ParseTuple(pPriorV)
     } Else {
         Return
     }
+    Do ..DropTuple(tTuple)
     Set tRef = ..TupleRef("u", tTuple)
     Set @tRef = ""
 }
@@ -573,17 +607,10 @@ ClassMethod Refresh()
         Set tK = $Order(^||IVG.SRTouch("r", tK), 1, tTuple)
         Quit:tK=""
         Set tKey = $Extract(tK, 2, *)
-        Set tStmt = ..StmtOf(tTuple)
+        Set tEntity = ..RelEntity(tTuple)
         Set tRef = ..TupleRef("u", tTuple)
-        If (tStmt '= "") && $Data(^IVG.Ledger("sh", "s", tStmt)) {
-            Kill tQuals
-            Set tX = ""
-            For {
-                Set tX = $Order(^IVG.Ledger("sh", "s", tStmt, "q", tX), 1, tV)
-                Quit:tX=""
-                Set tQuals(tX) = tV
-            }
-            Do ..PutEntity("r", tKey, ..RelHash(.tQuals))
+        If tEntity '= "" {
+            Do ..PutEntity("r", tKey, tEntity)
         } ElseIf $Data(@tRef) {
             Do ..PutEntity("r", tKey, ..UnreadableHash())
         } Else {

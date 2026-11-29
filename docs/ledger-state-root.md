@@ -74,6 +74,29 @@ An entity that could not be read at all (a whole node, a whole relationship) has
 interior node above. A node with no labels and no properties still has a hash: `interior({"l": E, "p": E})` where
 `E = H(0x01)`. It is not the same as an absent node, which has no entry at all.
 
+### Statements that share a tuple
+
+A statement is identified by its statement id, not by its tuple. A graph in multigraph mode holds the same
+`(s, p, o, graph)` more than once (parallel edges), and the export lists each statement on a line of its own, ordered
+by its qualifiers. The key of a relationship is its tuple (below), so the tuple is one entity, and the entity hashes
+every statement it holds:
+
+```text
+one statement      rel      as above
+several statements rel_all  = interior({ "m": interior({ u32be(0): h_0, u32be(1): h_1, ... }) })
+                   where h_0, h_1, ... are the `rel` hashes of the statements, sorted as byte strings (equal hashes are
+                   kept: two statements with the same qualifiers are two entries)
+```
+
+The statement ids are not in the hash, so the root does not depend on them, nor on the order the statements were
+written. A tuple with one statement hashes as above, so a graph that has none of this has the root it always had. A
+tuple whose statements could not be read is the one `unreadable` entity. In an export file the rule is the same: two
+or more `rel` lines with one tuple are the several statements of that tuple.
+
+The replay that a root is computed from keeps the same distinction. A statement id used again replaces its statement
+(the old tuple loses it, the new one gains it); a statement deleted by id leaves the others of its tuple; a relationship
+that could not be read takes every statement of its tuple, and a statement created there resolves it.
+
 ## Where an entity goes in the tree
 
 An entity has a **key**, a byte string:
@@ -283,7 +306,7 @@ both can be rebuilt from the records, and `verify()` is what notices when they a
 
 - **The replayed state** (`"sh"`): the same logical graph `GraphState` keeps in memory: a node per `(graph, id)` with
   its labels and properties, an index of the named graphs that hold an id, a statement per statement id with its tuple
-  and qualifiers, the live statement of a tuple, and the relationships that could not be read. A value is stored as
+  and qualifiers, the live statements of each tuple (one or several), and the relationships that could not be read. A value is stored as
   `"S"_value` or `"U"` (unreadable); user text is a subscript only behind a one-character prefix, because an empty
   string is not a subscript and `"10"` sorts before `"9"`. It is what lets a commit re-hash a node whose one property
   changed without reading the whole graph.
