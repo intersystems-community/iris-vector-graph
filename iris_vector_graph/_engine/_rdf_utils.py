@@ -99,6 +99,37 @@ def _to_literal(val: str):
     return rdflib.Literal(s)
 
 
+def _prop_predicate(key: str, base_uri: str = "urn:ivg:"):
+    """The predicate a property key is exported under: an absolute IRI key as it is, else ``urn:ivg:prop/<key>``."""
+    from rdflib import URIRef
+
+    return URIRef(_mint_iri(key, base_uri)) if key.startswith(("http://", "https://", "urn:")) else URIRef(f"urn:ivg:prop/{key}")
+
+
+def _add_edge_triples(ctx, subj, pred, obj, quals) -> None:
+    """Add one relationship to ``ctx``: its triple and, when it has qualifiers, the reification the export writes
+    (a reifier ``rdf:reifies`` a statement node carrying the subject, predicate and object, with one triple per
+    qualifier). ``quals`` is the qualifier dict (the stored JSON, parsed), or empty."""
+    from rdflib import BNode, Literal, URIRef
+    from rdflib.namespace import RDF
+
+    ctx.add((subj, pred, obj))
+    if not quals:
+        return
+    reifier = BNode()
+    # rdflib 6/7 has no native triple-term support, so the statement identity is a structured blank node pattern
+    stmt_node = BNode()
+    ctx.add((stmt_node, RDF.subject, subj))
+    ctx.add((stmt_node, RDF.predicate, pred))
+    ctx.add((stmt_node, RDF.object, obj))
+    ctx.add((reifier, URIRef(_RDF_IRI + "reifies"), stmt_node))
+    for qk, qv in quals.items():
+        if qk in ("inferred",):
+            continue
+        qpred = URIRef(f"urn:ivg:qualifier/{qk}")
+        ctx.add((reifier, qpred, _to_literal(str(qv)) or Literal(str(qv))))
+
+
 def _build_rdflib_graph(
     conn,
     label_filter: Optional[List[str]] = None,
@@ -232,7 +263,7 @@ def _build_rdflib_graph(
             break
         for s, key, val, gid in rows:
             subj = _uri(s)
-            pred = _uri(key) if key.startswith(("http://", "https://", "urn:")) else URIRef(f"urn:ivg:prop/{key}")
+            pred = _prop_predicate(key, base_uri)
             lit = _to_literal(val)
             if lit is not None:
                 _target(gid).add((subj, pred, lit))
@@ -258,30 +289,13 @@ def _build_rdflib_graph(
             pred = _uri(p)
             obj = _uri(o_id)
             ctx = _target(gid)
-            ctx.add((subj, pred, obj))
-
-            # Qualifier reification using rdf:reifies as plain SPO triple
+            quals = None
             if qualifiers_json:
                 try:
                     quals = _json.loads(qualifiers_json) if isinstance(qualifiers_json, str) else qualifiers_json
-                    if quals and isinstance(quals, dict):
-                        reifier = BNode()
-                        # rdf:reifies points from reifier to the statement triple
-                        # Encoded as a plain triple: reifier rdf:reifies <<s p o>>
-                        # rdflib 6/7 has no native triple-term support, so we encode
-                        # the statement identity as a structured blank node pattern
-                        stmt_node = BNode()
-                        ctx.add((stmt_node, RDF.subject, subj))
-                        ctx.add((stmt_node, RDF.predicate, pred))
-                        ctx.add((stmt_node, RDF.object, obj))
-                        ctx.add((reifier, RDF_REIFIES, stmt_node))
-                        for qk, qv in quals.items():
-                            if qk in ("inferred",):
-                                continue
-                            qpred = URIRef(f"urn:ivg:qualifier/{qk}")
-                            ctx.add((reifier, qpred, _to_literal(str(qv)) or Literal(str(qv))))
                 except (ValueError, TypeError):
-                    pass
+                    quals = None
+            _add_edge_triples(ctx, subj, pred, obj, quals if isinstance(quals, dict) else None)
 
     cursor.close()
     return g

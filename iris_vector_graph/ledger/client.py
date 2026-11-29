@@ -31,6 +31,7 @@ logger = logging.getLogger("iris_vector_graph.ledger")
 LEDGER_CLASS = "Graph.KG.Ledger"
 REDACT_CLASS = "Graph.KG.LedgerRedact"
 CHAIN_CLASS = "Graph.KG.LedgerChain"
+SHAPELOG_CLASS = "Graph.KG.LedgerShapeLog"
 CHAIN_PAGE = 200
 CHUNK_CHARS = 1_000_000
 RECORD_PAGE = 5_000
@@ -126,6 +127,9 @@ class CommitResult:
     stmt_ids: Dict[int, str] = field(default_factory=dict)
     post_commit_applied: bool = False
     post_commit_error: Optional[str] = None
+    #: Spec 265 story 5: what the shape gate found (a :class:`~iris_vector_graph.ledger.shape_gate.CommitReport`: no
+    #: violations, since one rejects the commit, and any warnings). None when no shape is registered.
+    validation: Optional[Any] = None
 
 
 @dataclass
@@ -251,6 +255,8 @@ class GraphLedger:
     def __init__(self, engine):
         self._engine = engine
         self._hooks: List[Callable[[Dict[str, Any]], None]] = []
+        #: Most nodes the shape gate reads for one commit; over it the commit is refused (could not validate).
+        self.shape_scope_limit: int = 20_000
 
     # -- transport -------------------------------------------------------------
 
@@ -420,7 +426,41 @@ class GraphLedger:
         stays locked until the caller's transaction ends, so another commit waits for it (up to the lock timeout).
         """
         changeset.validate()
-        return self._commit_plain(changeset, kind)
+        if kind != "changeset":
+            # genesis, adoption, seal and redaction are the system's own revisions: never rejected by shapes (FR-032)
+            return self._commit_plain(changeset, kind)
+        return self._commit_checked(changeset)
+
+    def _commit_checked(self, changeset: Changeset) -> CommitResult:
+        """:meth:`commit` for a caller's changeset: with no shape registered it is sent as built, after one indexed
+        probe; with shapes it is checked first and pinned to the head it was checked against (spec 265 story 5)."""
+        from .errors import CouldNotValidateError
+
+        try:
+            shaped = self._shape_reader().has_shapes()
+        except Exception as e:
+            # a probe that fails is not "no shapes": the commit could be one the shapes would have refused
+            raise CouldNotValidateError(
+                f"could not tell whether shapes are registered ({type(e).__name__}: {e}); nothing was recorded",
+                reason="read_failed",
+            ) from e
+        if not shaped:
+            return self._commit_plain(changeset, "changeset")
+        from .shape_gate import commit_checked
+
+        return commit_checked(self, changeset)
+
+    def _scope_reader(self):
+        from .shape_gate import LiveScopeReader
+
+        return LiveScopeReader(self._engine.conn, self._schema())
+
+    def validated_against(self, revision_id: str) -> Optional[str]:
+        """The digest of the shape set ``revision_id`` was validated against (spec 265 FR-034), or None when no shape
+        was in force for it (or it is a revision the system made: genesis, adoption, seal, redaction, a shape's own
+        registration). It is the digest ``shapes(at=...).digest`` gives for the revision before it."""
+        out = self._call("Get", str(revision_id), cls=SHAPELOG_CLASS)
+        return out or None
 
     def _commit_plain(self, changeset: Changeset, kind: str) -> CommitResult:
         """:meth:`commit` without the shape gate: the transport, in the caller's transaction when it has one."""

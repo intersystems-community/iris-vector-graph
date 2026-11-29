@@ -336,8 +336,9 @@ def _fresh_setup(monkeypatch, grants_per_object=0):
 #: before writing anything, setup asks whether each of the three vector tables exists, to refuse a width change
 #: nobody asked for. 530 with 4.7.0 row 21's routine, CY_LIST_KINDS. 531 in 4.7.2: setup lists which of the shipped
 #: classes the namespace lacks (one %Dictionary.ClassDefinition SELECT), so a half-deployed namespace is named. 535 in 4.8.0: one more class, Graph.KG.LedgerChain
-#: (the ledger's hash chain), at four round trips a class.
-FRESH_SETUP_ROUND_TRIPS = 535
+#: (the ledger's hash chain), at four round trips a class. 539 with spec 265 story 5: one more class,
+#: Graph.KG.LedgerShapeLog (the shape set a revision was validated against).
+FRESH_SETUP_ROUND_TRIPS = 539
 
 
 def test_a_fresh_setup_makes_a_fixed_number_of_round_trips(monkeypatch):
