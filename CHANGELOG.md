@@ -20,6 +20,23 @@ SET n += row.props`, `WITH {a: 1} AS m MATCH (n) SET n += m` and the same on a r
   to the same statements as 4.7.2. Not covered: `UNWIND $rows AS row WITH row MATCH ... SET n += row.props` (the
   UNWIND row passed through a WITH) still raises.
 
+**Fixed: the revision ledger**
+
+- **A ledger enabled over edges that `BulkLoader.load_edges` wrote verifies `equal` when nobody has touched it.**
+  Symptom: `enable()` over bulk-loaded edges, then `verify()` straight away, answered `diverges` and listed every
+  one of those edges as an unrecorded write. Cause: `load_edges` inserts with `%NOINDEX %NOCHECK`, so a row is in
+  the table and in none of its indexes. The genesis read `rdf_edges ORDER BY s, p, o_id, graph_id`, which IRIS
+  answers from the unique key on `(s, p, o_id, graph_id, ekey)`, so it never saw those rows and recorded no
+  statement for them; `verify()` reads the table without an `ORDER BY`, from the data, and found them. The genesis
+  scans of `nodes`, `rdf_labels` and `rdf_props` ordered the same way (through the primary key, `idx_labels_s_label`
+  and `idx_props_s_key`). Now the genesis sends the four statements `verify()` sends, with no `ORDER BY`, and puts
+  the rows in order itself, so both read the same rows however they were inserted (`Graph.KG.LedgerGenesis`, an
+  ObjectScript change: run `initialize_schema()` once in each namespace after the upgrade). If you enabled a ledger
+  before this fix over bulk-loaded edges, its genesis is already written without them: `verify(adopt=True)` records
+  them as an adoption, once, and the ledger verifies `equal` after. Rows loaded `%NOINDEX` are still absent from an
+  index until `BulkLoader.rebuild_all_indices()` runs, as `load_edges` documents; run it after a bulk load so an
+  indexed read (a Cypher `MATCH`, a ledger commit that names one of those edges) sees them too.
+
 ### v4.7.2 (2026-11-29)
 
 Fixes wrong answers, failed writes and setup refusals in 4.7.1, and makes Bolt transactions, the ledger's `verify()`,

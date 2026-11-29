@@ -723,6 +723,22 @@ def _plain(text: Optional[str]) -> Optional[str]:
     return None if text is None else str(text)
 
 
+def canonical_selects(schema: str) -> Dict[str, str]:
+    """The statement :func:`read_canonical` sends for each table, keyed by table name.
+
+    Graph.KG.LedgerGenesis.Capture sends the same four texts, with no ORDER BY, and sorts the rows itself (a unit case
+    holds the two to each other). An ORDER BY that names an index's leading columns is read through that index, and a
+    row inserted ``%NOINDEX`` (``BulkLoader.load_edges``) is in none: the genesis did not record the bulk-loaded edges
+    and verify() read them, so an untouched ledger diverged (4.7.3).
+    """
+    return {
+        "nodes": f"SELECT node_id, graph_id FROM {schema}.nodes",
+        "rdf_labels": f"SELECT s, label, graph_id FROM {schema}.rdf_labels",
+        "rdf_props": f'SELECT s, "key", val, graph_id FROM {schema}.rdf_props',
+        "rdf_edges": f"SELECT s, p, o_id, graph_id, qualifiers FROM {schema}.rdf_edges",
+    }
+
+
 def read_canonical(
     conn, schema: str, tuple_stmt_lookup: Optional[Callable[[Tuple], Optional[str]]] = None
 ) -> GraphState:
@@ -739,22 +755,23 @@ def read_canonical(
             return st.nodes.setdefault(nid, NodeState())
         return st.graph_nodes.setdefault((g, nid), NodeState())
 
+    sql = canonical_selects(schema)
     cur = conn.cursor()
     try:
         # A node is per graph (4.7.2): the same id in two graphs is two nodes, and a row of a named graph is not
         # the default graph's.
-        cur.execute(f"SELECT node_id, graph_id FROM {schema}.nodes")
+        cur.execute(sql["nodes"])
         for nid, graph_id in cur.fetchall():
             node_of(graph_id, nid)
-        cur.execute(f"SELECT s, label, graph_id FROM {schema}.rdf_labels")
+        cur.execute(sql["rdf_labels"])
         for s, label, graph_id in cur.fetchall():
             node_of(graph_id, s).labels.add(label)
-        cur.execute(f'SELECT s, "key", val, graph_id FROM {schema}.rdf_props')
+        cur.execute(sql["rdf_props"])
         for s, key, val, graph_id in cur.fetchall():
             if key in RESERVED_PROPERTIES:
                 continue
             node_of(graph_id, s).props[key] = "" if val is None else str(val)
-        cur.execute(f"SELECT s, p, o_id, graph_id, qualifiers FROM {schema}.rdf_edges")
+        cur.execute(sql["rdf_edges"])
         for s, p, o, g, quals in cur.fetchall():
             g = _graph_key(g)
             if g is not None:
@@ -1036,6 +1053,7 @@ __all__ = [
     "compute_diff",
     "reconstruct",
     "VerificationReport",
+    "canonical_selects",
     "read_canonical",
     "compare",
     "verify",

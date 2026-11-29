@@ -14,39 +14,67 @@ Class Graph.KG.LedgerGenesis Extends %RegisteredObject
 ClassMethod Capture(pSeq As %Integer, pSchema As %String, ByRef pRecords, ByRef pFirst As %String, ByRef pLast As %String) As %String
 {
     Set pRecords = $Get(pRecords, 0)
+    // Every scan below is the statement verify() sends (replay.canonical_selects): no ORDER BY, and the rows are put
+    // in order here (Scan). An ORDER BY on an index's leading columns is read through that index, and a row inserted
+    // %NOINDEX (BulkLoader.load_edges) is in none of them: the genesis did not record a bulk-loaded edge while
+    // verify() read it from the data and called it an unrecorded write on an untouched ledger (4.7.3).
     // nodes, labels and properties are per graph (4.7.2): a named graph's record names its graph, the default
     // graph's has none. Before 4.7.2 every record had none, so a node only a named graph held was recorded as
     // the default graph's, and verify() read the tables the same way and called them equal.
-    // nodes
-    Set tRS = ##class(Graph.KG.LedgerApply).Run("SELECT node_id, graph_id FROM " _ pSchema _ ".nodes ORDER BY node_id, graph_id")
-    If tRS.%SQLCODE < 0 Return ##class(Graph.KG.Ledger).Err("inconsistent", "genesis node scan failed: " _ tRS.%Message)
-    While tRS.%Next() {
-        Do ##class(Graph.KG.LedgerApply).Rec(.pRecords, "create_node", "node", tRS.%GetData(1), "", "N", "S", ..GraphOf(tRS.%GetData(2)), "genesis")
+    // nodes: ordered by node_id, graph_id
+    Set tErr = ..Scan("SELECT node_id, graph_id FROM " _ pSchema _ ".nodes", $ListBuild(1, 2), "node")
+    If tErr '= "" {
+        Kill ^||IVG.GenesisScan
+        Return tErr
     }
-    // labels
-    Set tRS = ##class(Graph.KG.LedgerApply).Run("SELECT s, label, graph_id FROM " _ pSchema _ ".rdf_labels ORDER BY s, label, graph_id")
-    If tRS.%SQLCODE < 0 Return ##class(Graph.KG.Ledger).Err("inconsistent", "genesis label scan failed: " _ tRS.%Message)
-    While tRS.%Next() {
-        Do ##class(Graph.KG.LedgerApply).Rec(.pRecords, "add_label", "node", tRS.%GetData(1), tRS.%GetData(2), "N", "S", ..GraphOf(tRS.%GetData(3)), "genesis")
+    Set tRef = $Query(^||IVG.GenesisScan(""))
+    While tRef '= "" {
+        Set tRow = @tRef
+        Set tRef = $Query(@tRef)
+        Do ##class(Graph.KG.LedgerApply).Rec(.pRecords, "create_node", "node", $ListGet(tRow, 1), "", "N", "S", ..GraphOf($ListGet(tRow, 2)), "genesis")
     }
-    // properties (reserved names excluded, FR-014b)
-    Set tRS = ##class(Graph.KG.LedgerApply).Run("SELECT s, ""key"", val, graph_id FROM " _ pSchema _ ".rdf_props ORDER BY s, ""key"", graph_id")
-    If tRS.%SQLCODE < 0 Return ##class(Graph.KG.Ledger).Err("inconsistent", "genesis prop scan failed: " _ tRS.%Message)
-    While tRS.%Next() {
-        Set tKey = tRS.%GetData(2)
+    // labels: ordered by s, label, graph_id
+    Set tErr = ..Scan("SELECT s, label, graph_id FROM " _ pSchema _ ".rdf_labels", $ListBuild(1, 2, 3), "label")
+    If tErr '= "" {
+        Kill ^||IVG.GenesisScan
+        Return tErr
+    }
+    Set tRef = $Query(^||IVG.GenesisScan(""))
+    While tRef '= "" {
+        Set tRow = @tRef
+        Set tRef = $Query(@tRef)
+        Do ##class(Graph.KG.LedgerApply).Rec(.pRecords, "add_label", "node", $ListGet(tRow, 1), $ListGet(tRow, 2), "N", "S", ..GraphOf($ListGet(tRow, 3)), "genesis")
+    }
+    // properties (reserved names excluded, FR-014b): ordered by s, key, graph_id (columns 1, 2, 4)
+    Set tErr = ..Scan("SELECT s, ""key"", val, graph_id FROM " _ pSchema _ ".rdf_props", $ListBuild(1, 2, 4), "prop")
+    If tErr '= "" {
+        Kill ^||IVG.GenesisScan
+        Return tErr
+    }
+    Set tRef = $Query(^||IVG.GenesisScan(""))
+    While tRef '= "" {
+        Set tRow = @tRef
+        Set tRef = $Query(@tRef)
+        Set tKey = $ListGet(tRow, 2)
         If ##class(Graph.KG.LedgerApply).IsReserved(tKey) Continue
-        Do ##class(Graph.KG.LedgerApply).Rec(.pRecords, "set_prop", "node", tRS.%GetData(1), tKey, "N", "S" _ tRS.%GetData(3), ..GraphOf(tRS.%GetData(4)), "genesis")
+        Do ##class(Graph.KG.LedgerApply).Rec(.pRecords, "set_prop", "node", $ListGet(tRow, 1), tKey, "N", "S" _ $ListGet(tRow, 3), ..GraphOf($ListGet(tRow, 4)), "genesis")
     }
-    // relationships
-    Set tRS = ##class(Graph.KG.LedgerApply).Run("SELECT s, p, o_id, graph_id, qualifiers FROM " _ pSchema _ ".rdf_edges ORDER BY s, p, o_id, graph_id")
-    If tRS.%SQLCODE < 0 Return ##class(Graph.KG.Ledger).Err("inconsistent", "genesis edge scan failed: " _ tRS.%Message)
-    While tRS.%Next() {
+    // relationships: ordered by s, p, o_id, graph_id
+    Set tErr = ..Scan("SELECT s, p, o_id, graph_id, qualifiers FROM " _ pSchema _ ".rdf_edges", $ListBuild(1, 2, 3, 4), "edge")
+    If tErr '= "" {
+        Kill ^||IVG.GenesisScan
+        Return tErr
+    }
+    Set tRef = $Query(^||IVG.GenesisScan(""))
+    While tRef '= "" {
+        Set tRow = @tRef
+        Set tRef = $Query(@tRef)
         // A temporal edge's marked row (ADR-0009) is derived from the temporal store, not a governed
         // statement; verify's canonical read (replay.read_canonical) leaves it out, so the genesis does too
         // (4.6.0 R094: verify right after enable reported it as an unrecorded write).
-        If ..TemporalMarked(tRS.%GetData(5)) Continue
-        Set tS = tRS.%GetData(1), tP = tRS.%GetData(2), tO = tRS.%GetData(3), tG = tRS.%GetData(4)
-        Set tQuals = ##class(Graph.KG.LedgerApply).ParseQuals(tRS.%GetData(5))
+        If ..TemporalMarked($ListGet(tRow, 5)) Continue
+        Set tS = $ListGet(tRow, 1), tP = $ListGet(tRow, 2), tO = $ListGet(tRow, 3), tG = $ListGet(tRow, 4)
+        Set tQuals = ##class(Graph.KG.LedgerApply).ParseQuals($ListGet(tRow, 5))
         Set tStmt = ##class(Graph.KG.LedgerApply).AllocStmt(pSeq, tS, tP, tO, tG, .pFirst, .pLast)
         Do ##class(Graph.KG.LedgerApply).Rec(.pRecords, "create_rel", "rel", tStmt, "", "N", "S" _ ##class(Graph.KG.LedgerApply).TupleJson(tS, tP, tO, tG), tG, "genesis")
         Kill tKeys
@@ -59,6 +87,40 @@ ClassMethod Capture(pSeq As %Integer, pSchema As %String, ByRef pRecords, ByRef 
             Do ##class(Graph.KG.LedgerApply).Rec(.pRecords, "set_qual", "rel", tStmt, tK, "N", "S" _ tKeys(tK), tG, "genesis")
         }
     }
+    Kill ^||IVG.GenesisScan
+    Return ""
+}
+
+/// Read every row of pSql into ^||IVG.GenesisScan, ordered by the columns pKeys names (column numbers in the select
+/// list, 2 to 4 of them). The statement carries no ORDER BY, so the rows are the ones verify() reads whatever indexes
+/// hold them. Each key is prefixed so that a number-like id sorts as the text SQL sorts it (not as a numeric
+/// subscript) and an empty value is a legal subscript; the last subscript is the row's position, so two rows with one
+/// key (one relationship under two ekeys) are both kept. Answers "" or an error response; the caller walks the global
+/// with $Query and kills it.
+ClassMethod Scan(pSql As %String, pKeys As %List, pWhat As %String) As %String [ Private ]
+{
+    Kill ^||IVG.GenesisScan
+    Set tRS = ##class(Graph.KG.LedgerApply).Run(pSql)
+    If tRS.%SQLCODE < 0 Return ##class(Graph.KG.Ledger).Err("inconsistent", "genesis " _ pWhat _ " scan failed: " _ tRS.%Message)
+    Set tCols = tRS.%ResultColumnCount
+    Set tN = 0
+    While tRS.%Next() {
+        Set tN = tN + 1
+        Set tRow = ""
+        For tI = 1:1:tCols { Set tRow = tRow _ $ListBuild(tRS.%GetData(tI)) }
+        Set tK1 = "x" _ $ListGet(tRow, $ListGet(pKeys, 1)), tK2 = "x" _ $ListGet(tRow, $ListGet(pKeys, 2))
+        If $ListLength(pKeys) = 2 {
+            Set ^||IVG.GenesisScan(tK1, tK2, tN) = tRow
+        } Else {
+            Set tK3 = "x" _ $ListGet(tRow, $ListGet(pKeys, 3))
+            If $ListLength(pKeys) = 3 {
+                Set ^||IVG.GenesisScan(tK1, tK2, tK3, tN) = tRow
+            } Else {
+                Set ^||IVG.GenesisScan(tK1, tK2, tK3, "x" _ $ListGet(tRow, $ListGet(pKeys, 4)), tN) = tRow
+            }
+        }
+    }
+    If tRS.%SQLCODE < 0 Return ##class(Graph.KG.Ledger).Err("inconsistent", "genesis " _ pWhat _ " scan failed: " _ tRS.%Message)
     Return ""
 }
 
