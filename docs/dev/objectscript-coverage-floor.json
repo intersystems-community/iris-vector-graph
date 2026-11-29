@@ -49,6 +49,7 @@
     "Graph.KG.LedgerGenesis.1",
     "Graph.KG.LedgerRedact.1",
     "Graph.KG.LedgerRevision.1",
+    "Graph.KG.LedgerState.1",
     "Graph.KG.LedgerStats.1",
     "Graph.KG.MCPService.1",
     "Graph.KG.MCPToolSet.1",
