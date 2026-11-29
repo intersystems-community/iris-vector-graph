@@ -3946,25 +3946,90 @@ def _to_sql_init_part_from(
         context.from_clauses.append(cte_name)
 
 
-def _to_sql_handle_foreach(clause, context: TranslationContext, metadata) -> bool:
-    if isinstance(clause.source, ast.Literal) and isinstance(clause.source.value, list):
-        for item in clause.source.value:
-            orig_aliases = dict(context.variable_aliases)
-            context.variable_aliases[clause.variable] = "__foreach_literal__"
-            context.foreach_literals = getattr(context, "foreach_literals", {})
-            context.foreach_literals[clause.variable] = (
-                item.value if isinstance(item, ast.Literal) else item
+def _foreach_bindings(clause, context):
+    """What the FOREACH variable is bound to, one entry per element: ("literal", value) for a value known while
+    translating, ("alias", sql alias, "node" | "rel") for a node or a relationship the MATCH already binds. None when
+    the list is only known to the rows (a property, a WITH column, a collect()).
+
+    A literal list, a parameter holding a list, `range(a, b[, step])` of integer literals, a list of bound variables
+    (`[a, b]`) and `nodes(p)` / `relationships(p)` of a fixed-length named path are expanded: the body is translated
+    once per element, as a literal list always was (4.8.0: any other list ran the body once with the variable unbound,
+    `SELECT None.node_id`).
+    """
+    src = clause.source
+    if isinstance(src, ast.Literal) and isinstance(src.value, list):
+        out = []
+        for item in src.value:
+            if (
+                isinstance(item, ast.Variable)
+                and not item.is_parameter
+                and context.variable_aliases.get(item.name) not in (None, "__foreach_literal__")
+                and context.variable_types.get(item.name) in ("node", "relationship")
+            ):
+                kind = "node" if context.variable_types[item.name] == "node" else "rel"
+                out.append(("alias", context.variable_aliases[item.name], kind))
+            else:
+                out.append(("literal", item.value if isinstance(item, ast.Literal) else item))
+        return out
+    if isinstance(src, ast.Variable) and src.is_parameter and isinstance(context.input_params.get(src.name), list):
+        return [("literal", v) for v in context.input_params[src.name]]
+    if isinstance(src, ast.FunctionCall):
+        fn = src.function_name.lower()
+        ints = [a.value for a in src.arguments if isinstance(a, ast.Literal) and isinstance(a.value, int)
+                and not isinstance(a.value, bool)]
+        if fn == "range" and len(src.arguments) in (2, 3) and len(ints) == len(src.arguments):
+            step = ints[2] if len(ints) == 3 else 1
+            if step == 0:
+                raise SyntaxError("InvalidArgumentValue: range() step must not be 0")
+            return [("literal", v) for v in range(ints[0], ints[1] + (1 if step > 0 else -1), step)]
+        if (
+            fn in ("nodes", "relationships")
+            and len(src.arguments) == 1
+            and isinstance(src.arguments[0], ast.Variable)
+            and _is_fixed_named_path(context, src.arguments[0].name)
+            # a variable-length hop holds nodes no alias names: `nodes(p)` of it is not the aliases
+            and not any(
+                a in getattr(context, "_vlp_aliases", set())
+                for a in context.path_edge_aliases.get(src.arguments[0].name, [])
             )
-            for uc in clause.update_clauses:
-                if isinstance(uc, ast.UpdatingClause):
-                    translate_updating_clause(uc, context, metadata)
-            context.variable_aliases = orig_aliases
-            if hasattr(context, "foreach_literals"):
-                context.foreach_literals.pop(clause.variable, None)
-    else:
+        ):
+            path = src.arguments[0].name
+            if fn == "nodes":
+                aliases = context.path_node_aliases.get(path) or []
+            else:
+                aliases = context.path_edge_aliases.get(path) or []
+            if aliases and all(aliases):
+                return [("alias", a, "node" if fn == "nodes" else "rel") for a in aliases]
+    return None
+
+
+def _to_sql_handle_foreach(clause, context: TranslationContext, metadata) -> bool:
+    bindings = _foreach_bindings(clause, context)
+    if bindings is None:
+        raise SyntaxError(
+            "UnsupportedClause: FOREACH takes a list known when the query is translated: a list literal, a parameter, "
+            "range() of integers, a list of bound nodes or relationships, or nodes(p) / relationships(p) of a fixed-length "
+            "path; a property, a WITH column or collect() is not expanded by IVG"
+        )
+    for binding in bindings:
+        orig_aliases = dict(context.variable_aliases)
+        orig_types = dict(context.variable_types)
+        context.foreach_literals = getattr(context, "foreach_literals", {})
+        if binding[0] == "alias":
+            context.variable_aliases[clause.variable] = binding[1]
+            context.variable_types[clause.variable] = "node" if binding[2] == "node" else "relationship"
+            context.foreach_literals.pop(clause.variable, None)
+        else:
+            context.variable_aliases[clause.variable] = "__foreach_literal__"
+            context.foreach_literals[clause.variable] = binding[1]
         for uc in clause.update_clauses:
-            if isinstance(uc, ast.UpdatingClause):
+            if isinstance(uc, ast.ForeachClause):
+                _to_sql_handle_foreach(uc, context, metadata)
+            elif isinstance(uc, ast.UpdatingClause):
                 translate_updating_clause(uc, context, metadata)
+        context.variable_aliases = orig_aliases
+        context.variable_types = orig_types
+        context.foreach_literals.pop(clause.variable, None)
     return True
 
 

@@ -74,6 +74,19 @@ RETURN l[i..]` raised `Expected IDENTIFIER, got .`: the parser read `i..` as the
   to SQL. A literal bound that is a string, a list, a map, a boolean or a float raises `InvalidArgumentType: a list
 slice takes integer bounds`. Integers and `null` (a null bound answers null) are unchanged. The openCypher manual
   does not say what a float bound does; the TCK slices only integers and null.
+- **`FOREACH` over `nodes(p)`, `range()`, a parameter's list or a list of bound nodes runs its body once per element.**
+  The manual's own `MATCH p = (a)-[:R]->(b) FOREACH (n IN nodes(p) | SET n.v = 1)` translated to `SELECT
+None.node_id`: only a literal list was expanded, and any other list ran the body once with the variable unbound.
+  `FOREACH (i IN range(1, 3) | ...)` and `FOREACH (i IN $l | ...)` raised "Undefined variable: i". Now the body is
+  translated once per element, as it always was for a literal list, for: a literal list (a list of bound nodes or
+  relationships, `[a, b]`, binds the loop variable to them); a parameter holding a list; `range(a, b[, step])` of
+  integer literals; and `nodes(p)` / `relationships(p)` of a fixed-length named path. A list only the rows know (a
+  property, a WITH column, `collect()`, an UNWIND element, `nodes(p)` of a variable-length path) raises
+  `UnsupportedClause: FOREACH takes a list known when the query is translated` and writes nothing, in place of the run
+  with the variable unbound.
+- **A `FOREACH` inside a `FOREACH` writes.** `FOREACH (i IN [1, 2] | FOREACH (j IN [1] | CREATE (:P {i: i, j: j})))`
+  translated to no statement: the inner FOREACH was not an updating clause to the translator and was skipped, so the
+  query wrote nothing and said nothing. It is expanded in each outer iteration, with both variables bound.
 
 ### v4.7.2 (2026-11-29)
 

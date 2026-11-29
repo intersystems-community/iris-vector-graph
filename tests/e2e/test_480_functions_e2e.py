@@ -140,3 +140,54 @@ def test_480_m19_list_slice_of_a_stored_list(engines, route):
 def test_480_m20_list_slice_bound_that_is_no_integer(engines, route, bound):
     with pytest.raises(Exception, match="InvalidArgumentType"):
         ns463.rows(engines[route], f"RETURN [1, 2, 3][{bound}] AS r")
+
+
+# --- m04, m05: FOREACH over nodes(p), range(), a parameter's list; a FOREACH inside a FOREACH -----------------------
+
+
+@pytest.fixture()
+def chain(engines):
+    """T480G nodes g:a -[:R480]-> g:b, no `v` yet; removed after the test."""
+    e = engines["sql"]
+    ns463.rows(e, "MATCH (n:T480G) DETACH DELETE n")
+    ns463.rows(e, "CREATE (:T480G {id: 'g:a'})-[:R480]->(:T480G {id: 'g:b'})")
+    yield e
+    ns463.rows(e, "MATCH (n:T480G) DETACH DELETE n")
+    ns463.rows(e, "MATCH (n:T480H) DETACH DELETE n")
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_480_m04_foreach_over_nodes_of_a_path_sets_both_ends(engines, chain, route):
+    ns463.rows(engines[route], "MATCH p = (a:T480G)-[:R480]->(b:T480G) FOREACH (n IN nodes(p) | SET n.v = 1)")
+    got = ns463.rows(chain, "MATCH (n:T480G) RETURN n.id, n.v ORDER BY n.id")
+    assert got == [["g:a", 1], ["g:b", 1]], got
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_480_m04_foreach_over_relationships_of_a_path_sets_the_edge(engines, chain, route):
+    ns463.rows(engines[route], "MATCH p = (a:T480G)-[:R480]->(b:T480G) FOREACH (r IN relationships(p) | SET r.w = 7)")
+    got = ns463.rows(chain, "MATCH (:T480G)-[r:R480]->(:T480G) RETURN r.w")
+    assert got == [[7]], got
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_480_m04_foreach_over_range_and_a_parameter(engines, chain, route):
+    e = engines[route]
+    ns463.rows(e, "FOREACH (i IN range(1, 3) | CREATE (:T480H {i: i}))")
+    ns463.rows(e, "FOREACH (i IN $l | CREATE (:T480H {i: i}))", {"l": [10, 20]})
+    got = ns463.rows(chain, "MATCH (n:T480H) RETURN n.i ORDER BY n.i")
+    assert got == [[1], [2], [3], [10], [20]], got
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_480_m05_nested_foreach_writes_every_pair(engines, chain, route):
+    ns463.rows(engines[route], "FOREACH (i IN [1, 2] | FOREACH (j IN [7, 8] | CREATE (:T480H {i: i, j: j})))")
+    got = ns463.rows(chain, "MATCH (n:T480H) RETURN n.i, n.j ORDER BY n.i, n.j")
+    assert got == [[1, 7], [1, 8], [2, 7], [2, 8]], got
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_480_m04_foreach_over_a_property_is_a_named_error_and_writes_nothing(engines, chain, route):
+    with pytest.raises(Exception, match="UnsupportedClause"):
+        ns463.rows(engines[route], "MATCH (n:T480G) FOREACH (x IN n.tags | CREATE (:T480H {i: x}))")
+    assert ns463.rows(chain, "MATCH (n:T480H) RETURN count(n)") == [[0]]

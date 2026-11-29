@@ -72,20 +72,6 @@ def test_480_m03_return_star_with_more_items_projects_a_literal_star():
     assert "CAST('*'" not in sql, sql
 
 
-@pytest.mark.xfail(strict=True, reason="m04")
-def test_480_m04_foreach_over_an_expression_leaves_the_variable_unbound():
-    """clauses/foreach: the manual's own example, `FOREACH (n IN nodes(p) | SET n.v = 1)`; the SQL reads `None.node_id`."""
-    sql = _sql("MATCH p = (a)-[:R]->(b) FOREACH (n IN nodes(p) | SET n.v = 1)")
-    assert "None." not in sql, sql
-
-
-@pytest.mark.xfail(strict=True, reason="m05")
-def test_480_m05_nested_foreach_translates_to_nothing():
-    """clauses/foreach: a FOREACH inside a FOREACH; the translation has no statement, so the query writes nothing."""
-    stmts = _statements("FOREACH (i IN [1, 2] | FOREACH (j IN [1] | CREATE (:P {i: i, j: j})))")
-    assert stmts, "no statement: the nested FOREACH was dropped"
-
-
 @pytest.mark.xfail(strict=True, reason="m06")
 def test_480_m06_unit_subquery_translates_to_invalid_sql():
     """clauses/call-subquery: `CALL { CREATE (:X) }` (a subquery with no RETURN) emits `WITH SubQuery0 AS ( SELECT )`."""

@@ -351,8 +351,9 @@ class TestUnwindCreate:
             assert len(sql) >= 1
 
     def test_foreach_non_literal_expression(self):
-        sql = tr("FOREACH (x IN $items | SET x.done = true)", {"items": []})
-        assert "SELECT" in sql or sql == ""
+        # 4.8.0: a parameter's list is expanded as a literal one is; an empty list has no iterations, so no statement
+        result = tr_full("FOREACH (x IN $items | CREATE (:T {v: x}))", {"items": []})
+        assert [s for s in result.sql if s and s.strip()] == []
 
     def test_unwind_with_return(self):
         sql = tr("UNWIND [1, 2] AS x RETURN x")
