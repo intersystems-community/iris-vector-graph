@@ -181,7 +181,7 @@ Also: [Data formats](docs/setup/DATA_FORMATS.md), [Known issues](docs/KNOWN_ISSU
 [Semantic layer](docs/SEMANTIC_LAYER.md), [FHIR graph](docs/FHIR_GRAPH.md), [Communities](docs/COMMUNITIES.md).
 
 **If you run the IRIS instance IVG lives in**, read the [Admin Guide](docs/ADMIN_GUIDE.md): what IVG installs and
-where, the privileges it needs, optional components, backup, upgrade and troubleshooting. Upgrading from 4.5:
+where, the privileges it needs, optional components, backup, upgrade and troubleshooting. Upgrading: [from an older release](docs/migration/upgrading-from-older-releases.md); from 4.5,
 [Migrating to 4.6.0](docs/migration/v4.6.0.md).
 
 Changes in each release: [Changelog](CHANGELOG.md). Working on IVG itself: [CONTRIBUTING.md](CONTRIBUTING.md).

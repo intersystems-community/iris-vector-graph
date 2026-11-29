@@ -38,6 +38,33 @@ IRIS_HOST=localhost IRIS_PORT=1972 IRIS_NAMESPACE=USER IRIS_USERNAME=_SYSTEM IRI
   a long transaction holds the locks and uncommitted rows of its writes, which another connection reads (IRIS reads
   uncommitted) until it ends: keep one short.
 
+<!-- doc-test: skip reason="needs a running IVG Bolt listener and the neo4j driver; the doc-test namespace runs no Bolt server" -->
+
+```python
+from neo4j import GraphDatabase
+
+# Port 7687 by default. With IVG_API_KEY set, the key is the password; without it, any value is accepted.
+driver = GraphDatabase.driver("bolt://localhost:7687", auth=("neo4j", "your-key-or-anything"))
+
+
+def make(tx):
+    tx.run("CREATE (:Demo {id: 'kept'})")
+
+
+def make_then_fail(tx):
+    tx.run("CREATE (:Demo {id: 'rolled-back'})")
+    raise RuntimeError("stop")
+
+
+with driver.session() as session:
+    session.execute_write(make)  # committed
+    try:
+        session.execute_write(make_then_fail)  # raises: the driver rolls the transaction back
+    except RuntimeError:
+        pass
+    print(session.run("MATCH (n:Demo) RETURN n.id AS id ORDER BY id").value("id"))  # ['kept']
+```
+
 ## Authentication
 
 Setting `IVG_API_KEY` makes the server require the key on every route, the admin, discovery, Neo4j HTTP (`/db/...`)

@@ -551,7 +551,7 @@ The number of edges in `graph`; omitted (or None, `""`), the default graph.
 def erase_all() -> int
 ```
 
-Remove every graph's content, including the stores no per-graph erase reaches.
+Remove every graph's content, including the stores no per-graph erase reaches. Every BM25 index is emptied (4.7.2); `^IVF`, `^VecIdx` and `^PLAID` are not cleaned: rebuild them.
 
 #### `erase_graph`
 
@@ -559,7 +559,7 @@ Remove every graph's content, including the stores no per-graph erase reaches.
 def erase_graph(graph: Optional[str] = None) -> int
 ```
 
-Remove one graph's content from every store that holds it.
+Remove one graph's content from every store that holds it, the graph's BM25 indexes included (4.7.2: each is emptied, counters at zero, `k1`, `b` and the recorded graph kept, and it stays listed). `^IVF`, `^VecIdx` and `^PLAID` are not cleaned, because their entries do not record which graph they were built from: rebuild them (User Guide, erasure).
 
 #### `get_json_field_values`
 
@@ -2724,7 +2724,7 @@ Turn multigraph mode on or off for one graph (spec 234).
 def status(internals: bool = False) -> 'EngineStatus'
 ```
 
-What the namespace holds and what answers this engine's calls. Its row counts (`tables`, the report's `Graph:` line) are every graph's together; `node_count()` and `edge_count()` count one graph. Never refused by the first-access check (spec 262): on a namespace that refuses this engine it reports the namespace's IVG Schema (`None` with no record), the legacy-object count and the refusal, and probes nothing else.
+What the namespace holds and what answers this engine's calls. Its row counts (`tables`, the report's `Graph:` line) are every graph's together; `node_count()` and `edge_count()` count one graph. Never refused by the first-access check (spec 262): on a namespace that refuses this engine it reports the namespace's IVG Schema (`None` with no record), the legacy-object count and the refusal, and probes nothing else. `indexes.optional_not_built` (4.7.2) lists the optional indexes this namespace does not hold, such as `idx_edges_confidence` on IRIS 2026.3, which refuses it; IVG's own queries do not read them, and setup logs each at INFO.
 
 #### `verify_graph`
 
