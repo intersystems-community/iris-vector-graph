@@ -79,7 +79,17 @@ def _current_prefix() -> str:
 # WITH read, and as `node_id`, which a MATCH on the node reads, as it reads any node alias's (`<alias>.node_id` in the
 # edge, label and property joins). Without it `CALL ivg.ppr(..) YIELD node MATCH (node)-[:R]->(m)` named `PPR.node_id`
 # and IRIS refused the statement (SQLCODE -29, 4.6.0 R156).
-_PROC_CTE_ALIASES = frozenset(
+class _ProcCteNames(frozenset):
+    """The procedure CTE names, and the `<name>_<n>` a later call of the same procedure is given (_isolate_call)."""
+
+    def __contains__(self, item):
+        if frozenset.__contains__(self, item):
+            return True
+        base, sep, num = str(item).rpartition("_")
+        return bool(sep) and num.isdigit() and frozenset.__contains__(self, base)
+
+
+_PROC_CTE_ALIASES = _ProcCteNames(
     {
         "VecSearch",
         "BM25",
@@ -2360,7 +2370,7 @@ def yield_where_as_with(cypher_query: ast.CypherQuery) -> ast.CypherQuery:
             dataclasses.replace(
                 part,
                 procedure_call=dataclasses.replace(call, yield_where=None),
-                with_clause=ast.WithClause(items=[], star=True, where_clause=call.yield_where),
+                with_clause=ast.WithClause(items=[], star=True, where_clause=call.yield_where, after_call=True),
             )
         )
         if part.with_clause is not None:
@@ -2368,8 +2378,11 @@ def yield_where_as_with(cypher_query: ast.CypherQuery) -> ast.CypherQuery:
     return dataclasses.replace(cypher_query, query_parts=out) if changed else cypher_query
 
 
-def translate_procedure_call(proc: ast.CypherProcedureCall, context: TranslationContext) -> None:
+def translate_procedure_call(proc: ast.CypherProcedureCall, context: TranslationContext, joined: bool = False) -> None:
     """Translate a CALL procedure into a CTE prepended to context.stages.
+
+    `joined`: the call stands after other clauses (a MATCH, an UNWIND, a WITH, an earlier call), so the statement
+    reads its CTE by a join of its own; the call that opens the query is the statement's FROM.
 
     Supported:
     - ivg.*       — IVG-specific procedures (vector search, BFS, BM25, etc.)
@@ -2392,6 +2405,9 @@ def translate_procedure_call(proc: ast.CypherProcedureCall, context: Translation
             f"Unknown procedure: {name!r}. Supported: {', '.join(sorted(_IVG_PROCEDURES))}, test.*"
         )
     renames = _yield_renames(proc)
+    before = _call_snapshot(context)
+    if joined or before["procs"]:
+        _refuse_bound_yield_names(proc, context)
     if not renames:
         handler(proc, context)
     else:
@@ -2400,7 +2416,88 @@ def translate_procedure_call(proc: ast.CypherProcedureCall, context: Translation
         # was undefined)
         handler(dataclasses.replace(proc, yield_items=[orig for orig, _ in _yield_pairs(proc)]), context)
         _bind_yield_aliases(renames, context)
+    _isolate_call(proc, context, before, renames, joined)
     _mark_yielded_containers(proc, context)
+
+
+def _call_snapshot(context) -> dict:
+    """What a procedure's translation changes in the context, taken before it runs (_isolate_call undoes the part of
+    it that belongs to an earlier clause)."""
+    return {
+        "stages": list(context.stages),
+        "params": len(context.all_stage_params),
+        "procs": list(getattr(context, "_call_ctes", ())),
+        "proc_params": getattr(context, "_call_params", 0),
+        "aliases": dict(context.variable_aliases),
+        "scalars": set(context.scalar_variables),
+    }
+
+
+def _refuse_bound_yield_names(proc, context) -> None:
+    for _, name in _yield_pairs(proc):
+        if name in context.variable_aliases:
+            raise SyntaxError(
+                f"Procedure {proc.procedure_name}: YIELD name '{name}' is already bound (VariableAlreadyBound)"
+            )
+
+
+def _stage_name(stage: str) -> str:
+    return stage.split(" AS ")[0].strip()
+
+
+def _isolate_call(proc, context, before: dict, renames: dict, joined: bool) -> None:
+    """Make the CTE the call just built the call's own: a name of its own when an earlier call has that one, the
+    names an earlier clause bound kept, its parameters bound where its CTE stands in the statement, and, for a call
+    that is not the query's head, a join of the CTE into the statement.
+
+    A procedure used to be one CTE named for the procedure, and only the call that opened the query read it, so a
+    second call replaced the yielded names of the first, and a call after a MATCH, an UNWIND or a WITH read a CTE the
+    statement never selected from (4.8.0).
+    """
+    for orig in renames:  # `YIELD node AS n` binds `node` for a moment: an earlier clause's `node` is not lost to it
+        if orig in before["aliases"]:
+            context.variable_aliases[orig] = before["aliases"][orig]
+            if orig in before["scalars"]:
+                context.scalar_variables.add(orig)
+    fresh = context.stages[: len(context.stages) - len(before["stages"])]  # handlers insert at the front
+    if not fresh:
+        return
+    names = [_stage_name(st) for st in fresh]
+    used = {_stage_name(st) for st in before["stages"]}
+    if used & set(names):
+        k = 2
+        while any(f"{n}_{k}" in used for n in names):
+            k += 1
+        mapping = {n: f"{n}_{k}" for n in names}
+        pattern = re.compile(r"(?<![\w.])(" + "|".join(map(re.escape, mapping)) + r")(?!\w)")
+        fresh = [pattern.sub(lambda m: mapping[m.group(1)], st) for st in fresh]
+        context.stages[: len(fresh)] = fresh
+        names = [mapping[n] for n in names]
+        for var, cte in list(context.variable_aliases.items()):
+            if cte in mapping and before["aliases"].get(var) != cte:
+                context.variable_aliases[var] = mapping[cte]
+        marked = getattr(context, "_graph_row_ctes", None)
+        if marked is not None:
+            marked.update(mapping[n] for n in mapping if n in marked)
+        if getattr(context, "result_stage", None) in mapping:
+            context.result_stage = mapping[context.result_stage]
+    # the call's CTEs follow the earlier calls' and precede every stage the WITHs built; its parameters the same
+    n_new, n_old = len(fresh), len(before["procs"])
+    new_part, rest = context.stages[:n_new], context.stages[n_new:]
+    context.stages[:] = rest[:n_old] + new_part + rest[n_old:]
+    pp = before["proc_params"]
+    params = context.all_stage_params
+    moved = params[before["params"]:]
+    params[:] = params[:pp] + moved + params[pp:before["params"]]
+    context._call_ctes = before["procs"] + names
+    context._call_params = pp + len(moved)
+    if joined or before["procs"]:
+        cte = getattr(context, "result_stage", None) or names[0]
+        if cte not in context.from_clauses and f"CROSS JOIN {cte}" not in context.join_clauses:
+            if context.from_clauses:
+                context.join_clauses.append(f"CROSS JOIN {cte}")
+            else:
+                context.from_clauses.append(cte)
 
 
 #: a yielded column's signature type -> the container kind its JSON text is (`_container_kind`)
@@ -2558,7 +2655,7 @@ def _renamed_select(cte: str, select_sql: str, cols: dict) -> str:
     names = _select_output_names(select_sql)
     if names is None:
         raise ValueError(f"cannot read the columns of procedure CTE {cte} to rename {sorted(cols)}")
-    taken = set(cols.values())
+    taken = set(cols.values()) | set(cols)  # a renamed column leaves under its alias alone: `neighbor` is not read bare twice
     keep = [f"{inner}.{n}" for n in names if n not in taken]
     keep += [f"{inner}.{orig} AS {name}" for orig, name in cols.items()]
     return f"SELECT {', '.join(keep)}\nFROM (\n{select_sql}\n) {inner}"
@@ -5501,7 +5598,7 @@ def _tts_process_parts(cypher_query, context, metadata):
                 elif isinstance(clause, ast.WhereClause):
                     translate_where_clause(clause, context)
         if part.procedure_call is not None:
-            translate_procedure_call(part.procedure_call, context)
+            translate_procedure_call(part.procedure_call, context, joined=True)
             # For TCK procedures: add the CTE to FROM clause so the final SELECT can reference it
             tck_cte = getattr(context, "_tck_proc_cte", None)
             if tck_cte and tck_cte not in context.from_clauses:
@@ -7981,7 +8078,7 @@ def _has_star_with_items(q) -> bool:
     """A `WITH *, expr AS name` anywhere in `q`, its UNION branches, chained queries or `CALL { }` bodies."""
     for part in q.query_parts:
         w = part.with_clause
-        if w is not None and w.star and w.items:
+        if w is not None and w.star and (w.items or w.after_call):
             return True
         if any(isinstance(c, ast.SubqueryCall) and _has_star_with_items(c.inner_query) for c in part.clauses):
             return True
@@ -8048,7 +8145,9 @@ def _lower_with_star_items(cypher_query):
             scope.extend((y[1] or y[0]) if isinstance(y, tuple) else y for y in call.yield_items)
         scope = list(dict.fromkeys(n for n in scope if n))
         w = part.with_clause
-        if w is not None and w.star and w.items:
+        if w is not None and w.after_call and (unknown or not scope):
+            pass  # the translator's own `WITH *` reads the names the parser cannot list here (`YIELD *`)
+        elif w is not None and w.star and (w.items or w.after_call):
             if unknown:
                 raise SyntaxError("WITH * with more items after CALL ... YIELD * is not supported: name the yielded columns")
             taken = [i.alias or (i.expression.name if isinstance(i.expression, ast.Variable) else None) for i in w.items]
@@ -8202,8 +8301,8 @@ def _translate_to_sql(cypher_query, params, engine, procedures) -> SQLQuery:
     cypher_query = _bind_pattern_param_maps(cypher_query, params)
     cypher_query = _bind_dynamic_names(cypher_query, params)
     cypher_query = _lower_scoped_calls(cypher_query)
-    cypher_query = _lower_with_star_items(cypher_query)
     cypher_query = yield_where_as_with(cypher_query)
+    cypher_query = _lower_with_star_items(cypher_query)
     cypher_query, params = _isolate_colliding_parameters(cypher_query, params)
     graph_context = getattr(cypher_query, "graph_context", None)
     _check_deleted_entity_access(cypher_query)
@@ -8832,7 +8931,7 @@ def preprocess_order_by(query: ast.CypherQuery, context: TranslationContext) -> 
     # joined property row, `ORDER BY s` was ambiguous (SQLCODE -27; 4.6.0 R188)
     _keep = "|".join(sorted(_STAGE_QUALIFIED_COLUMNS))
     _proc_prefix_re = _re.compile(
-        r"^(?:Stage\d+(?!\.\"?(?:" + _keep + r")\"?(?![\w\"]))|" + "|".join(_PROC_CTE_ALIASES) + r")\.",
+        r"^(?:Stage\d+(?!\.\"?(?:" + _keep + r")\"?(?![\w\"]))|" + "|".join(n + r"(?:_\d+)?" for n in _PROC_CTE_ALIASES) + r")\.",
         _re.IGNORECASE,
     )
     # Inject alias_to_sql into context so compound ORDER BY expressions like `n + 2`

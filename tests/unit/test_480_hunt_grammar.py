@@ -44,11 +44,6 @@ ROOT_CAUSES = [
         "WITH 5 AS s MATCH (c:L)-[q:T]->(d) SET q.v = s * 2",
     ),
     (
-        "call-yield-then-write-after-match",
-        "parse error",
-        "MATCH (n) CALL ivg.neighbors('a') YIELD neighbor SET neighbor.seen = true",
-    ),
-    (
         "set-rel-property-computed",
         "unsupported-feature",
         "MATCH ()-[r:T]->() SET r.total = r.a + r.b",

@@ -304,6 +304,9 @@ class WithClause:
     order_by_clause: Optional['OrderByClause'] = None
     skip: Optional[Union[int, 'Variable']] = None
     limit: Optional[Union[int, 'Variable']] = None
+    #: the parser's own `WITH *` between a `CALL p() YIELD ...` that stands after other clauses and the clause that
+    #: follows it: the translator lists the names in scope, as for `WITH *, expr AS name`
+    after_call: bool = False
 
 
 @dataclass(slots=True)

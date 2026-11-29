@@ -84,20 +84,6 @@
   "note": ""
  },
  {
-  "id": "call-yield-then-write-after-match",
-  "kind": "root-cause",
-  "classification": "parse error",
-  "rank": 4,
-  "stage": "PARSE",
-  "message": "Expected EOF, got (SET|DELETE|DETACH|REMOVE|FOREACH)",
-  "query": "\\b(MATCH|UNWIND)\\b.*\\bCALL \\S+\\(.*\\bYIELD\\b",
-  "tier": null,
-  "ext": false,
-  "title": "MATCH ... CALL p() YIELD x, then SET, DELETE, DETACH DELETE or REMOVE: only a CALL that opens the query goes on to a writing clause (the in-query call joins its CTE to the rows by a path that is wrong for WITH too)",
-  "witness": "MATCH (n) CALL ivg.neighbors('a') YIELD neighbor SET neighbor.seen = true",
-  "note": ""
- },
- {
   "id": "set-map-literal-expression",
   "kind": "root-cause",
   "classification": "unsupported-feature",

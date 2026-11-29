@@ -119,19 +119,16 @@ s * 2` raise `UndefinedVariable: Variable 's' not defined` and write nothing. Th
   second statement `UNWIND $rows AS row MATCH (m:L {id: row.id}) WITH m, row SET m.q = row.t`.
 - **Check:** `MATCH (m:L) RETURN m.q`.
 
-### A second `CALL`, and a `CALL` after a `MATCH`, fail
+### A procedure's argument cannot read a variable, and a system procedure cannot follow another clause
 
-- **Symptom:** `CALL ivg.neighbors('a') YIELD neighbor CALL ivg.neighbors('b') YIELD neighbor AS nb2 RETURN neighbor,
-nb2` raises `Undefined variable: neighbor`; `MATCH (n:X) CALL ivg.neighbors('a') YIELD neighbor RETURN n.id, neighbor`
-  fails with SQLCODE -29 (or -23 with a `WITH n, neighbor` after it), and `MATCH (n:X) CALL ivg.neighbors(n.id)` says
-  the argument must be a literal or parameter. `CALL db.labels() YIELD label CALL db.relationshipTypes() ...` says a
-  second call is not supported. Each raises; none returns a wrong row.
-- **Cause:** a procedure becomes one CTE named for the procedure (`Neighbors`), yielded names are registered against
-  it, and `YIELD x AS y` keeps the procedure's own name. Only a `CALL` that opens the query adds the CTE to the
-  statement's `FROM`; a second call of the same procedure would reuse the CTE's name.
+- **Symptom:** `MATCH (n:X) CALL ivg.neighbors(n.id) YIELD neighbor ...` raises "argument must be a literal or
+  parameter". `CALL db.labels() YIELD label CALL db.relationshipTypes() ...` says a second call is not supported, and
+  `MATCH (n:X) CALL db.labels() YIELD label RETURN n.id, label` raises `Undefined variable: label`. Each raises; none
+  returns a wrong row. (A second `CALL ivg.*`, and one after a `MATCH`, an `UNWIND` or a `WITH`, run from 4.8.0.)
+- **Cause:** an `ivg.*` procedure is one CTE built while the query is translated, so its arguments are read then, not
+  per row; `db.*`, `dbms.*`, `apoc.*` and `gds.*` procedures are answered by the engine outside SQL.
 - **Versions:** all.
-- **Workaround:** run the second call as its own statement and join the rows in Python, or put the first call's
-  literal argument in the second statement's `$parameter`.
+- **Workaround:** run the call as its own statement and pass its answer to the next as a `$parameter`.
 - **Check:** the statement raises.
 
 ### `EXISTS (...)` with several patterns refuses a property map

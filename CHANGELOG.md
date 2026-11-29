@@ -448,6 +448,18 @@ OPTIONAL MATCH (n)-[:T*1..2]->(m)` raised `AttributeError` (and `IndexError` aft
 SKIP 2 }` was true for a node with one neighbour. `SKIP 0` and a positive integer `LIMIT`, which cannot change
   whether the subquery has a row, are read past; any other `SKIP` or `LIMIT` raises `UnsupportedFeature`.
 
+**Fixed: Cypher CALL and typing**
+
+- **A second `CALL`, and a `CALL` after a `MATCH`, an `UNWIND` or a `WITH`, run.** `CALL ivg.neighbors('a') YIELD
+neighbor CALL ivg.neighbors('b') YIELD neighbor AS nb2 RETURN neighbor, nb2` raised `Undefined variable: neighbor`,
+  and `MATCH (n) CALL ivg.neighbors('a') YIELD neighbor RETURN n.id, neighbor` failed with SQLCODE -29, because a
+  procedure was one CTE named for the procedure and only the call that opened the query was read. Each call is a CTE
+  of its own now (`Neighbors_2` for a second call of the same procedure), joined into the statement where the call
+  stands. A clause after such a call (`MATCH (n) CALL p() YIELD x SET n.k = x`, also CREATE, MERGE, DELETE, MATCH) is
+  part of the query, as it is after a call that opens it; it was parsed as a query of its own and ran once, on the
+  first row's values. A yielded name that is already bound raises `VariableAlreadyBound`, and `YIELD ... WHERE` after
+  an in-query call reads the yielded `score`, not the node's id.
+
 ### v4.7.2 (2026-11-29)
 
 Fixes wrong answers, failed writes and setup refusals in 4.7.1, and makes Bolt transactions, the ledger's `verify()`,
