@@ -352,6 +352,13 @@ does not implement`. The namespaces refused are `coll`, `string`, `graph`, `poin
   a list index; it reads the map. A list read by a string key is still the `InvalidArgumentType` error, raised at run
   time.
 
+**Fixed: Cypher scope and computed values**
+
+- **A WITH's WHERE reads a projected name in `IN`, `CONTAINS`, `STARTS WITH`, `ENDS WITH` and `=~`.** `MATCH (a:V) WITH
+a.label AS al WHERE al IN ['x', 'y'] RETURN al` raised `Undefined variable: al`; only `=`, `<>` and the orderings read
+  the alias. Behind it, `WHERE al IN $l` bound the list's JSON text in the first slot of `IN (?, ?, ?)` and lost the
+  list's last element.
+
 ### v4.7.2 (2026-11-29)
 
 Fixes wrong answers, failed writes and setup refusals in 4.7.1, and makes Bolt transactions, the ledger's `verify()`,

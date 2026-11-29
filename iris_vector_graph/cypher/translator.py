@@ -32762,6 +32762,14 @@ def _rename_variables(expr, renames: dict):
     return expr
 
 
+#: the operators whose alias operands `_translate_where_with_alias_expansion` expands itself
+_ALIAS_EXPANDED_OPS = frozenset({
+    ast.BooleanOperator.EQUALS, ast.BooleanOperator.NOT_EQUALS, ast.BooleanOperator.LESS_THAN,
+    ast.BooleanOperator.LESS_THAN_OR_EQUAL, ast.BooleanOperator.GREATER_THAN,
+    ast.BooleanOperator.GREATER_THAN_OR_EQUAL, ast.BooleanOperator.IS_NULL, ast.BooleanOperator.IS_NOT_NULL,
+})
+
+
 def _substitute_nested_aliases(expr, alias_to_expr: dict):
     """`_substitute_aliases` below the operands `_translate_where_with_alias_expansion` expands itself: a whole WHERE,
     an AND, OR or NOT operand, a comparison's or IS NULL's operand that is an alias. Expanded here, `WITH lhs < rhs AS
@@ -32773,6 +32781,10 @@ def _substitute_nested_aliases(expr, alias_to_expr: dict):
     op = expr.operator
     if op in (ast.BooleanOperator.AND, ast.BooleanOperator.OR, ast.BooleanOperator.NOT):
         operands = [_substitute_nested_aliases(o, alias_to_expr) for o in expr.operands]
+    elif op not in _ALIAS_EXPANDED_OPS:
+        # IN, CONTAINS, STARTS WITH, ENDS WITH, =~: the expansion below does not read these operands, so an alias is
+        # replaced here (`WITH a.label AS al WHERE al IN ['x']` raised `Undefined variable: al`)
+        operands = [_substitute_aliases(o, alias_to_expr) for o in expr.operands]
     else:
         # IN's list is not expanded there: `WITH s.tags AS t WHERE 'web' IN t` raised `Undefined variable: t`
         operands = [o if isinstance(o, ast.Variable) and not (op == ast.BooleanOperator.IN and i == 1)
@@ -32892,6 +32904,12 @@ def _translate_where_with_alias_expansion(expr, alias_to_expr: dict, context) ->
             typed_cond = _typed_comparison(op, _expanded(left_expr), _expanded(right_expr), context)
             if typed_cond is not None:
                 return typed_cond
+
+            if op not in _ALIAS_EXPANDED_OPS:
+                # IN, CONTAINS, ...: translated whole below the operands. The operands were translated here first and
+                # the SQL dropped, which left their parameters in the statement's list (`WHERE al IN $l` bound the
+                # list's JSON text in the first slot of `IN (?, ?, ?)` and lost its last element)
+                return translate_boolean_expression(expr, context)
 
             # Translate left side with alias expansion
             if isinstance(left_expr, ast.Variable) and left_expr.name in alias_to_expr:

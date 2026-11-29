@@ -70,8 +70,6 @@ TRANSLATE_CASES = [
     ("quantified-path", "MATCH (a:X)-[:R]->+(b:X) RETURN b", {}),
     # grounded: <exists expression> takes a <procedure specification>, and a statement may hold UNION
     ("union-in-braces", "MATCH (p:P) WHERE EXISTS { MATCH (p)-[:R]->(q) UNION MATCH (p)<-[:S]-(q) } RETURN p", {}),
-    # grounded: a WITH's WHERE reads the projected names; `=` works, `IN` does not
-    ("with-alias-where-in", "MATCH (a:V) WITH a.label AS al WHERE al IN ['x', 'y'] RETURN al", {}),
     # grounded: a variable a WITH does not carry is out of scope, so a later clause may bind the name again
     ("var-rebind-after-with", "MATCH (n:X) WITH n.id AS i UNWIND [1, 2] AS n RETURN i, n", {}),
     # grounded: relationships(p) on a path a WITH carries (nodes(p) and length(p) work there)
