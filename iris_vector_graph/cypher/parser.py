@@ -723,7 +723,12 @@ class Parser:
                                             TokenType.STAR, TokenType.SLASH):
                 return False
             j += 1
-        return True
+        else:
+            return False
+        # A pattern comprehension holds a relationship pattern, so the node's closing parenthesis is followed by a
+        # `-` or a `<`. Anything else (`[(1), 2]`, `[(n).a]`, `[(s)]`) is a list whose first item is parenthesised.
+        nxt = tokens[j + 1] if j + 1 < len(tokens) else None
+        return nxt is not None and nxt.kind in (TokenType.MINUS, TokenType.LESS_THAN, TokenType.ARROW_LEFT)
 
     def _parse_union_branch(self) -> ast.CypherQuery:
         # `USE GRAPH` prefixes the whole query. The translator rebuilds every branch

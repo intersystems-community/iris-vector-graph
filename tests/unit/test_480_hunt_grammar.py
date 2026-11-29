@@ -114,11 +114,6 @@ ROOT_CAUSES = [
         "MATCH (n) WHERE NOT EXISTS { MATCH (n)-[:T]->(k) RETURN k } RETURN n",
     ),
     (
-        "list-literal-starting-with-parenthesis",
-        "parse error",
-        "RETURN [(1), 2]",
-    ),
-    (
         "optional-match-unwind-write-scope",
         "unknown-variable-or-type-conflict",
         "OPTIONAL MATCH (n)-[rs:T]->(m) UNWIND [1] AS x SET n.a = 1 RETURN m",

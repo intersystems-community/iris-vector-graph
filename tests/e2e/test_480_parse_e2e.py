@@ -317,3 +317,24 @@ def test_unary_plus_on_a_string_is_an_error_as_unary_minus_is(engs, route):
         _run(e, "MATCH (n:PF) RETURN -n.s")
     with pytest.raises(Exception):
         _run(e, "MATCH (n:PF) RETURN +n.s")
+
+
+# --- list-literal-starting-with-parenthesis ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_a_list_may_start_with_a_parenthesis(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (:PF {k: 'a', v: 4})-[:PFR]->(:PF {k: 'b', v: 5})")
+    assert _typed(_run(e, "RETURN [(1), 2], [(1 + 2) * 3]")) == [[[(1, "int"), (2, "int")], [(9, "int")]]]
+    assert _run(e, "MATCH (n:PF {k: 'a'}) RETURN [(n).v, 2]") == [[[4, 2]]]
+    assert _run(e, "MATCH (n:PF) WITH n.v AS v ORDER BY v RETURN [(v), v]") == [[[4, 4]], [[5, 5]]]
+    assert _run(e, "MATCH (n:PF) WHERE n.v IN [(4), 9] RETURN n.k") == [["a"]]
+    assert _run(e, "UNWIND [(1), 2] AS x RETURN x ORDER BY x") == [[1], [2]]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_a_pattern_comprehension_still_reads_the_graph(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (:PF {k: 'a', v: 4})-[:PFR]->(:PF {k: 'b', v: 5})")
+    assert _run(e, "MATCH (a:PF {k: 'a'}) RETURN [(a)-[:PFR]->(b) | b.v]") == [[[5]]]

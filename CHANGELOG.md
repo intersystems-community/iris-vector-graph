@@ -94,6 +94,12 @@ tests); a backtick name that is an identifier (``$`a` ``) is the plain parameter
   unary minus (the operand is negated twice), so `+n.a` is the value for a number, null for null and an error for a
   string, as `-n.a` is. `SET n += {...}` is unchanged.
 
+- **A list literal may start with a parenthesis.** `RETURN [(1), 2]`, `[(s), 1]`, `[(n).a]` and
+  `WHERE n.a IN [(1), 2]` raised a parse error, and `[(s)]` returned a pattern comprehension over one node instead of a
+  list holding `s`: a `[` followed by `(` was always read as a pattern comprehension. It is one only when the
+  parenthesis closes on a node and a relationship follows (`[(a)-->(b) | b.x]`, `[(a)<-[:T]-(b) WHERE ... | ...]`);
+  anything else is a list whose first item is a parenthesised expression.
+
 **Fixed: the revision ledger**
 
 - **A ledger enabled over edges that `BulkLoader.load_edges` wrote verifies `equal` when nobody has touched it.**

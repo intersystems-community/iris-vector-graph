@@ -802,3 +802,75 @@ def test_set_plus_equals_is_not_a_unary_plus():
 def test_a_plus_with_no_operand_is_still_a_syntax_error(query):
     with pytest.raises(CypherParseError):
         parse_query(query)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# list-literal-starting-with-parenthesis: `[(1), 2]` is a list. A `[` followed by `(` is a pattern comprehension only
+# when the parenthesis closes on a node pattern that a relationship follows: `[(a)-->(b) | b.x]`.
+
+
+def _list_items(query):
+    value = parse_query(query).return_clause.items[0].expression
+    assert isinstance(value, ast.Literal) and isinstance(value.value, list), value
+    return value.value
+
+
+@pytest.mark.parametrize(
+    "query, count",
+    [
+        ("RETURN [(1)]", 1),
+        ("RETURN [(1), 2]", 2),
+        ("RETURN [(1 + 2) * 3, 4]", 2),
+        ("RETURN [(1), (2), (3)]", 3),
+        ("RETURN [((1)), 2]", 2),
+        ("RETURN [(true AND false), null]", 2),
+        ("RETURN [(1), 2][0]", None),
+    ],
+)
+def test_a_list_literal_may_start_with_a_parenthesis(query, count):
+    if count is not None:
+        assert len(_list_items(query)) == count
+    assert _translate(query).sql
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "MATCH (s:L) RETURN [(s), 1]",
+        "MATCH (s:L) RETURN [(s)]",
+        "MATCH (n:L) RETURN [(n).a]",
+        "MATCH (n:L) RETURN [(n).a, 2]",
+        "MATCH (n:L) WITH n.a AS a RETURN [(a), a]",
+        "MATCH (n:L) WHERE n.a IN [(1), 2] RETURN n",
+        "UNWIND [(1), 2] AS x RETURN x",
+        "MATCH (n:L) RETURN [(n.a), 1]",
+    ],
+)
+def test_a_list_that_starts_with_a_parenthesised_variable_or_property_translates(query):
+    assert _translate(query).sql
+
+
+def test_a_list_literal_in_parentheses_reads_the_same_with_or_without_them():
+    assert [i.value for i in _list_items("RETURN [(1), (2)]")] == [i.value for i in _list_items("RETURN [1, 2]")]
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "MATCH (a:L) RETURN [(a)-->(b) | b.x]",
+        "MATCH (a:L) RETURN [(a)-[:T]->(b) WHERE b.x > 1 | b.x]",
+        "MATCH (a:L) RETURN [(a)<--(b) | b.x]",
+        "MATCH (a:L) RETURN [(a)--(b) | b.x]",
+        "MATCH (a:L) RETURN [p = (a)-->(b) | length(p)]",
+        "MATCH (a:L) RETURN [(a:L)-->() | 1]",
+    ],
+)
+def test_a_pattern_comprehension_is_still_one(query):
+    expr = parse_query(query).return_clause.items[0].expression
+    assert isinstance(expr, ast.PatternComprehension)
+
+
+def test_a_pattern_comprehension_with_no_relationship_is_a_list_not_a_pattern():
+    # openCypher: a pattern comprehension holds a relationship pattern; `[(a) | 1]` is not one and not a list either
+    with pytest.raises(CypherParseError):
+        parse_query("MATCH (a:L) RETURN [(a) | 1]")

@@ -238,20 +238,6 @@
   "note": ""
  },
  {
-  "id": "list-literal-starting-with-parenthesis",
-  "kind": "root-cause",
-  "classification": "parse error",
-  "rank": 22,
-  "stage": "PARSE",
-  "message": null,
-  "query": "\\[\\(",
-  "tier": null,
-  "ext": false,
-  "title": "A list literal whose first item starts with a parenthesis: `[(s), 1]`, `[(1)]`, `[(n).a]` (read as a pattern comprehension)",
-  "witness": "RETURN [(1), 2]",
-  "note": ""
- },
- {
   "id": "optional-match-unwind-write-scope",
   "kind": "root-cause",
   "classification": "unknown-variable-or-type-conflict",
