@@ -107,6 +107,7 @@ class Rig:
         self.ledger._shape_reader = lambda: self.reader
         self.ledger._scope_reader = lambda: self.world
         self.ledger.head = self._head
+        self.ledger.unreadable_items = lambda: []
         self._patches = [
             patch.object(self.ledger, "_send_changeset", side_effect=self._send),
             patch.object(shape_gate, "open_txn", side_effect=lambda conn, schema: self.txn),

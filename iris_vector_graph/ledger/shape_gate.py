@@ -394,29 +394,141 @@ def _too_large(n: int, limit: int) -> CouldNotValidateError:
 _PARSED: "OrderedDict[str, Any]" = OrderedDict()
 
 
-def _parsed(shape_set: ShapeSet):
-    """``(combined graph, {subject node: shape name})`` of a shape set, parsed once per digest."""
+@dataclass
+class _Parsed:
+    graph: Any  #: every shape's triples
+    owner: Dict[Any, str]  #: subject node -> the name of the shape that holds it
+    terms: Dict[str, Set[str]]  #: shape name -> every IRI its triples use
+    tolerant: Dict[str, bool]  #: shape name -> registered with allow_unreadable
+
+
+def _parsed(shape_set: ShapeSet) -> _Parsed:
+    """The shape set parsed once per digest."""
     key = shape_set.digest or ""
     hit = _PARSED.get(key)
     if hit is not None:
         _PARSED.move_to_end(key)
         return hit
+    from rdflib import URIRef
+
     rdflib, _ = require_validator()
-    combined = rdflib.Graph()
-    owner: Dict[Any, str] = {}
+    out = _Parsed(rdflib.Graph(), {}, {}, {})
     for shape in shape_set.shapes:
         try:
             g = shape.graph()
         except Exception as e:
             raise CouldNotValidateError(f"{e}; nothing was recorded", reason="malformed_shape") from e
         for t in g:
-            combined.add(t)
+            out.graph.add(t)
         for subj in set(g.subjects()):
-            owner.setdefault(subj, shape.name)
-    _PARSED[key] = (combined, owner)
+            out.owner.setdefault(subj, shape.name)
+        out.terms[shape.name] = {str(x) for t in g for x in t if isinstance(x, URIRef)}
+        out.tolerant[shape.name] = shape.allow_unreadable
+    _PARSED[key] = out
     while len(_PARSED) > 8:
         _PARSED.popitem(last=False)
-    return combined, owner
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# items recorded as unreadable
+# --------------------------------------------------------------------------- #
+
+Item = Tuple[str, Any, str]  # ("node", id, attr) | ("rel", (s, p, o, graph), attr)
+
+
+def _item_from_ledger(d: Dict[str, Any]) -> Item:
+    import json
+
+    if d["kind"] == "node":
+        return ("node", str(d["id"]), str(d.get("attr") or ""))
+    t = json.loads(d["id"])
+    return ("rel", (str(t["s"]), str(t["p"]), str(t["o"]), _g(t.get("graph"))), str(d.get("attr") or ""))
+
+
+def _item_named(item: Item):
+    """``(kind, id, attr)`` as ``ledger.unreadable_items()`` gives it (a relationship's id is its tuple as JSON)."""
+    import json
+
+    kind, key, attr = item
+    if kind == "node":
+        return (kind, key, attr)
+    s, p, o, g = key
+    return (kind, json.dumps({"graph": g, "o": o, "p": p, "s": s}, sort_keys=True, separators=(",", ":")), attr)
+
+
+def _after_ops(items: Set[Item], ops: Sequence[Dict[str, Any]]) -> Set[Item]:
+    """The unreadable items once the changeset's operations have been applied: the marks it makes are added, what it
+    states a value for or deletes is resolved (as ``Graph.KG.LedgerApply`` does)."""
+    out = set(items)
+
+    def drop_node(nid: str, attr: Optional[str] = None):
+        for it in [i for i in out if i[0] == "node" and i[1] == nid and (attr is None or i[2] == attr)]:
+            out.discard(it)
+
+    def drop_rel(key, attr: Optional[str] = None):
+        for it in [i for i in out if i[0] == "rel" and i[1] == key and (attr is None or i[2] == attr)]:
+            out.discard(it)
+
+    for i, op in enumerate(ops):
+        kind = op.get("op")
+        if kind in ("create_node", "upsert_node"):
+            nid = str(op["id"])
+            drop_node(nid, "")
+            if op.get("labels"):
+                drop_node(nid, "labels")
+            for k in op.get("props") or {}:
+                drop_node(nid, f"prop:{k}")
+        elif kind == "delete_node":
+            drop_node(str(op["id"]))
+        elif kind in ("set_prop", "remove_prop"):
+            drop_node(str(op["id"]), f"prop:{op['key']}")
+        elif kind in ("create_rel", "upsert_rel"):
+            t = op["tuple"]
+            drop_rel((str(t["s"]), str(t["p"]), str(t["o"]), _g(t.get("graph"))))
+        elif kind == "delete_rel":
+            drop_rel(_rel_key(op["ref"], ops, i))
+        elif kind == "mark_unreadable":
+            what = op.get("item")
+            if what == "node":
+                out.add(("node", str(op["id"]), ""))
+            elif what == "labels":
+                out.add(("node", str(op["id"]), "labels"))
+            elif what == "prop":
+                out.add(("node", str(op["id"]), f"prop:{op['key']}"))
+            elif what == "rel":
+                t = op["tuple"]
+                out.add(("rel", (str(t["s"]), str(t["p"]), str(t["o"]), _g(t.get("graph"))), ""))
+            elif what == "qual":
+                out.add(("rel", _rel_key(op["ref"], ops, i), f"qual:{op['key']}"))
+    return out
+
+
+def _needed(item: Item, terms: Set[str]) -> bool:
+    """Does a shape whose IRIs are ``terms`` depend on the item that could not be read?"""
+    from iris_vector_graph._engine._rdf_utils import _mint_iri, _prop_predicate
+
+    kind, key, attr = item
+    if kind == "node":
+        if attr == "":
+            return True  # the node itself: its class, its values and whether it is there at all
+        if attr == "labels":
+            return SH + "class" in terms or SH + "targetClass" in terms
+        return str(_prop_predicate(attr[5:])) in terms
+    if attr == "":
+        return _mint_iri(key[1]) in terms
+    return f"urn:ivg:qualifier/{attr[5:]}" in terms
+
+
+def blocking_unreadable(
+    items: Iterable[Dict[str, Any]], ops: Sequence[Dict[str, Any]], scope: Set[str], parsed: _Parsed
+) -> List[Item]:
+    """The unreadable items, in the scope and after the changeset, that a shape not registered with an allowance needs."""
+    held = {_item_from_ledger(d) for d in items}
+    held = {i for i in held if (i[1] in scope if i[0] == "node" else (i[1][0] in scope or i[1][2] in scope))}
+    now = _after_ops(held, ops)
+    strict = [t for name, t in parsed.terms.items() if not parsed.tolerant[name]]
+    return sorted((i for i in now if any(_needed(i, terms) for terms in strict)), key=lambda i: (i[0], str(i[1]), i[2]))
 
 
 def _to_rdflib(proj: Projection, ids: Iterable[str]):
@@ -518,17 +630,31 @@ def check_changeset(
     reader,
     *,
     scope_limit: int = DEFAULT_SCOPE_LIMIT,
+    unreadable: Iterable[Dict[str, Any]] = (),
 ) -> CommitReport:
     """Check ``changeset`` against ``shape_set`` on the graph ``reader`` reads, without writing anything.
 
-    Returns the :class:`CommitReport`; the caller raises :class:`ShapeViolationError` when it does not conform. Anything
-    that stops the check is :class:`CouldNotValidateError`."""
+    ``unreadable`` is the ledger's list of items recorded as unreadable (``ledger.unreadable_items()``). Returns the
+    :class:`CommitReport`; the caller raises :class:`ShapeViolationError` when it does not conform. Anything that stops
+    the check is :class:`CouldNotValidateError`, which is also what an unreadable item a shape needs is."""
     _rdflib, pyshacl = require_validator()
-    parsed, owner = _parsed(shape_set)
+    parsed = _parsed(shape_set)
     shapes_graph = _rdflib.Graph()
-    shapes_graph += parsed  # the validator may add to the graph it is given; the cached one stays as parsed
+    shapes_graph += parsed.graph  # the validator may add to the graph it is given; the cached one stays as parsed
+    owner = parsed.owner
     touched, last = touched_nodes(changeset)
     before, touched, tied = load_scope(reader, touched, scope_limit)
+    blocked = blocking_unreadable(unreadable, changeset.ops, set(before.nodes), parsed)
+    if blocked:
+        named = [_item_named(i) for i in blocked]
+        shown = ", ".join(f"{k} {i!r} {a!r}" if a else f"{k} {i!r}" for k, i, a in named[:10])
+        raise CouldNotValidateError(
+            "a registered shape needs items that were recorded as unreadable, so the changeset cannot be shown to "
+            f"satisfy it: {shown}{' and more' if len(named) > 10 else ''}. Nothing was recorded. Read them and record "
+            "them, or register the shape with allow_unreadable=True",
+            reason="unreadable",
+            items=named,
+        )
     after = before.copy()
     apply_ops(after, changeset.ops)
     ids = set(before.nodes) | set(after.nodes)
@@ -609,8 +735,16 @@ def commit_checked(ledger, changeset: Changeset):
         pinned = replace(changeset, expected_head=head.revision_id)
         report = None
         if shape_set:
+            try:
+                unreadable = ledger.unreadable_items()
+            except Exception as e:
+                raise CouldNotValidateError(
+                    f"could not read which items are recorded as unreadable ({type(e).__name__}: {e}); "
+                    "nothing was recorded",
+                    reason="read_failed",
+                ) from e
             report = check_changeset(
-                changeset, shape_set, ledger._scope_reader(), scope_limit=ledger.shape_scope_limit
+                changeset, shape_set, ledger._scope_reader(), scope_limit=ledger.shape_scope_limit, unreadable=unreadable
             )
             if not report.conforms:
                 raise ShapeViolationError(report)
