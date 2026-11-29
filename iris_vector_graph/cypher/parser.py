@@ -942,6 +942,59 @@ class Parser:
             return comprehension
         return ast.FunctionCall(function_name="size", arguments=[comprehension])
 
+    def _refuse_path_pattern_group(self, tok: Token) -> None:
+        raise CypherParseError(
+            "UnsupportedFeature: quantified path pattern, a parenthesised path pattern such as "
+            "`((a)-[:R]->(b)){1,3}`: IVG takes a quantifier on one relationship, `(a)-[:R]->+(b)` or "
+            "`(a)-[:R]->{1,3}(b)`",
+            tok.line,
+            tok.column,
+        )
+
+    def _apply_quantifier(self, rel: ast.RelationshipPattern) -> ast.RelationshipPattern:
+        """A quantifier after a relationship pattern (`->+`, `->*`, `->?`, `->{m,n}`) is the variable-length hop of
+        that range: `+` is 1 or more, `*` 0 or more, `?` 0 or 1, `{m,n}` m to n (`{,n}` from 0, `{m,}` and the open
+        ends to the same limit `*` has)."""
+        tok = self.peek()
+        if tok.kind not in (TokenType.PLUS, TokenType.STAR, TokenType.QUESTION, TokenType.LBRACE):
+            return rel
+        self.eat()
+        if tok.kind == TokenType.PLUS:
+            low, high = 1, 100
+        elif tok.kind == TokenType.STAR:
+            low, high = 0, 100
+        elif tok.kind == TokenType.QUESTION:
+            low, high = 0, 1
+        else:
+            low, high = self._parse_quantifier_braces(tok)
+        if rel.variable_length is not None:
+            raise CypherParseError("A relationship takes a quantifier or a `*` range, not both", tok.line, tok.column)
+        if high < low:
+            # an empty interval (`{3,1}`) matches no path, as `*3..1` does
+            rel.types = [ast.EMPTY_INTERVAL_TYPE]
+        else:
+            rel.variable_length = ast.VariableLength(low, high)
+        return rel
+
+    def _parse_quantifier_braces(self, tok: Token) -> tuple:
+        """`{m}`, `{m,n}`, `{m,}` and `{,n}`, after the opening brace."""
+        low = high = None
+        if self.peek().kind == TokenType.INTEGER_LITERAL:
+            low = int(self.eat().value)
+        if self.matches(TokenType.COMMA):
+            if self.peek().kind == TokenType.INTEGER_LITERAL:
+                high = int(self.eat().value)
+            if low is None and high is None:
+                raise CypherParseError("A quantifier `{,}` needs a lower or an upper bound", tok.line, tok.column)
+            low = 0 if low is None else low
+            high = 100 if high is None else high
+        elif low is None:
+            raise CypherParseError("A quantifier `{}` needs a number: `{2}`, `{1,3}`, `{2,}` or `{,3}`", tok.line, tok.column)
+        else:
+            high = low
+        self.expect(TokenType.RBRACE)
+        return low, high
+
     def parse_unwind_clause(self) -> ast.UnwindClause:
         """Parse UNWIND [1,2,3] AS x"""
         self.expect(TokenType.UNWIND)
@@ -1456,14 +1509,18 @@ class Parser:
         nodes.append(self.parse_node_pattern(inline_where))
 
         while self.peek().kind in (TokenType.MINUS, TokenType.ARROW_LEFT):
-            relationships.append(self.parse_relationship_pattern(inline_where))
+            relationships.append(self._apply_quantifier(self.parse_relationship_pattern(inline_where)))
             nodes.append(self.parse_node_pattern(inline_where))
+        if self.peek().kind == TokenType.LPAREN:
+            self._refuse_path_pattern_group(self.peek())
 
         return ast.GraphPattern(nodes=nodes, relationships=relationships)
 
     def parse_node_pattern(self, inline_where: Optional[list] = None) -> ast.NodePattern:
         """Parse (variable:Label {props})"""
         self.expect(TokenType.LPAREN)
+        if self.peek().kind == TokenType.LPAREN:
+            self._refuse_path_pattern_group(self.peek())
 
         var = None
         if self.peek().kind == TokenType.IDENTIFIER:

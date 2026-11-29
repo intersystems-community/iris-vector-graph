@@ -528,3 +528,60 @@ def test_a_scoped_call_reads_only_what_it_imports(q, message):
 def test_a_malformed_scoped_call_is_a_parse_error(q):
     with pytest.raises(CypherParseError):
         parse_query(q)
+
+
+# --- 9. quantified relationships: ->+  ->*  ->?  ->{m,n} ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "quantified, hops",
+    [
+        ("MATCH (a:X)-[:R]->+(b) RETURN b.id AS i", "MATCH (a:X)-[:R*1..]->(b) RETURN b.id AS i"),
+        ("MATCH (a:X)-[:R]->*(b) RETURN b.id AS i", "MATCH (a:X)-[:R*0..]->(b) RETURN b.id AS i"),
+        ("MATCH (a:X)-[:R]->?(b) RETURN b.id AS i", "MATCH (a:X)-[:R*0..1]->(b) RETURN b.id AS i"),
+        ("MATCH (a:X)-[:R]->{2}(b) RETURN b.id AS i", "MATCH (a:X)-[:R*2]->(b) RETURN b.id AS i"),
+        ("MATCH (a:X)-[:R]->{2,4}(b) RETURN b.id AS i", "MATCH (a:X)-[:R*2..4]->(b) RETURN b.id AS i"),
+        ("MATCH (a:X)-[:R]->{2,}(b) RETURN b.id AS i", "MATCH (a:X)-[:R*2..]->(b) RETURN b.id AS i"),
+        ("MATCH (a:X)-[:R]->{,3}(b) RETURN b.id AS i", "MATCH (a:X)-[:R*0..3]->(b) RETURN b.id AS i"),
+        ("MATCH (a:X)-[:R]->{1,3}(b) RETURN b.id AS i", "MATCH (a:X)-[:R*1..3]->(b) RETURN b.id AS i"),
+        ("MATCH (a:X)<-[:R]-{1,3}(b) RETURN b.id AS i", "MATCH (a:X)<-[:R*1..3]-(b) RETURN b.id AS i"),
+        ("MATCH (a:X)-[:R]-+(b) RETURN b.id AS i", "MATCH (a:X)-[:R*1..]-(b) RETURN b.id AS i"),
+        ("MATCH (a:X)-[:R]-{1,2}(b) RETURN b.id AS i", "MATCH (a:X)-[:R*1..2]-(b) RETURN b.id AS i"),
+        ("MATCH (a:X)-[r:R]->+(b) RETURN b.id AS i, size(r) AS n", "MATCH (a:X)-[r:R*1..]->(b) RETURN b.id AS i, size(r) AS n"),
+        ("MATCH (a:X)-[:R|S]->{2,3}(b) RETURN b.id AS i", "MATCH (a:X)-[:R|S*2..3]->(b) RETURN b.id AS i"),
+        ("MATCH (a:X)-[]->{1,2}(b) RETURN b.id AS i", "MATCH (a:X)-[*1..2]->(b) RETURN b.id AS i"),
+        ("MATCH (a:X {id: 'a'})-[:R]->{1,2}(b:Y WHERE b.v > 1) RETURN b.id AS i",
+         "MATCH (a:X {id: 'a'})-[:R*1..2]->(b:Y) WHERE b.v > 1 RETURN b.id AS i"),
+    ],
+)
+def test_a_quantified_relationship_is_the_variable_length_hop_it_spells(quantified, hops):
+    assert _sql(quantified) == _sql(hops)
+
+
+def test_a_quantifier_that_makes_an_empty_interval_matches_nothing_as_a_star_range_does():
+    assert _sql("MATCH (a:X)-[:R]->{3,1}(b) RETURN b.id AS i") == _sql("MATCH (a:X)-[:R*3..1]->(b) RETURN b.id AS i")
+
+
+@pytest.mark.parametrize("q, message", [
+    ("MATCH (a)-[:R*1..2]->+(b) RETURN b", "A relationship takes a quantifier or a `\\*` range, not both"),
+    ("MATCH ((a)-[:R]->(b))+ RETURN b", "UnsupportedFeature: quantified path pattern"),
+    ("MATCH (a) ((b)-[:R]->(c)){1,3} (d) RETURN d", "UnsupportedFeature: quantified path pattern"),
+    ("MATCH ((a)-[:R]->(b)) RETURN b", "UnsupportedFeature: quantified path pattern"),
+    ("MATCH (a)-[:R]->{1,2}{3}(b) RETURN b", "Expected"),
+])
+def test_a_quantifier_ivg_cannot_answer_is_a_named_error(q, message):
+    with pytest.raises(CypherParseError, match=message):
+        parse_query(q)
+
+
+@pytest.mark.parametrize("q", ["MATCH (a)-[:R]->{}(b) RETURN b", "MATCH (a)-[:R]->{a}(b) RETURN b",
+                               "MATCH (a)-[:R]->{1,2(b) RETURN b", "MATCH (a)-[:R]->{1,2,3}(b) RETURN b",
+                               "MATCH (a)-[:R]->+ RETURN a"])
+def test_a_malformed_quantifier_is_a_parse_error(q):
+    with pytest.raises(CypherParseError):
+        parse_query(q)
+
+
+def test_a_plus_after_a_relationship_is_still_not_an_operator_on_the_pattern():
+    assert _sql("MATCH (a:X)-[:R]->(b) RETURN a.id + 1 AS i, b.id AS j")
+    assert _sql("MATCH (a:X)-[:R*]->(b) RETURN a.id AS i")

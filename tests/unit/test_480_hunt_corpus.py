@@ -64,7 +64,6 @@ def _xfail(root_cause, raises):
 TRANSLATE_CASES = [
     # grounded: <label expression> (and, or, not, wildcard)
     # grounded: <graph pattern quantifier>
-    ("quantified-path", "MATCH (a:X)-[:R]->+(b:X) RETURN b", {}),
     # grounded: <exists expression> takes a <procedure specification>, and a statement may hold UNION
     ("union-in-braces", "MATCH (p:P) WHERE EXISTS { MATCH (p)-[:R]->(q) UNION MATCH (p)<-[:S]-(q) } RETURN p", {}),
     # grounded: a WITH's WHERE reads the projected names; `=` works, `IN` does not

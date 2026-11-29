@@ -265,3 +265,28 @@ def test_a_scoped_call_aggregate_keeps_the_order_of_the_return(engs, route):
     r = e.execute_cypher("MATCH (a:SYA) CALL (a) { MATCH (a)-[:SYR]->(m) RETURN count(m) AS c } RETURN a.k, c",
                          {}, raise_on_error=True)
     assert list(r.columns) == ["a.k", "c"] and r.rows == [["a1", 1]]
+
+
+# --- quantified relationships --------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_a_quantifier_on_a_relationship_walks_the_hops_it_names(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (:SYA {k: 'q1'})-[:SYR]->(:SYA {k: 'q2'})-[:SYR]->(:SYA {k: 'q3'})-[:SYR]->(:SYA {k: 'q4'})")
+
+    def ks(q):
+        return sorted(r[0] for r in _run(e, q))
+
+    assert ks("MATCH (a:SYA {k: 'q1'})-[:SYR]->+(b) RETURN b.k") == ["q2", "q3", "q4"]
+    assert ks("MATCH (a:SYA {k: 'q1'})-[:SYR]->*(b) RETURN b.k") == ["q1", "q2", "q3", "q4"]
+    assert ks("MATCH (a:SYA {k: 'q1'})-[:SYR]->?(b) RETURN b.k") == ["q1", "q2"]
+    assert ks("MATCH (a:SYA {k: 'q1'})-[:SYR]->{2}(b) RETURN b.k") == ["q3"]
+    assert ks("MATCH (a:SYA {k: 'q1'})-[:SYR]->{2,3}(b) RETURN b.k") == ["q3", "q4"]
+    assert ks("MATCH (a:SYA {k: 'q1'})-[:SYR]->{2,}(b) RETURN b.k") == ["q3", "q4"]
+    assert ks("MATCH (a:SYA {k: 'q1'})-[:SYR]->{,2}(b) RETURN b.k") == ["q1", "q2", "q3"]
+    assert ks("MATCH (a:SYA {k: 'q4'})<-[:SYR]-{1,2}(b) RETURN b.k") == ["q2", "q3"]
+    assert ks("MATCH (a:SYA {k: 'q2'})-[:SYR]-{1,}(b) RETURN b.k") == ["q1", "q3", "q4"]
+    assert ks("MATCH (a:SYA {k: 'q1'})-[:SYR]->{3,1}(b) RETURN b.k") == []
+    assert ks("MATCH (a:SYA {k: 'q1'})-[:SYR]->+(b WHERE b.k > 'q2') RETURN b.k") == ["q3", "q4"]
+    assert _run(e, "MATCH (a:SYA {k: 'q1'})-[r:SYR]->{2}(b) RETURN size(r), b.k") == [[2, "q3"]]

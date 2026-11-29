@@ -84,6 +84,7 @@ class TokenType(enum.Enum):
     SEMICOLON = ";"
     AMPERSAND = "&"
     BANG = "!"
+    QUESTION = "?"
     EQUALS = "="
     NOT_EQUALS = "<>"
     LESS_THAN = "<"
@@ -179,6 +180,8 @@ class Lexer:
                         self._add_token(TokenType.PIPE, char)
                 case ";":
                     self._add_token(TokenType.SEMICOLON, char)
+                case "?":
+                    self._add_token(TokenType.QUESTION, char)
                 case "&":
                     self._add_token(TokenType.AMPERSAND, char)
                 case "!":
