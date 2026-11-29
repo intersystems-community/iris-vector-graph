@@ -539,12 +539,12 @@ class TestExprAggregation:
 
 class TestScalarCoalesce:
     def test_coalesce_two_args(self):
-        sql = tr("RETURN coalesce(null, 'fallback') AS x")
-        assert "COALESCE" in sql.upper()
+        assert "'FALLBACK'" in tr("RETURN coalesce(null, 'fallback') AS x").upper()
+        assert "COALESCE" in tr("MATCH (n) WHERE coalesce(n.a, 'fallback') = 'x' RETURN n").upper()
 
     def test_coalesce_three_args(self):
-        sql = tr("RETURN coalesce(null, null, 'x') AS x")
-        assert "COALESCE" in sql.upper()
+        assert "'X'" in tr("RETURN coalesce(null, null, 'x') AS x").upper()
+        assert "COALESCE" in tr("MATCH (n) WHERE coalesce(n.a, n.b, 'x') = 'x' RETURN n").upper()
 
 
 # ===========================================================================

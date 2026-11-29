@@ -256,8 +256,6 @@ def test_a_scoped_call_cannot_read_an_outer_variable_it_does_not_import(engs, ro
         _run(e, "MATCH (a:SYA), (b:SYB) CALL (a) { RETURN b.k AS v } RETURN v")
 
 
-@pytest.mark.xfail(strict=True, reason="a correlated CALL subquery's aggregate column is projected first, whatever "
-                   "order the RETURN gives (the importing form `CALL { WITH a ... }` has the same defect)")
 @pytest.mark.parametrize("route", ns463.ROUTES)
 def test_a_scoped_call_aggregate_keeps_the_order_of_the_return(engs, route):
     e = engs[route]

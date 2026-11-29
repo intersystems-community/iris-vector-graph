@@ -385,7 +385,13 @@ class Parser:
         query_parts.append(self.parse_query_part())
 
         # Parse subsequent stages (WITH ...)
-        while self.peek().kind == TokenType.WITH:
+        while self.peek().kind == TokenType.WITH or self._clause_follows_inner_call(query_parts):
+            if self.peek().kind != TokenType.WITH:
+                # `MATCH (n) CALL p() YIELD x SET ...`: the clause reads every name in scope, as after
+                # `... YIELD x WITH * SET ...` (4.8.0: it was parsed as a query of its own, run on the call's first row)
+                query_parts[-1].with_clause = ast.WithClause(items=[], star=True, after_call=True)
+                query_parts.append(self.parse_query_part())
+                continue
             with_clause = self.parse_with_clause()
             # Each WITH starts a new QueryPart
             part = self.parse_query_part()
@@ -471,6 +477,17 @@ class Parser:
 
         self.expect(TokenType.EOF)
         return q
+
+    def _clause_follows_inner_call(self, query_parts) -> bool:
+        """Whether the part just parsed ends in a `CALL p() YIELD ...` that stands after other clauses or a WITH, and
+        a clause (not a WITH, RETURN or the end of the query) follows it."""
+        last = query_parts[-1]
+        if last.procedure_call is None or last.with_clause is not None:
+            return False
+        tok = self.peek()
+        return tok.kind in _CLAUSE_AFTER_CALL_HEAD or (
+            tok.kind == TokenType.IDENTIFIER and bool(tok.value) and tok.value.upper() == "OPTIONAL"
+        )
 
     def parse_with_clause(self) -> ast.WithClause:
         self.expect(TokenType.WITH)

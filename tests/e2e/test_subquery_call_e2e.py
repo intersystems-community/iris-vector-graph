@@ -92,10 +92,9 @@ class TestSubqueryCallE2E:
         """T027
 
         `p.node_id`, not `p.id`: identity is the `node_id` column, and `p.id` is an absent
-        property, so it answered a column of NULLs. Rows are read through `_row_dict`
-        because the `CALL { ... }` aggregate is projected before the outer expression
-        whatever order `RETURN` names them in — see
-        `tests/unit/test_230_call_subquery_column_order.py`.
+        property, so it answered a column of NULLs. Rows are read through `_row_dict`; the
+        columns follow the order `RETURN` names them in (4.8.0, see
+        `tests/unit/test_230_call_subquery_column_order.py`).
         """
         engine = self._engine()
         result = engine.execute_cypher(

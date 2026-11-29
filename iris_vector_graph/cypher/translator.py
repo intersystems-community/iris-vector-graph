@@ -96,7 +96,17 @@ def _current_prefix() -> str:
 # WITH read, and as `node_id`, which a MATCH on the node reads, as it reads any node alias's (`<alias>.node_id` in the
 # edge, label and property joins). Without it `CALL ivg.ppr(..) YIELD node MATCH (node)-[:R]->(m)` named `PPR.node_id`
 # and IRIS refused the statement (SQLCODE -29, 4.6.0 R156).
-_PROC_CTE_ALIASES = frozenset(
+class _ProcCteNames(frozenset):
+    """The procedure CTE names, and the `<name>_<n>` a later call of the same procedure is given (_isolate_call)."""
+
+    def __contains__(self, item):
+        if frozenset.__contains__(self, item):
+            return True
+        base, sep, num = str(item).rpartition("_")
+        return bool(sep) and num.isdigit() and frozenset.__contains__(self, base)
+
+
+_PROC_CTE_ALIASES = _ProcCteNames(
     {
         "VecSearch",
         "BM25",
@@ -1621,6 +1631,9 @@ class TranslationContext:
 
         # Variables that are scalar (not graph nodes) — skip node expansion in RETURN
         self.scalar_variables: set = set() if parent is None else parent.scalar_variables.copy()
+        # A correlated `CALL { ... RETURN count(x) AS c }` is no column of any table: its variable stands for the
+        # scalar subquery's own SQL, written where the variable is read
+        self.scalar_exprs: Dict[str, str] = {} if parent is None else parent.scalar_exprs.copy()
 
         self.graph_context: Optional[str] = None if parent is None else parent.graph_context
 
@@ -2380,7 +2393,7 @@ def yield_where_as_with(cypher_query: ast.CypherQuery) -> ast.CypherQuery:
             dataclasses.replace(
                 part,
                 procedure_call=dataclasses.replace(call, yield_where=None),
-                with_clause=ast.WithClause(items=[], star=True, where_clause=call.yield_where),
+                with_clause=ast.WithClause(items=[], star=True, where_clause=call.yield_where, after_call=True),
             )
         )
         if part.with_clause is not None:
@@ -2388,8 +2401,11 @@ def yield_where_as_with(cypher_query: ast.CypherQuery) -> ast.CypherQuery:
     return dataclasses.replace(cypher_query, query_parts=out) if changed else cypher_query
 
 
-def translate_procedure_call(proc: ast.CypherProcedureCall, context: TranslationContext) -> None:
+def translate_procedure_call(proc: ast.CypherProcedureCall, context: TranslationContext, joined: bool = False) -> None:
     """Translate a CALL procedure into a CTE prepended to context.stages.
+
+    `joined`: the call stands after other clauses (a MATCH, an UNWIND, a WITH, an earlier call), so the statement
+    reads its CTE by a join of its own; the call that opens the query is the statement's FROM.
 
     Supported:
     - ivg.*       — IVG-specific procedures (vector search, BFS, BM25, etc.)
@@ -2412,6 +2428,9 @@ def translate_procedure_call(proc: ast.CypherProcedureCall, context: Translation
             f"Unknown procedure: {name!r}. Supported: {', '.join(sorted(_IVG_PROCEDURES))}, test.*"
         )
     renames = _yield_renames(proc)
+    before = _call_snapshot(context)
+    if joined or before["procs"]:
+        _refuse_bound_yield_names(proc, context)
     if not renames:
         handler(proc, context)
     else:
@@ -2420,7 +2439,88 @@ def translate_procedure_call(proc: ast.CypherProcedureCall, context: Translation
         # was undefined)
         handler(dataclasses.replace(proc, yield_items=[orig for orig, _ in _yield_pairs(proc)]), context)
         _bind_yield_aliases(renames, context)
+    _isolate_call(proc, context, before, renames, joined)
     _mark_yielded_containers(proc, context)
+
+
+def _call_snapshot(context) -> dict:
+    """What a procedure's translation changes in the context, taken before it runs (_isolate_call undoes the part of
+    it that belongs to an earlier clause)."""
+    return {
+        "stages": list(context.stages),
+        "params": len(context.all_stage_params),
+        "procs": list(getattr(context, "_call_ctes", ())),
+        "proc_params": getattr(context, "_call_params", 0),
+        "aliases": dict(context.variable_aliases),
+        "scalars": set(context.scalar_variables),
+    }
+
+
+def _refuse_bound_yield_names(proc, context) -> None:
+    for _, name in _yield_pairs(proc):
+        if name in context.variable_aliases:
+            raise SyntaxError(
+                f"Procedure {proc.procedure_name}: YIELD name '{name}' is already bound (VariableAlreadyBound)"
+            )
+
+
+def _stage_name(stage: str) -> str:
+    return stage.split(" AS ")[0].strip()
+
+
+def _isolate_call(proc, context, before: dict, renames: dict, joined: bool) -> None:
+    """Make the CTE the call just built the call's own: a name of its own when an earlier call has that one, the
+    names an earlier clause bound kept, its parameters bound where its CTE stands in the statement, and, for a call
+    that is not the query's head, a join of the CTE into the statement.
+
+    A procedure used to be one CTE named for the procedure, and only the call that opened the query read it, so a
+    second call replaced the yielded names of the first, and a call after a MATCH, an UNWIND or a WITH read a CTE the
+    statement never selected from (4.8.0).
+    """
+    for orig in renames:  # `YIELD node AS n` binds `node` for a moment: an earlier clause's `node` is not lost to it
+        if orig in before["aliases"]:
+            context.variable_aliases[orig] = before["aliases"][orig]
+            if orig in before["scalars"]:
+                context.scalar_variables.add(orig)
+    fresh = context.stages[: len(context.stages) - len(before["stages"])]  # handlers insert at the front
+    if not fresh:
+        return
+    names = [_stage_name(st) for st in fresh]
+    used = {_stage_name(st) for st in before["stages"]}
+    if used & set(names):
+        k = 2
+        while any(f"{n}_{k}" in used for n in names):
+            k += 1
+        mapping = {n: f"{n}_{k}" for n in names}
+        pattern = re.compile(r"(?<![\w.])(" + "|".join(map(re.escape, mapping)) + r")(?!\w)")
+        fresh = [pattern.sub(lambda m: mapping[m.group(1)], st) for st in fresh]
+        context.stages[: len(fresh)] = fresh
+        names = [mapping[n] for n in names]
+        for var, cte in list(context.variable_aliases.items()):
+            if cte in mapping and before["aliases"].get(var) != cte:
+                context.variable_aliases[var] = mapping[cte]
+        marked = getattr(context, "_graph_row_ctes", None)
+        if marked is not None:
+            marked.update(mapping[n] for n in mapping if n in marked)
+        if getattr(context, "result_stage", None) in mapping:
+            context.result_stage = mapping[context.result_stage]
+    # the call's CTEs follow the earlier calls' and precede every stage the WITHs built; its parameters the same
+    n_new, n_old = len(fresh), len(before["procs"])
+    new_part, rest = context.stages[:n_new], context.stages[n_new:]
+    context.stages[:] = rest[:n_old] + new_part + rest[n_old:]
+    pp = before["proc_params"]
+    params = context.all_stage_params
+    moved = params[before["params"]:]
+    params[:] = params[:pp] + moved + params[pp:before["params"]]
+    context._call_ctes = before["procs"] + names
+    context._call_params = pp + len(moved)
+    if joined or before["procs"]:
+        cte = getattr(context, "result_stage", None) or names[0]
+        if cte not in context.from_clauses and f"CROSS JOIN {cte}" not in context.join_clauses:
+            if context.from_clauses:
+                context.join_clauses.append(f"CROSS JOIN {cte}")
+            else:
+                context.from_clauses.append(cte)
 
 
 #: a yielded column's signature type -> the container kind its JSON text is (`_container_kind`)
@@ -2578,7 +2678,7 @@ def _renamed_select(cte: str, select_sql: str, cols: dict) -> str:
     names = _select_output_names(select_sql)
     if names is None:
         raise ValueError(f"cannot read the columns of procedure CTE {cte} to rename {sorted(cols)}")
-    taken = set(cols.values())
+    taken = set(cols.values()) | set(cols)  # a renamed column leaves under its alias alone: `neighbor` is not read bare twice
     keep = [f"{inner}.{n}" for n in names if n not in taken]
     keep += [f"{inner}.{orig} AS {name}" for orig, name in cols.items()]
     return f"SELECT {', '.join(keep)}\nFROM (\n{select_sql}\n) {inner}"
@@ -5521,7 +5621,7 @@ def _tts_process_parts(cypher_query, context, metadata):
                 elif isinstance(clause, ast.WhereClause):
                     translate_where_clause(clause, context)
         if part.procedure_call is not None:
-            translate_procedure_call(part.procedure_call, context)
+            translate_procedure_call(part.procedure_call, context, joined=True)
             # For TCK procedures: add the CTE to FROM clause so the final SELECT can reference it
             tck_cte = getattr(context, "_tck_proc_cte", None)
             if tck_cte and tck_cte not in context.from_clauses:
@@ -7913,6 +8013,39 @@ def _dynamic_label_names(label, params):
     return names
 
 
+def _fold_coalesce_params(cypher_query, params):
+    """The query with each `coalesce(...)` argument that is a parameter of a known scalar value written as that value
+    (4.8.0). `coalesce($v, n.a)` of 7 answered the text '7' and `coalesce(n.a, $v, 9)` the text '9': a `?` among the
+    arguments sent the call down the path that casts every argument to VARCHAR. A null value is dropped, and the
+    arguments after the first value that is not null are never read. The tree is cached: it is copied."""
+    if not params:
+        return cypher_query
+
+    def known(a):
+        return isinstance(a, ast.Variable) and a.is_parameter and a.name in params and (
+            params[a.name] is None or isinstance(params[a.name], (bool, int, float, str))
+        )
+
+    def leaf(n):
+        if not (type(n) is ast.FunctionCall and n.function_name.lower() == "coalesce" and any(known(a) for a in n.arguments)):
+            return None
+        args = []
+        for a in n.arguments:
+            a = _map_ast(a, leaf)
+            if known(a):
+                a = ast.Literal(params[a.name])
+            if isinstance(a, ast.Literal) and a.value is None:
+                continue
+            args.append(a)
+            if isinstance(a, ast.Literal):
+                break
+        if not args:
+            return ast.Literal(None)
+        return args[0] if len(args) == 1 else dataclasses.replace(n, arguments=args)
+
+    return _map_ast(cypher_query, leaf)
+
+
 def _bind_dynamic_names(cypher_query, params):
     """The query with each dynamic label (`n:$(expr)`, in a pattern, SET or REMOVE) written as the label names its
     expression holds and each `n[expr]` target of a SET or REMOVE as the property `n.<key>` (4.8.0); `cypher_query`
@@ -8001,7 +8134,7 @@ def _has_star_with_items(q) -> bool:
     """A `WITH *, expr AS name` anywhere in `q`, its UNION branches, chained queries or `CALL { }` bodies."""
     for part in q.query_parts:
         w = part.with_clause
-        if w is not None and w.star and w.items:
+        if w is not None and w.star and (w.items or w.after_call):
             return True
         if any(isinstance(c, ast.SubqueryCall) and _has_star_with_items(c.inner_query) for c in part.clauses):
             return True
@@ -8068,7 +8201,9 @@ def _lower_with_star_items(cypher_query):
             scope.extend((y[1] or y[0]) if isinstance(y, tuple) else y for y in call.yield_items)
         scope = list(dict.fromkeys(n for n in scope if n))
         w = part.with_clause
-        if w is not None and w.star and w.items:
+        if w is not None and w.after_call and (unknown or not scope):
+            pass  # the translator's own `WITH *` reads the names the parser cannot list here (`YIELD *`)
+        elif w is not None and w.star and (w.items or w.after_call):
             if unknown:
                 raise SyntaxError("WITH * with more items after CALL ... YIELD * is not supported: name the yielded columns")
             taken = [i.alias or (i.expression.name if isinstance(i.expression, ast.Variable) else None) for i in w.items]
@@ -8221,9 +8356,10 @@ def _translate_to_sql(cypher_query, params, engine, procedures) -> SQLQuery:
     # forgotten by the sixth (spec 227).
     cypher_query = _bind_pattern_param_maps(cypher_query, params)
     cypher_query = _bind_dynamic_names(cypher_query, params)
+    cypher_query = _fold_coalesce_params(cypher_query, params)
     cypher_query = _lower_scoped_calls(cypher_query)
-    cypher_query = _lower_with_star_items(cypher_query)
     cypher_query = yield_where_as_with(cypher_query)
+    cypher_query = _lower_with_star_items(cypher_query)
     cypher_query, params = _isolate_colliding_parameters(cypher_query, params)
     graph_context = getattr(cypher_query, "graph_context", None)
     _check_deleted_entity_access(cypher_query)
@@ -8852,7 +8988,7 @@ def preprocess_order_by(query: ast.CypherQuery, context: TranslationContext) -> 
     # joined property row, `ORDER BY s` was ambiguous (SQLCODE -27; 4.6.0 R188)
     _keep = "|".join(sorted(_STAGE_QUALIFIED_COLUMNS))
     _proc_prefix_re = _re.compile(
-        r"^(?:Stage\d+(?!\.\"?(?:" + _keep + r")\"?(?![\w\"]))|" + "|".join(_PROC_CTE_ALIASES) + r")\.",
+        r"^(?:Stage\d+(?!\.\"?(?:" + _keep + r")\"?(?![\w\"]))|" + "|".join(n + r"(?:_\d+)?" for n in _PROC_CTE_ALIASES) + r")\.",
         _re.IGNORECASE,
     )
     # Inject alias_to_sql into context so compound ORDER BY expressions like `n + 2`
@@ -11433,7 +11569,7 @@ def _dyn_json_leaf(col: str) -> str:
     (`abc`, an ISO datetime) made the qualifiers invalid JSON, which the next read of the relationship failed on."""
     return (
         f"CASE WHEN {col} IS NULL THEN 'null' WHEN SUBSTRING({col}, 1, 1) IN ('[', '{{') THEN {col} "
-        f"ELSE TRIM(TRAILING ']' FROM SUBSTRING(JSON_ARRAY({col}), 2)) END"
+        f"ELSE TRIM(TRAILING ']' FROM SUBSTRING(JSON_ARRAY(COALESCE({_fn('CY_JSON_NUM')}({col}), {col})), 2)) END"
     )
 
 
@@ -15819,13 +15955,28 @@ def _subquery_correlated_scalar(subquery, inner, child_ctx, context):
                 inner_sql_parts.extend(child_ctx.join_clauses[1:])
     if child_ctx.where_conditions:
         inner_sql_parts.append(f"WHERE {' AND '.join(child_ctx.where_conditions)}")
-    scalar_sql = "\n".join(inner_sql_parts)
-    all_params = child_ctx.select_params + child_ctx.join_params + child_ctx.where_params
-    for p in all_params:
-        context.select_params.append(p)
-    context.select_items.append(f"COALESCE(({scalar_sql}), 0) AS {alias}")
+    # one line: the engine lifts an ORDER BY key into a column by a pattern that stops at a line end
+    scalar_sql = " ".join(inner_sql_parts)
+    # the subquery's constants are written into it (as a lateral one's are), so the expression stands wherever the
+    # variable is read, a SELECT item, a WHERE or a WITH, with no bound value out of its place
+    context.scalar_exprs[alias] = f"COALESCE(({scalar_sql}), 0)"
     context.scalar_variables.add(alias)
     context.variable_aliases[alias] = "scalar"
+
+
+def _subquery_import_variable(child_ctx, context, var):
+    """An imported variable reads in the subquery as it does outside it: a node by its id, and a value (an UNWIND
+    variable, a WITH item, another subquery's count) as that value. The child took the alias only, so an UNWIND
+    variable read as `u0.node_id`, a column its list has not (SQLCODE -29, 4.8.0)."""
+    child_ctx.variable_aliases[var] = context.variable_aliases[var]
+    if var in context.scalar_variables:
+        child_ctx.scalar_variables.add(var)
+    if var in context.scalar_exprs:
+        child_ctx.scalar_exprs[var] = context.scalar_exprs[var]
+    if var in context.variable_types:
+        child_ctx.variable_types[var] = context.variable_types[var]
+    if var in getattr(context, "collected_node_variables", ()):
+        child_ctx.collected_node_variables = set(getattr(child_ctx, "collected_node_variables", ())) | {var}
 
 
 def _subquery_lateral_inline_param(val):
@@ -15846,7 +15997,7 @@ def _subquery_correlated_lateral(subquery, inner, context, metadata):
     child_ctx_lateral.input_params = context.input_params
     child_ctx_lateral._alias_counter = context._alias_counter
     for var in subquery.import_variables:
-        child_ctx_lateral.variable_aliases[var] = context.variable_aliases[var]
+        _subquery_import_variable(child_ctx_lateral, context, var)
 
     child_ctx_lateral.add_join_param = _subquery_lateral_inline_param
     child_ctx_lateral.add_where_param = _subquery_lateral_inline_param
@@ -15913,24 +16064,26 @@ def _subquery_correlated(subquery, inner, context, metadata):
     for var in subquery.import_variables:
         if var not in context.variable_aliases:
             raise ValueError(f"Imported variable '{var}' is not defined in outer scope")
-        child_ctx.variable_aliases[var] = context.variable_aliases[var]
 
+    is_single_scalar = len(inner.return_clause.items) == 1 and isinstance(
+        inner.return_clause.items[0].expression, (ast.AggregationFunction,)
+    )
+    if not is_single_scalar:
+        _subquery_correlated_lateral(subquery, inner, context, metadata)
+        return
+
+    for var in subquery.import_variables:
+        _subquery_import_variable(child_ctx, context, var)
+    child_ctx.add_join_param = _subquery_lateral_inline_param
+    child_ctx.add_where_param = _subquery_lateral_inline_param
+    child_ctx.add_select_param = _subquery_lateral_inline_param
     for part in inner.query_parts:
         for clause in part.clauses:
             if isinstance(clause, ast.MatchClause):
                 translate_match_clause(clause, child_ctx, metadata)
             elif isinstance(clause, ast.WhereClause):
                 translate_where_clause(clause, child_ctx)
-
-    num_return_cols = len(inner.return_clause.items)
-    is_single_scalar = num_return_cols == 1 and isinstance(
-        inner.return_clause.items[0].expression, (ast.AggregationFunction,)
-    )
-
-    if is_single_scalar:
-        _subquery_correlated_scalar(subquery, inner, child_ctx, context)
-    else:
-        _subquery_correlated_lateral(subquery, inner, context, metadata)
+    _subquery_correlated_scalar(subquery, inner, child_ctx, context)
 
 
 def _subquery_uncorrelated(subquery, inner, context, metadata):
@@ -23294,6 +23447,63 @@ def _json_text_list_agg(text_sql, distinct=False) -> str:
     return f"COALESCE('[' || LIST({'DISTINCT ' if distinct else ''}{text_sql}) || ']', CAST('[]' AS VARCHAR(256)))"
 
 
+def _fold_reduce(expr, context):
+    """`reduce(acc = init, x IN <list known before the run> | body)` worked out, one element at a time, as openCypher
+    computes it; `_NOT_CONSTANT` when the list, the start or a step is not a constant. The SQL below can only sum:
+    `reduce(s = 1, x IN [2, 3, 4] | s * x)` answered 1 (4.8.0)."""
+    source = expr.source
+    if isinstance(source, ast.Variable) and source.is_parameter:
+        items = context.input_params.get(source.name)
+    else:
+        items = _literal_list_value(source)
+    if not isinstance(items, list):
+        return _NOT_CONSTANT
+    held = getattr(context, "foreach_literals", None)
+    if held is None:
+        held = context.foreach_literals = {}
+    names = (expr.accumulator, expr.variable)
+    saved = [(n, held.get(n, _NO_VALUE), context.variable_aliases.get(n, _NO_VALUE)) for n in names]
+    try:
+        acc = _fold_constant(expr.init, context)
+        for item in items:
+            if acc is _NOT_CONSTANT:
+                return _NOT_CONSTANT
+            held[expr.accumulator], held[expr.variable] = ast.Literal(acc), ast.Literal(item)
+            context.variable_aliases[expr.accumulator] = context.variable_aliases[expr.variable] = "__foreach_literal__"
+            acc = _fold_constant(expr.body, context)
+        return acc
+    finally:
+        for n, was_held, was_alias in saved:
+            if was_held is _NO_VALUE:
+                held.pop(n, None)
+            else:
+                held[n] = was_held
+            if was_alias is _NO_VALUE:
+                context.variable_aliases.pop(n, None)
+            else:
+                context.variable_aliases[n] = was_alias
+
+
+def _refuse_non_additive_reduce(expr) -> None:
+    """The SQL of a reduce over a list a row holds is `init + SUM(<step with acc as 0>)`, which is the reduce only for
+    a step that adds a term not reading the accumulator: `acc + f(x)`. Any other step (`acc * x`, `acc + x * acc`, a
+    string concatenation) answered a number that was not the reduce's (4.8.0)."""
+    body = expr.body
+    if (
+        isinstance(body, ast.FunctionCall)
+        and body.function_name == "__arith_+"
+        and len(body.arguments) == 2
+        and isinstance(body.arguments[0], ast.Variable)
+        and body.arguments[0].name == expr.accumulator
+        and expr.accumulator not in _expr_variable_names(body.arguments[1])
+    ):
+        return
+    raise SyntaxError(
+        "UnsupportedFeature: reduce() over a list a row holds takes a step of the form `acc + <expression of x>`; "
+        "a list written in the query or passed as a parameter takes any step"
+    )
+
+
 def _expr_reduce(expr, context, segment):
     var = _bound_name(expr.variable)
     acc = expr.accumulator
@@ -23312,6 +23522,10 @@ def _expr_reduce(expr, context, segment):
         collect_sql = translate_expression(collect_arg, context, segment=segment)
         return f"({init_val} + SUM(CAST({collect_sql} AS DOUBLE)))"
 
+    folded = _fold_reduce(expr, context)
+    if folded is not _NOT_CONSTANT:
+        return translate_expression(ast.Literal(folded), context, segment=segment)
+    _refuse_non_additive_reduce(expr)
     source_sql = translate_expression(expr.source, context, segment=segment)
     alias = context.next_alias("re")
     # Map the variable to the JSON_TABLE alias, the table alone: a scalar variable reads as `{alias}.{name}`, so `{alias}.{name}` here made `re4.x.x` (-23)
@@ -23624,6 +23838,18 @@ def _is_map_access_valued(e, context) -> bool:
         return e.variable in getattr(context, "scalar_variables", ())
     if isinstance(e, ast.Variable):
         return e.name in getattr(context, "map_text_vars", ())
+    if isinstance(e, ast.SubscriptExpression) and isinstance(e.expression, ast.Variable):
+        # `m['a']` and `m[k]` of a WITH-bound map read its key as `m.a` does (4.8.0: they answered the text '1')
+        base = e.expression.name
+        if base not in getattr(context, "scalar_variables", ()):
+            return False
+        idx = e.index
+        kinds = getattr(context, "with_value_kinds", {})
+        return (
+            (isinstance(idx, ast.Literal) and isinstance(idx.value, str))
+            or (isinstance(idx, ast.Variable) and not idx.is_parameter and kinds.get(idx.name) == "str")
+            or kinds.get(base) == "map"
+        )
     return False
 
 
@@ -23652,6 +23878,9 @@ def _is_bool_valued(e, context) -> bool:
         if folded and isinstance(value, bool):
             return True
     if isinstance(e, ast.FunctionCall):
+        if e.function_name.lower() == "coalesce" and e.arguments and all(isinstance(a, ast.Literal) for a in e.arguments):
+            # constants only: the first that is not null (_scalar_coalesce)
+            return isinstance(next((a.value for a in e.arguments if a.value is not None), None), bool)
         return e.function_name.lower() in _BOOL_VALUED_FUNCS
     if isinstance(e, ast.Variable):
         if e.name in getattr(context, "bool_vars", ()):
@@ -23670,6 +23899,36 @@ _FLOAT_VALUED_FUNCS = frozenset(
     {"tofloat", "tofloatornull", "percentilecont", "percentiledisc"}
 )
 _INT_VALUED_FUNCS = frozenset({"tointeger", "tointegerornull", "toint"})
+
+
+def _reduce_static_type(e, context) -> Optional[str]:
+    """'int' or 'float' for `reduce(acc = <number>, x IN <list of numbers known before the run> | <arithmetic>)`, else
+    None. The SQL sums in DOUBLE, so 6 came back as 6.0 (4.8.0); a list held by a row is not known here."""
+    source = e.source
+    if isinstance(source, ast.Variable) and source.is_parameter:
+        items = context.input_params.get(source.name)
+    else:
+        items = _literal_list_value(source)
+    if not isinstance(items, list):
+        return None
+    kinds = {_numeric_static_type(ast.Literal(v), context) for v in items}
+    kinds.add(_numeric_static_type(e.init, context))
+
+    def walk(b):
+        if isinstance(b, ast.Variable) and b.name in (e.accumulator, e.variable):
+            return
+        if isinstance(b, ast.Literal):
+            kinds.add(_numeric_static_type(b, context))
+        elif isinstance(b, ast.FunctionCall) and b.function_name in ("__arith_+", "__arith_-", "__arith_*"):
+            for a in b.arguments:
+                walk(a)
+        else:
+            kinds.add(None)
+
+    walk(e.body)
+    if None in kinds:
+        return None
+    return "float" if "float" in kinds else "int"
 
 
 def _numeric_static_type(e, context) -> Optional[str]:
@@ -23693,6 +23952,8 @@ def _numeric_static_type(e, context) -> Optional[str]:
         if isinstance(v, float):
             return "float"
         return None
+    if isinstance(e, ast.ReduceExpression):
+        return _reduce_static_type(e, context)
     if isinstance(e, ast.Variable):
         if e.name in getattr(context, "int_vars", ()):
             return "int"
@@ -25593,6 +25854,8 @@ def _expr_variable(expr, context, segment):
     if expr.name in context.scalar_variables:
         if alias.startswith("Stage"):
             return f"{alias}.{_safe_alias(expr.name)}"
+        if alias == "scalar" and expr.name in context.scalar_exprs:
+            return f"({context.scalar_exprs[expr.name]})"
         if alias == "scalar" or alias in _PROC_CTE_ALIASES:
             return expr.name
         return f"{alias}.{_safe_alias(expr.name)}"
@@ -25961,6 +26224,9 @@ def _is_untyped_sum(expr, context) -> bool:
         and expr.argument is not None
     ):
         return _numeric_static_type(expr.argument, context) is None
+    if isinstance(expr, ast.ReduceExpression):
+        # a list a row holds: the sum is read as sum() is, a whole number as an integer (4.8.0: 6.0 for 1 + 2 + 3)
+        return _numeric_static_type(expr.init, context) == "int" and _reduce_static_type(expr, context) is None
     return isinstance(expr, ast.Variable) and expr.name in getattr(context, "sum_vars", set())
 
 
@@ -26141,6 +26407,19 @@ def _expr_aggregation(expr, context, segment):
 
 def _scalar_coalesce(fn, args, args_exprs):
     if fn == "coalesce":
+        literals = [e.value if isinstance(e, ast.Literal) else _NOT_CONSTANT for e in args_exprs or ()]
+        if len(args) >= 2 and len(literals) == len(args) and all(
+            v is None or isinstance(v, (str, int, float)) for v in literals
+        ):
+            # only constants: the first that is not null, as it is. The CASTs below turn each into text for IRIS's
+            # sake, and `coalesce(null, 7)` answered the text '7' (4.8.0). Written as RETURN writes a literal: a bare
+            # one is cached by IRIS under its first type, so a `'a'` after a `7` of the same statement text answered 0
+            for a, v in zip(args, literals):
+                if v is not None:
+                    if isinstance(v, str):
+                        return f"CAST({a} AS VARCHAR(3641144))"
+                    return f"CAST(({a}) AS DOUBLE)" if isinstance(v, float) else f"(({a}))"
+            return "NULL"
         if len(args) >= 2 and args_exprs:
             coerced = []
             for i, (arg, arg_expr) in enumerate(zip(args, args_exprs)):
@@ -32496,6 +32775,12 @@ def translate_return_clause(ret, context):
                     context._return_alias_map[prefix] = var_name
                 continue
             if alias_name == "scalar":
+                # a correlated CALL subquery's value: the expression is projected here, where the RETURN puts it
+                col = translate_expression(item.expression, context, segment="select")
+                context.select_items.append(f"{col} AS {_safe_alias(item.alias or var_name)}")
+                context.optional_null_row_items.append("NULL")
+                if has_agg:
+                    context.group_by_items.append(col)
                 continue
             # A WITH alias of `nodes(p)` holds node ids; return the nodes themselves.
             if is_scalar and getattr(context, "path_elem_lists", {}).get(var_name) == "node":

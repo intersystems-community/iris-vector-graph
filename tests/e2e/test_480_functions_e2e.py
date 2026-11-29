@@ -283,7 +283,6 @@ def test_480_m12_calls_that_fit_still_answer(engines, route):
     assert ns463.rows(engines[route], "RETURN substring('abc', 1) AS a, range(1, 3) AS b") == [["bc", [1, 2, 3]]]
 
 
-@pytest.mark.xfail(strict=True, reason="open at 4.7.2 and 4.8.0: coalesce(null, 7) answers the text '7', not the integer 7")
 @pytest.mark.parametrize("route", ns463.ROUTES)
 def test_480_coalesce_of_a_null_and_an_integer_answers_an_integer(engines, route):
     assert ns463.rows(engines[route], "RETURN coalesce(null, 7) AS c") == [[7]]
@@ -317,7 +316,6 @@ def test_480_m17_m18_a_map_read_by_a_string_key(engines, route, q, answer):
     assert ns463.rows(engines[route], q) == [[answer]]
 
 
-@pytest.mark.xfail(strict=True, reason="open at 4.8.0: a map read by a variable key answers the text '1', not the integer 1 (4.7.2: SQL error)")
 @pytest.mark.parametrize("route", ns463.ROUTES)
 def test_480_m17_a_map_read_by_a_variable_key_answers_the_typed_value(engines, route):
     assert ns463.rows(engines[route], "WITH {a: 1} AS m, 'a' AS k RETURN m[k] AS r") == [[1]]

@@ -65,26 +65,15 @@ rows
 # → [['', 'bos'], ['trips', 'bos']]
 ```
 
-### A `CALL { ... }` subquery's column comes first, whatever `RETURN` says
+### A product of a constant `WITH` value inside a `CALL { }` answers null
 
-- **Symptom:** in `... CALL { WITH a ... RETURN count(q) AS deg } RETURN a.node_id AS id, deg` the result's columns are
-  `['deg', 'id']`. `CALL (a) { ... }` (4.8.0) is the same subquery and answers the same order.
-- **Versions:** all 4.x (a deliberate deviation).
-- **Workaround:** read rows by column name, not by position.
-- **Check:** `result["columns"]`.
-
-```python
-for n in ("co1", "co2", "co3"):
-    engine.create_node(n, labels=["CO"])
-engine.create_edge("co1", "R", "co2")
-engine.create_edge("co1", "R", "co3")
-r = engine.execute_cypher(
-    "MATCH (a:CO {id: 'co1'}) CALL { WITH a MATCH (a)-[:R]->(q) RETURN count(q) AS deg } "
-    "RETURN a.node_id AS id, deg"
-)
-[dict(zip(r["columns"], row)) for row in r["rows"]]
-# → [{'id': 'co1', 'deg': 2}]
-```
+- **Symptom:** `WITH 5 AS w CALL (w) { RETURN w * 2 AS y } RETURN w, y` answers `[[5, None]]`; `w + 2` answers 7, and
+  `MATCH (a) WITH a.i AS w CALL (w) { RETURN w * 2 AS y } RETURN w, y` answers the product.
+- **Cause:** IRIS (2026.3) answers null for the `CASE` that guards a `*` when the lateral subquery reads a column of a
+  CTE that is a constant; the same SQL outside the lateral subquery, and with a column read from a node, answers.
+- **Versions:** 4.8.0.
+- **Workaround:** compute the product outside the subquery, or import a value read from the graph or a parameter.
+- **Check:** `RETURN w, y` has a `None` in `y`.
 
 ### A relationship property computed from a node the same clause creates is refused
 
@@ -119,20 +108,30 @@ s * 2` raise `UndefinedVariable: Variable 's' not defined` and write nothing. Th
   second statement `UNWIND $rows AS row MATCH (m:L {id: row.id}) WITH m, row SET m.q = row.t`.
 - **Check:** `MATCH (m:L) RETURN m.q`.
 
-### A second `CALL`, and a `CALL` after a `MATCH`, fail
+### A procedure's argument cannot read a variable, and a system procedure cannot follow another clause
 
-- **Symptom:** `CALL ivg.neighbors('a') YIELD neighbor CALL ivg.neighbors('b') YIELD neighbor AS nb2 RETURN neighbor,
-nb2` raises `Undefined variable: neighbor`; `MATCH (n:X) CALL ivg.neighbors('a') YIELD neighbor RETURN n.id, neighbor`
-  fails with SQLCODE -29 (or -23 with a `WITH n, neighbor` after it), and `MATCH (n:X) CALL ivg.neighbors(n.id)` says
-  the argument must be a literal or parameter. `CALL db.labels() YIELD label CALL db.relationshipTypes() ...` says a
-  second call is not supported. Each raises; none returns a wrong row.
-- **Cause:** a procedure becomes one CTE named for the procedure (`Neighbors`), yielded names are registered against
-  it, and `YIELD x AS y` keeps the procedure's own name. Only a `CALL` that opens the query adds the CTE to the
-  statement's `FROM`; a second call of the same procedure would reuse the CTE's name.
+- **Symptom:** `MATCH (n:X) CALL ivg.neighbors(n.id) YIELD neighbor ...` raises "argument must be a literal or
+  parameter". `CALL db.labels() YIELD label CALL db.relationshipTypes() ...` says a second call is not supported, and
+  `MATCH (n:X) CALL db.labels() YIELD label RETURN n.id, label` raises `Undefined variable: label`. Each raises; none
+  returns a wrong row. (A second `CALL ivg.*`, and one after a `MATCH`, an `UNWIND` or a `WITH`, run from 4.8.0.)
+- **Cause:** an `ivg.*` procedure is one CTE built while the query is translated, so its arguments are read then, not
+  per row; `db.*`, `dbms.*`, `apoc.*` and `gds.*` procedures are answered by the engine outside SQL.
 - **Versions:** all.
-- **Workaround:** run the second call as its own statement and join the rows in Python, or put the first call's
-  literal argument in the second statement's `$parameter`.
+- **Workaround:** run the call as its own statement and pass its answer to the next as a `$parameter`.
 - **Check:** the statement raises.
+
+### A number computed by SQL from a row can read back as the other number type
+
+- **Symptom:** `RETURN coalesce(n.zz, n.i + 1)` of an integer `n.i` of 3 answers `4.0`, and `UNWIND [[0.5, 0.5]] AS l
+RETURN reduce(s = 0, x IN l | s + x)` answers the integer `1` (the float is `1.0`). A map element that is a string
+  of digits (`WITH {a: '1'} AS m RETURN m['a'], m.a`) answers the integer 1 for both.
+- **Cause:** IRIS does not carry an integer or a float through arithmetic, a `SUM` or `JSON_VALUE`; IVG decodes the
+  column by what the query shows (a literal, a parameter, a stored value's own type). Where the query shows nothing
+  (a sum over a list a row holds, an arithmetic result inside `coalesce`), a whole number reads as an integer, as
+  `sum()` does, and a number-looking string read from a map reads as a number.
+- **Versions:** all.
+- **Workaround:** `toFloat()` or `toInteger()` of the value, and keep a digits-only string out of a map you read by key.
+- **Check:** `RETURN reduce(s = 0, x IN $l | s + x)` with `[0.5, 0.5]` as `$l` (a parameter list is typed: 1.0).
 
 ### `EXISTS (...)` with several patterns refuses a property map
 
