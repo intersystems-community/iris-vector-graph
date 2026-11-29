@@ -198,9 +198,15 @@ def test_coalesce_of_a_parameter_and_a_stored_value_keeps_the_type_of_the_winner
     assert ns463.typed(_run(e, q, {"v": 7})) == [[(7, "int")]]
     assert ns463.typed(_run(e, q, {"v": None})) == [[(1.25, "float")]]
     assert ns463.typed(_run(e, q, {"v": "s"})) == [[("s", "str")]]
+    assert ns463.typed(_run(e, q, {"v": 2.0})) == [[(2.0, "float")]]
+    assert ns463.typed(_run(e, q, {"v": True})) == [[(True, "bool")]]
+    assert ns463.typed(_run(e, q, {"v": False})) == [[(False, "bool")]]
+    assert ns463.typed(_run(e, q, {"v": "x') OR 1=1 --"})) == [[("x') OR 1=1 --", "str")]]
     q = "MATCH (n:CL {id: 'q'}) RETURN coalesce(n.a, $v, 9) AS c"
     assert ns463.typed(_run(e, q, {"v": None})) == [[(9, "int")]]
     assert ns463.typed(_run(e, q, {"v": 2.5})) == [[(2.5, "float")]]
+    assert ns463.typed(_run(e, q, {"v": True})) == [[(True, "bool")]]
+    assert ns463.typed(_run(e, q, {"v": "t"})) == [[("t", "str")]]
     q = "MATCH (n:CL {id: 'p'}) RETURN coalesce(n.zz, n.i) AS c"
     assert ns463.typed(_run(e, q)) == [[(3, "int")]]
 

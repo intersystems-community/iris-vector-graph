@@ -205,11 +205,8 @@ def test_a_parameter_inside_a_set_value_is_bound(query, params):
     r = tr(query, params)
     # the value's own bind is in the statement that reads it
     pairs = [(s, p) for s, p in zip(r.sql, r.parameters) if s.startswith("__capture_pairs__")]
-    if not pairs and query.count("coalesce($") == query.count("coalesce("):
-        # 4.8.0: coalesce of a parameter the query gave is known when it is translated: a value is the parameter itself,
-        # bound as the write binds a literal; a null one leaves the property's own read
-        v = next(iter(v for k, v in params.items() if k != "id"))
-        assert (v is None) or any(v == b for stmt in r.parameters for b in stmt), (r.sql, r.parameters)
+    if not pairs and all(v is None for k, v in params.items() if k != "id"):
+        # 4.8.0: a null parameter is left out of a coalesce, which leaves the property's own read: nothing to capture
         return
     assert pairs, r.sql
     # a scalar the query was given is a literal of the value's SQL: it keeps its type (a bound text was stored as '5')

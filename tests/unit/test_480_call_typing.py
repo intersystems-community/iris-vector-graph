@@ -29,13 +29,15 @@ def test_coalesce_of_a_boolean_constant_is_read_back_as_a_boolean():
 
 def test_a_known_parameter_among_coalesce_arguments_is_its_value():
     # a `?` among the arguments sent the call down the path that casts each to VARCHAR
-    assert "SELECT 7 AS c" in _sql("MATCH (n:L) RETURN coalesce($v, n.a) AS c", {"v": 7})
+    # the value stays a bind (test_480_coalesce_param_bind.py): the first argument is the answer, read as the value it is
+    sql = _sql("MATCH (n:L) RETURN coalesce($v, n.a) AS c", {"v": 7})
+    assert "CY_TYPED(?)" in sql and "CAST(? AS VARCHAR" not in sql, sql
     sql = _sql("MATCH (n:L) RETURN coalesce($v, n.a) AS c", {"v": None})
     assert "COALESCE(CAST" not in sql and "CY_TYPED" in sql
     sql = _sql("MATCH (n:L) RETURN coalesce(n.a, $v, 9) AS c", {"v": None})
     assert "COALESCE(CAST" not in sql
-    # the arguments after the first value that is not null are never read
-    assert "n.a" not in _sql("RETURN coalesce($v, $w, 3) AS c", {"v": None, "w": 5})
+    # a null parameter is left out of the arguments, and the arguments after a value that is not null are not read
+    assert "n.a" not in _sql("MATCH (n:L) RETURN coalesce($v, $w) AS c", {"v": None, "w": 5})
 
 
 def test_a_map_read_by_a_string_key_is_decoded_as_the_map_access_is():

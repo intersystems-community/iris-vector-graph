@@ -8013,32 +8013,22 @@ def _dynamic_label_names(label, params):
     return names
 
 
-def _fold_coalesce_params(cypher_query, params):
-    """The query with each `coalesce(...)` argument that is a parameter of a known scalar value written as that value
-    (4.8.0). `coalesce($v, n.a)` of 7 answered the text '7' and `coalesce(n.a, $v, 9)` the text '9': a `?` among the
-    arguments sent the call down the path that casts every argument to VARCHAR. A null value is dropped, and the
-    arguments after the first value that is not null are never read. The tree is cached: it is copied."""
+def _drop_null_coalesce_params(cypher_query, params):
+    """The query with each `coalesce(...)` argument that is a parameter given as null left out (4.8.0). A null never
+    wins, and a `?` among the arguments is a marker a later argument cannot be written twice around (the typed form
+    writes each argument but the last twice), so `coalesce(n.a, $v, 9)` of a null `$v` answered the text '9'. Only
+    the null's own marker goes: no other parameter's value is written into the SQL, and the text a value gives is the
+    same for every value. The tree is cached: it is copied."""
     if not params:
         return cypher_query
 
-    def known(a):
-        return isinstance(a, ast.Variable) and a.is_parameter and a.name in params and (
-            params[a.name] is None or isinstance(params[a.name], (bool, int, float, str))
-        )
+    def null_param(a):
+        return isinstance(a, ast.Variable) and a.is_parameter and a.name in params and params[a.name] is None
 
     def leaf(n):
-        if not (type(n) is ast.FunctionCall and n.function_name.lower() == "coalesce" and any(known(a) for a in n.arguments)):
+        if not (type(n) is ast.FunctionCall and n.function_name.lower() == "coalesce" and any(null_param(a) for a in n.arguments)):
             return None
-        args = []
-        for a in n.arguments:
-            a = _map_ast(a, leaf)
-            if known(a):
-                a = ast.Literal(params[a.name])
-            if isinstance(a, ast.Literal) and a.value is None:
-                continue
-            args.append(a)
-            if isinstance(a, ast.Literal):
-                break
+        args = [a for a in (_map_ast(a, leaf) for a in n.arguments) if not null_param(a)]
         if not args:
             return ast.Literal(None)
         return args[0] if len(args) == 1 else dataclasses.replace(n, arguments=args)
@@ -8356,7 +8346,7 @@ def _translate_to_sql(cypher_query, params, engine, procedures) -> SQLQuery:
     # forgotten by the sixth (spec 227).
     cypher_query = _bind_pattern_param_maps(cypher_query, params)
     cypher_query = _bind_dynamic_names(cypher_query, params)
-    cypher_query = _fold_coalesce_params(cypher_query, params)
+    cypher_query = _drop_null_coalesce_params(cypher_query, params)
     cypher_query = _lower_scoped_calls(cypher_query)
     cypher_query = yield_where_as_with(cypher_query)
     cypher_query = _lower_with_star_items(cypher_query)
@@ -30634,11 +30624,39 @@ def _expr_scalar_function(fn, sql_fn, args, args_exprs, expr, context, segment):
                 return f"CAST(({a}) AS DOUBLE)"
             return f"(({a}))"
 
+        def _param_value(e):
+            """The scalar a `$parameter` argument was given, or None: it stays a bind, and only its type is used."""
+            if isinstance(e, ast.Variable) and e.is_parameter:
+                v = context.input_params.get(e.name)
+                if isinstance(v, (bool, int, float, str)):
+                    return v
+            return None
+
+        def _bound(a, v):
+            """A known parameter's `?`, spelled as its Python type is read back: a boolean as its stored text (the
+            bind is 1 or 0), a float a DOUBLE (a whole one is kept from the integer 2); the others as the driver types
+            them."""
+            if isinstance(v, bool):
+                return f"CASE WHEN {a} = 1 THEN 'true' ELSE 'false' END"
+            if isinstance(v, float):
+                return f"CAST({a} AS DOUBLE)"
+            return a
+
         vals = [
             _literal(a, e) if isinstance(e, ast.Literal) and isinstance(e.value, (bool, int, float)) else a
             for a, e in zip(args, args_exprs)
         ]
+        # a parameter given a value is the answer unless an argument before it is not null, so the arguments after it
+        # are not read, and a `?` among those that are is no marker to write twice: they are left out when they hold
+        # none (`coalesce($v, n.a)`, `coalesce(n.a, $v, 9)` read the parameter as text)
+        known = next((i for i, e in enumerate(args_exprs) if _param_value(e) is not None), None)
+        if known is not None and not any("?" in v for v in vals[known + 1 :]):
+            vals = vals[: known + 1]
+            args_exprs = args_exprs[: known + 1]
+        vals = [_bound(v, _param_value(e)) if _param_value(e) is not None else v for v, e in zip(vals, args_exprs)]
         if not any("?" in v for v in vals[:-1]):  # each one but the last is written twice
+            if len(vals) == 1:
+                return vals[0]  # the parameter was the first argument: it is the answer
             whens = " ".join(f"WHEN {v} IS NOT NULL THEN {v}" for v in vals[:-1])
             return f"CASE {whens} ELSE {vals[-1]} END"
     result = _scalar_coalesce(fn, args, args_exprs)
