@@ -704,7 +704,7 @@ back; filter history by instance; export PROV-O for the range and find the field
 
 ## Open questions
 
-Three, for the maintainer. Each has a recommended answer; the spec is written to the recommendation. Question 1 was decided on 2026-11-29: no, the chain does not cover a revision's free text. Question 2 was decided the same day: a plain live read keeps showing an unreadable item as absent.
+Three, for the maintainer. All three are decided, each as recommended. Question 1 was decided on 2026-11-29: no, the chain does not cover a revision's free text. Question 2 was decided the same day: a plain live read keeps showing an unreadable item as absent. Question 3 was decided the same day: one `seal` revision.
 
 1. **Does the chain cover a revision's free text (message, source, correlation id, idempotency key, observation)?**
    **Decided 2026-11-29: no.** Recommended: no. Chain only what redaction leaves in place, so a redaction never changes a chain hash. Cost: the
@@ -715,7 +715,7 @@ Three, for the maintainer. Each has a recommended answer; the spec is written to
    listing, because the live tables hold values only and changing every existing read is a compatibility break. This is
    the one place "could not look" still looks like "absent", and the spec says so. Alternative: a warning on every live
    read that touches a node with an unreadable item.
-3. **How is a ledger from before 4.8.0 given a chain?** Recommended: one `seal` revision, the chain is computed over
+3. **How is a ledger from before 4.8.0 given a chain?** **Decided 2026-11-29: one `seal` revision.** Recommended: one `seal` revision, the chain is computed over
    the existing history once, and the report states the sealed span as covered only from the seal on. Alternative:
    require a rebuild into a new ledger, which keeps the chain original throughout and loses the old revision ids.
 
