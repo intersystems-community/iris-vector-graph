@@ -175,6 +175,68 @@ ClassMethod SeqOf(pId As %String) As %String
     Return tObj.%ToJSON()
 }
 
+/// What the ledger holds as unreadable now (spec 265 story 2), from the index the commit transaction keeps. A JSON
+/// array of {kind, id, attr, seq, reason, detail}: kind "node" (id the node id; attr "" the node, "labels",
+/// "prop:<key>") or "rel" (id the tuple as canonical JSON; attr "" or "qual:<key>"); seq the revision that marked it.
+/// The reason and detail are the ones its latest mark recorded. A listing for people and tools: the state itself is
+/// the replay of the records, and a test holds the two to each other.
+ClassMethod UnreadableItems() As %String
+{
+    Set tOut = []
+    Set tId = ""
+    For {
+        Set tId = $Order(^IVG.Ledger("unread", "node", tId))
+        Quit:tId=""
+        Set tAttr = ""
+        For {
+            Set tAttr = $Order(^IVG.Ledger("unread", "node", tId, tAttr), 1, tRow)
+            Quit:tAttr=""
+            Do tOut.%Push(..UnreadableEntry("node", tId, $Select(tAttr = "*": "", $Extract(tAttr, 1, 2) = "p:": "prop:" _ $Extract(tAttr, 3, *), 1: tAttr), tRow))
+        }
+    }
+    Set tS = ""
+    For {
+        Set tS = $Order(^IVG.Ledger("unread", "rel", tS))
+        Quit:tS=""
+        Set tP = ""
+        For {
+            Set tP = $Order(^IVG.Ledger("unread", "rel", tS, tP))
+            Quit:tP=""
+            Set tO = ""
+            For {
+                Set tO = $Order(^IVG.Ledger("unread", "rel", tS, tP, tO))
+                Quit:tO=""
+                Set tGK = ""
+                For {
+                    Set tGK = $Order(^IVG.Ledger("unread", "rel", tS, tP, tO, tGK))
+                    Quit:tGK=""
+                    Set tG = $Select(tGK = $Char(1): "", 1: tGK)
+                    Set tAttr = ""
+                    For {
+                        Set tAttr = $Order(^IVG.Ledger("unread", "rel", tS, tP, tO, tGK, tAttr), 1, tRow)
+                        Quit:tAttr=""
+                        Do tOut.%Push(..UnreadableEntry("rel", ##class(Graph.KG.LedgerApply).TupleJson(tS, tP, tO, tG), $Select(tAttr = "*": "", 1: "qual:" _ $Extract(tAttr, 3, *)), tRow))
+                    }
+                }
+            }
+        }
+    }
+    Return tOut.%ToJSON()
+}
+
+ClassMethod UnreadableEntry(pKind As %String, pId As %String, pAttr As %String, pRow As %String) As %DynamicObject
+{
+    Set tObj = {}
+    Do tObj.%Set("attr", pAttr)
+    Set tMark = {}.%FromJSON($ListGet(pRow, 2))
+    If tMark.%GetTypeOf("detail") = "null" { Do tObj.%Set("detail", "", "null") } Else { Do tObj.%Set("detail", tMark.%Get("detail")) }
+    Do tObj.%Set("id", pId)
+    Do tObj.%Set("kind", pKind)
+    Do tObj.%Set("reason", tMark.%Get("reason"))
+    Do tObj.%Set("seq", +$ListGet(pRow, 1), "number")
+    Return tObj
+}
+
 /// Live statement identity for a tuple ("" when unrecorded). Used by verification.
 ClassMethod StmtForTuple(pS As %String, pP As %String, pO As %String, pGraph As %String = "") As %String
 {

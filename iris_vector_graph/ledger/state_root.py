@@ -32,7 +32,8 @@ BUCKET_LEVELS = 4
 
 #: The export format this module reads (spec 263).
 EXPORT_FORMAT = "ivg-ledger-export"
-EXPORT_VERSIONS = (1,)
+#: Version 2 is a file that carries items that could not be read (spec 265 FR-015); version 1 is every other file.
+EXPORT_VERSIONS = (1, 2)
 
 
 class _Unreadable:
@@ -305,10 +306,17 @@ def state_root_hex(nodes: Mapping[str, Any], rels: Mapping[RelKey, Any]) -> str:
 
 def _plain_of(state) -> Tuple[Dict[str, Tuple[List[str], Dict[str, str]]], Dict[RelKey, Dict[str, str]]]:
     """A GraphState as the export lists it: one node per id (graphs merged), a relationship per tuple."""
-    nodes = {nid: (sorted(ns.labels), dict(ns.props)) for nid, ns in state.blind_nodes().items()}
-    rels: Dict[RelKey, Dict[str, str]] = {}
+    nodes: Dict[str, Any] = {}
+    for nid, ns in state.blind_nodes().items():
+        if ns.unreadable:
+            nodes[nid] = UNREADABLE
+        else:
+            nodes[nid] = (UNREADABLE if ns.labels_unreadable else sorted(ns.labels), dict(ns.props))
+    rels: Dict[RelKey, Any] = {}
     for st in state.statements.values():
         rels[(st.s, st.p, st.o, st.graph)] = dict(st.quals)
+    for t in state.unreadable_rels:
+        rels[t] = UNREADABLE
     return nodes, rels
 
 
@@ -319,13 +327,17 @@ def state_root_of(state) -> str:
 
 
 def state_root_from_export(path: str) -> str:
-    """The root of a spec 263 export file, read the way a tool outside IVG would read it.
+    """The root of a ledger export file (spec 263, 265), read the way a tool outside IVG would read it.
 
     The header line is optional (4.7.x files have none) and a ``stmt_id`` on a ``rel`` line is ignored. A header of
-    another format or a version this module does not know is refused, as the importer refuses it (263 FR-006).
+    another format or a version this module does not know is refused, as the importer refuses it (263 FR-006). Version 2
+    marks an item that could not be read as ``{"unreadable":true}`` where its value would be (a property or qualifier
+    value, a label set), or ``"unreadable":true`` on a node or ``rel`` line; a file that is not version 2 has no
+    markers, and a marker in it is refused.
     """
-    nodes: Dict[str, Tuple[List[str], Dict[str, str]]] = {}
-    rels: Dict[RelKey, Dict[str, str]] = {}
+    nodes: Dict[str, Any] = {}
+    rels: Dict[RelKey, Any] = {}
+    version = None
     with open(path, "r", encoding="utf-8", newline="") as f:
         for line_no, raw in enumerate(f, 1):
             raw = raw.rstrip("\n")
@@ -333,25 +345,77 @@ def state_root_from_export(path: str) -> str:
                 continue
             line = json.loads(raw)
             kind = line.get("type")
+            where = f"{path}:{line_no}"
             if kind == "header":
-                if line.get("format") != EXPORT_FORMAT or line.get("version") not in EXPORT_VERSIONS:
+                v = line.get("version")
+                # an integer, as the importer reads it: 2.0 and True are not versions
+                if line.get("format") != EXPORT_FORMAT or type(v) is not int or v not in EXPORT_VERSIONS:
                     raise ValueError(
-                        f"{path}:{line_no}: export format {line.get('format')!r} version {line.get('version')!r} "
+                        f"{where}: export format {line.get('format')!r} version {line.get('version')!r} "
                         f"is not one this reader knows (version {EXPORT_VERSIONS} of {EXPORT_FORMAT!r})"
                     )
-            elif kind == "node":
+                version = line["version"]
+                continue
+            if kind not in ("node", "rel"):
+                raise ValueError(f"{where}: unknown line type {kind!r}")
+            marked = _marked(line, version, where)
+            if marked:
+                extra = [k for k in ("labels", "props", "quals") if line.get(k)]
+                if extra:
+                    raise ValueError(f"{where}: an unreadable {kind} line holds no {', '.join(extra)}")
+            if kind == "node":
                 nodes[str(line["id"])] = (
-                    [str(x) for x in line.get("labels") or []],
-                    {str(k): _text(v) for k, v in (line.get("props") or {}).items()},
+                    UNREADABLE
+                    if marked
+                    else (
+                        _labels_of(line.get("labels"), version, where),
+                        {str(k): _value(v, version, where) for k, v in (line.get("props") or {}).items()},
+                    )
                 )
-            elif kind == "rel":
-                graph = line.get("graph")
-                rels[(str(line["s"]), str(line["p"]), str(line["o"]), None if graph is None else str(graph))] = {
-                    str(k): _text(v) for k, v in (line.get("quals") or {}).items()
-                }
             else:
-                raise ValueError(f"{path}:{line_no}: unknown line type {kind!r}")
+                graph = line.get("graph")
+                key = (str(line["s"]), str(line["p"]), str(line["o"]), None if graph is None else str(graph))
+                rels[key] = (
+                    UNREADABLE
+                    if marked
+                    else {str(k): _value(v, version, where) for k, v in (line.get("quals") or {}).items()}
+                )
     return state_root_hex(nodes, rels)
+
+
+def _is_marker(v: Any) -> bool:
+    return isinstance(v, dict) and list(v) == ["unreadable"] and v["unreadable"] is True
+
+
+def _marked(line: Dict[str, Any], version: Any, where: str) -> bool:
+    """Whether a node or rel line is itself an unreadable item (``"unreadable":true``)."""
+    if "unreadable" not in line:
+        return False
+    if version != 2:
+        raise ValueError(f"{where}: an unreadable marker in a file that is not export version 2")
+    if line["unreadable"] is not True:
+        raise ValueError(f"{where}: 'unreadable' must be true, got {line['unreadable']!r}")
+    return True
+
+
+def _labels_of(v: Any, version: Any, where: str) -> Any:
+    if _is_marker(v):
+        if version != 2:
+            raise ValueError(f"{where}: an unreadable marker in a file that is not export version 2")
+        return UNREADABLE
+    if v is not None and not isinstance(v, list):
+        raise ValueError(f"{where}: labels must be a list or the unreadable marker, got {v!r}")
+    return [str(x) for x in v or []]
+
+
+def _value(v: Any, version: Any, where: str) -> Any:
+    if isinstance(v, dict):
+        if version == 2 and _is_marker(v):
+            return UNREADABLE
+        if version != 2 and "unreadable" in v:
+            raise ValueError(f"{where}: an unreadable marker in a file that is not export version 2")
+        raise ValueError(f"{where}: a value must be a string or the unreadable marker, got {v!r}")
+    return _text(v)
 
 
 def _text(v: Any) -> str:
@@ -391,40 +455,33 @@ class StateRootTracker:
             known = self.state.statements.get(record.entity_id)
             if known is not None:
                 self._rels.add(known.tuple)
+            elif record.entity_id.startswith("{"):
+                # a relationship named by its tuple: a mark on one that was not live, or a delete that resolves it
+                self._rels.add(_parse_tuple(record.entity_id))
+            elif record.is_unreadable_mark and record.attr == "" and record.prior:
+                self._rels.add(_parse_tuple(record.prior))
             if record.op == "create_rel":
                 self._rels.add(_parse_tuple(record.new))
         self.state.apply(record)
 
-    def _blind_node(self, nid: str):
-        state = self.state
-        base = state.nodes.get(nid)
-        if nid not in state._named_ids:
-            return base
-        labels = set(base.labels) if base else set()
-        props = dict(base.props) if base else {}
-        found = base is not None
-        for (_g, gid), ns in sorted(state.graph_nodes.items()):
-            if gid == nid:
-                found = True
-                labels |= ns.labels
-                for k, v in ns.props.items():
-                    props.setdefault(k, v)
-        return _Merged(labels, props) if found else None
-
     def _refresh(self) -> None:
         for nid in self._nodes:
-            ns = self._blind_node(nid)
+            ns = self.state.blind_node(nid)
             if ns is None:
                 self.tree.remove_node(nid)
+            elif ns.unreadable:
+                self.tree.set_node_unreadable(nid)
             else:
-                self.tree.set_node(nid, sorted(ns.labels), ns.props)
+                self.tree.set_node(nid, UNREADABLE if ns.labels_unreadable else sorted(ns.labels), ns.props)
         for t in self._rels:
             sid = self.state.stmt_for_tuple(t)
             st = self.state.statements.get(sid) if sid is not None else None
-            if st is None:
-                self.tree.remove_rel(t)
-            else:
+            if st is not None:
                 self.tree.set_rel(t, st.quals)
+            elif t in self.state.unreadable_rels:
+                self.tree.set_rel_unreadable(t)
+            else:
+                self.tree.remove_rel(t)
         self._nodes.clear()
         self._rels.clear()
 
@@ -434,12 +491,6 @@ class StateRootTracker:
 
     def root_hex(self) -> str:
         return self.root().hex()
-
-
-class _Merged:
-    def __init__(self, labels, props):
-        self.labels = labels
-        self.props = props
 
 
 __all__ = [

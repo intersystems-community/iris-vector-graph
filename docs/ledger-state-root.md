@@ -114,12 +114,23 @@ An export file (header line, node lines, relationship lines, one JSON object per
 above. Reading it:
 
 1. A first line with `"type":"header"` is the header. If its `format` is not `ivg-ledger-export` or its `version` is
-   not `1`, stop: the file is in a format this document does not describe. A file with no header (written by 4.7.x) is
-   read the same way.
+   not `1` or `2`, stop: the file is in a format this document does not describe. A file with no header (written by
+   4.7.x) is read the same way, as version 1.
 2. A line with `"type":"node"` is the node `id` with `labels` (a list) and `props` (an object of strings).
 3. A line with `"type":"rel"` is the relationship `(s, p, o, graph)` with `quals` (an object of strings); `graph` is
    `null` for the default graph. Ignore `stmt_id` if the file has it.
-4. Build the tree as above and print the root.
+4. Version 2 only: where an item could not be read, the file holds the marker `{"unreadable":true}` where its value
+   would be. A property or qualifier value that is the marker is `unreadable`; a `labels` that is the marker is an
+   unreadable label set; a node line with `"unreadable":true` is an unreadable node (it has no `labels` or `props`); a
+   rel line with `"unreadable":true` is an unreadable relationship (it has no `quals`). Nothing else is a marker: the
+   empty string is a value, and an item that is not in the file is absent. A marker in a file that is not version 2, an
+   `unreadable` that is not `true`, or a marker object with any other key is an error. The reason a mark was made is
+   not in the file and is not in the root.
+5. Build the tree as above and print the root.
+
+A file is version 2 exactly when it holds an unreadable item; the file of a graph with none is version 1, byte for
+byte as before. The importer that reads version 1 only refuses a version 2 file before it writes anything, because the
+tables hold values and cannot hold "could not be read".
 
 `iris_vector_graph.ledger.state_root.state_root_from_export(path)` does this, and `GraphLedger.state_root(revision_id)`
 returns the root of a revision's reconstruction. They are equal for the same graph state.

@@ -37,6 +37,23 @@
   recompute a root without IVG. `ledger.state_root(revision_id)` returns a revision's root, and
   `iris_vector_graph.ledger.state_root.state_root_from_export(path)` computes the same root from a byte-stable export
   file. Not yet recorded at commit: a revision's root is computed on demand from its reconstruction.
+- **"Could not look" is a value in the ledger.** A changeset can say that a node, a label set, a property, a
+  relationship or a qualifier could not be read (`mark_node_unreadable`, `mark_labels_unreadable`,
+  `mark_property_unreadable`, `mark_relationship_unreadable`, `mark_qualifier_unreadable`; reason `error`, `timeout`,
+  `refused` or `unavailable`, plus optional free text). `reconstruct` returns the item as `UNREADABLE`, never absent and
+  never `""`; the live tables, which hold values only, show it as absent; `ledger.unreadable_items()` lists what is
+  unreadable now. A later write to the item resolves it and says so in the record (`prior_unreadable`); `verify()`
+  treats an unreadable item as equal to absent and reports a live value there as a divergence. The reason is in the
+  record, which the chain covers, and not in the state, so two reasons give one state root.
+- **The ledger's own reads no longer answer empty when they fail.** `ledger.stats()` returned zero counters when it
+  could not read the statistics, a revision whose row was missing read as an unknown revision, and a refused read of
+  the ledger's state or of the redaction marker read as a ledger never enabled and no redaction in progress. Each now
+  raises `LedgerVerificationReadError`.
+- **Export format version 2 carries items that could not be read.** `export_reconstruction` writes version 2, with
+  `{"unreadable":true}` where the value, label set, node or relationship would be, only when the graph holds such an
+  item; every other export is version 1, byte for byte as before. `state_root_from_export` reads both, and
+  `import_graph_ndjson` refuses version 2 before it writes anything. `Graph.KG.LedgerApply`, `Graph.KG.Ledger` and
+  `Graph.KG.LedgerGenesis` changed: run `initialize_schema()` once in each namespace.
 
 **Fixed: Cypher**
 

@@ -171,6 +171,21 @@
           },
           "required": ["op", "ref", "key"],
           "additionalProperties": false
+        },
+        {
+          "description": "Spec 265: the item could not be read. node and labels name id; prop names id and key; rel names tuple; qual names ref and key. reason is one of the closed set; detail is free text and is not part of the state.",
+          "properties": {
+            "op": { "const": "mark_unreadable" },
+            "item": { "enum": ["node", "labels", "prop", "rel", "qual"] },
+            "id": { "$ref": "#/$defs/NodeId" },
+            "key": { "$ref": "#/$defs/Name128" },
+            "tuple": { "$ref": "#/$defs/Tuple" },
+            "ref": { "$ref": "#/$defs/RelRef" },
+            "reason": { "enum": ["error", "timeout", "refused", "unavailable"] },
+            "detail": { "type": "string" }
+          },
+          "required": ["op", "item", "reason"],
+          "additionalProperties": false
         }
       ]
     },
@@ -256,7 +271,8 @@
             "create_rel",
             "delete_rel",
             "set_qual",
-            "remove_qual"
+            "remove_qual",
+            "mark_unreadable"
           ]
         },
         "entity_kind": { "enum": ["node", "rel"] },
@@ -267,7 +283,7 @@
         "graph": { "type": ["string", "null"] },
         "flags": {
           "type": "array",
-          "items": { "enum": ["cascade", "assigned_stmt", "genesis", "adoption"] }
+          "items": { "enum": ["cascade", "assigned_stmt", "genesis", "adoption", "prior_unreadable"] }
         }
       }
     },
@@ -324,30 +340,50 @@
         "after": { "type": ["string", "null"] }
       }
     },
+    "UnreadableMarker": {
+      "description": "What an export (version 2) holds where an item could not be read (spec 265).",
+      "type": "object",
+      "required": ["unreadable"],
+      "additionalProperties": false,
+      "properties": { "unreadable": { "const": true } }
+    },
     "ExportLine": {
-      "description": "One NDJSON line of a reconstruction export (FR-037). Superset of import_graph_ndjson input.",
+      "description": "One NDJSON line of a reconstruction export (FR-037). Superset of import_graph_ndjson input. Spec 263: the first line is the header; a rel line carries no stmt_id (a relationship is identified by s, p, o, graph); every line is canonical JSON (sorted keys, compact separators, non-ASCII as is) and ends in LF. Spec 265: version 2 is written only when an item could not be read; that item is the marker {\"unreadable\":true} where its value would be (a property or qualifier value, a label set), or \"unreadable\":true on a node or rel line (a rel line then has no quals). A file with no marker is version 1.",
       "oneOf": [
+        {
+          "type": "object",
+          "required": ["type", "format", "version"],
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "header" },
+            "format": { "const": "ivg-ledger-export" },
+            "version": { "enum": [1, 2] }
+          }
+        },
         {
           "type": "object",
           "required": ["type", "id"],
           "properties": {
             "type": { "const": "node" },
             "id": { "$ref": "#/$defs/NodeId" },
-            "labels": { "type": "array", "items": { "type": "string" } },
-            "props": { "type": "object" }
+            "labels": {
+              "oneOf": [{ "type": "array", "items": { "type": "string" } }, { "$ref": "#/$defs/UnreadableMarker" }]
+            },
+            "props": { "type": "object", "additionalProperties": { "oneOf": [{ "type": "string" }, { "$ref": "#/$defs/UnreadableMarker" }] } },
+            "unreadable": { "const": true }
           }
         },
         {
           "type": "object",
-          "required": ["type", "s", "p", "o", "stmt_id"],
+          "required": ["type", "s", "p", "o"],
           "properties": {
             "type": { "const": "rel" },
             "s": { "type": "string" },
             "p": { "type": "string" },
             "o": { "type": "string" },
             "graph": { "type": ["string", "null"] },
-            "quals": { "type": "object" },
-            "stmt_id": { "$ref": "#/$defs/StmtId" }
+            "quals": { "type": "object", "additionalProperties": { "oneOf": [{ "type": "string" }, { "$ref": "#/$defs/UnreadableMarker" }] } },
+            "unreadable": { "const": true }
           }
         }
       ]

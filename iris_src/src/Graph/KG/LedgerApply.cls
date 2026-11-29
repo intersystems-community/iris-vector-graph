@@ -41,6 +41,7 @@ ClassMethod ApplyAll(pOps As %DynamicArray, pSeq As %Integer, pSchema As %String
         ElseIf tKind = "replace_quals" { Set tReason = ..OpQual(tOp, .tCtx, .pRecords, .pFirst, .pLast, "replace") }
         ElseIf tKind = "remove_qual"  { Set tReason = ..OpQual(tOp, .tCtx, .pRecords, .pFirst, .pLast, "remove") }
         ElseIf tKind = "create_temporal_edge" { Set tReason = ..OpCreateTemporalEdge(tOp, .tCtx, .pRecords) }
+        ElseIf tKind = "mark_unreadable" { Set tReason = ..OpMarkUnreadable(tOp, .tCtx, .pRecords, .pFirst, .pLast) }
         Else { Set tReason = "unknown_operation: " _ tKind }
         If tReason '= "" Return ##class(Graph.KG.Ledger).Err("failed_op", tReason, "", tI)
     }
@@ -210,6 +211,185 @@ ClassMethod ResolveRef(pRef As %DynamicObject, ByRef pCtx, ByRef pStmt As %Strin
     Return ""
 }
 
+/// ---------------------------------------------------------------- could not look (spec 265 story 2)
+///
+/// An item someone tried to read and could not is a third state beside a value and absence. The live tables hold
+/// values only, so such an item has no row there (a plain read shows it absent, Open question 2); the ledger is where
+/// it is kept: a record `mark_unreadable` (attr "" the node or relationship, "labels", "prop:<key>", "qual:<key>";
+/// `new` the reason and detail as JSON, which are metadata and no part of the state), and an index of what is
+/// unreadable now, `^IVG.Ledger("unread", ...)`, kept inside the commit transaction:
+///   ("unread","node",id,"*")  the node;  (...,"labels");  (...,"p:"_key)
+///   ("unread","rel",s,p,o,graphKey,"*")  the relationship;  (...,"q:"_key)  one of its qualifiers
+/// Each holds $LB(seq, reasonJson). An operation that resolves an item (a value, a delete, a create) carries the
+/// record flag `prior_unreadable` and removes its entry.
+
+Parameter REASONS = "error,timeout,refused,unavailable";
+
+ClassMethod MarkJson(pReason As %String, pDetail As %String) As %String
+{
+    // keys in alphabetical order, as CanonicalRecord writes them
+    Set tObj = {}
+    If pDetail = "" { Do tObj.%Set("detail", "", "null") } Else { Do tObj.%Set("detail", pDetail, "string") }
+    Do tObj.%Set("reason", pReason, "string")
+    Return tObj.%ToJSON()
+}
+
+ClassMethod NodeUnread(pId As %String, pAttr As %String) As %Boolean
+{
+    Return ''$Data(^IVG.Ledger("unread", "node", pId, pAttr))
+}
+
+ClassMethod RelUnread(pS As %String, pP As %String, pO As %String, pGraph As %String, pAttr As %String) As %Boolean
+{
+    Return ''$Data(^IVG.Ledger("unread", "rel", pS, pP, pO, ##class(Graph.KG.Ledger).GKey(pGraph), pAttr))
+}
+
+/// Forget a node's unreadable entries: one (pAttr) or all of them.
+ClassMethod KillNodeUnread(pId As %String, pAttr As %String = "")
+{
+    If pAttr = "" { Kill ^IVG.Ledger("unread", "node", pId) } Else { Kill ^IVG.Ledger("unread", "node", pId, pAttr) }
+}
+
+ClassMethod KillRelUnread(pS As %String, pP As %String, pO As %String, pGraph As %String, pAttr As %String = "")
+{
+    Set tG = ##class(Graph.KG.Ledger).GKey(pGraph)
+    If pAttr = "" { Kill ^IVG.Ledger("unread", "rel", pS, pP, pO, tG) } Else { Kill ^IVG.Ledger("unread", "rel", pS, pP, pO, tG, pAttr) }
+}
+
+/// An unreadable node has no row, so an operation that needs one names why.
+ClassMethod MissingNode(pSchema As %String, pId As %String) As %String
+{
+    If ..NodeExists(pSchema, pId) Return ""
+    If ..NodeUnread(pId, "*") Return "node_unreadable: '" _ pId _ "' could not be read; resolve it with upsert_node or delete it first"
+    Return "node_not_found: '" _ pId _ "'"
+}
+
+ClassMethod OpMarkUnreadable(pOp As %DynamicObject, ByRef pCtx, ByRef pRecords, ByRef pFirst As %String, ByRef pLast As %String) As %String
+{
+    Set tItem = ##class(Graph.KG.Ledger).MetaGet(pOp, "item", "")
+    Set tCode = ##class(Graph.KG.Ledger).MetaGet(pOp, "reason", "")
+    Set tAllowed = ..#REASONS
+    If (tCode = "") || (("," _ tAllowed _ ",") '[ ("," _ tCode _ ",")) {
+        Return "unknown_unreadable_reason: '" _ tCode _ "'; one of " _ $Replace(tAllowed, ",", ", ")
+    }
+    Set tDetail = ""
+    If pOp.%IsDefined("detail") && (pOp.%GetTypeOf("detail") '= "null") Set tDetail = "" _ pOp.%Get("detail")
+    Set tMark = ..MarkJson(tCode, tDetail)
+    If tItem = "node" Return ..MarkNode(.pCtx, .pRecords, ##class(Graph.KG.Ledger).MetaGet(pOp, "id", ""), tMark)
+    If (tItem = "labels") || (tItem = "prop") {
+        Return ..MarkNodeAttr(.pCtx, .pRecords, ##class(Graph.KG.Ledger).MetaGet(pOp, "id", ""), tItem, ##class(Graph.KG.Ledger).MetaGet(pOp, "key", ""), tMark)
+    }
+    If tItem = "rel" Return ..MarkRel(pOp.%Get("tuple"), .pCtx, .pRecords, .pFirst, .pLast, tMark)
+    If tItem = "qual" Return ..MarkQual(pOp, .pCtx, .pRecords, .pFirst, .pLast, tMark)
+    Return "unknown unreadable item: '" _ tItem _ "'"
+}
+
+/// The node could not be read: its row, labels and properties leave the live tables. A node that has live
+/// relationships is refused (delete or mark them first). Already unreadable: unchanged, with any reason (FR-037).
+ClassMethod MarkNode(ByRef pCtx, ByRef pRecords, pId As %String, pMark As %String) As %String
+{
+    Set tSchema = pCtx("schema")
+    If pId = "" Return "node id is required"
+    If $Data(pCtx("deletedNode", pId)) Return "node '" _ pId _ "' was deleted earlier in this changeset"
+    If ..NodeUnread(pId, "*") Return ""
+    If ..NodeExists(tSchema, pId) {
+        Set tRS = ..Run("SELECT COUNT(*) FROM " _ tSchema _ ".rdf_edges WHERE (s = ? OR o_id = ?) AND " _ ..#DEFAULTGRAPH, pId, pId)
+        If tRS.%SQLCODE < 0 Return "incident lookup failed: " _ tRS.%Message
+        Do tRS.%Next()
+        If +tRS.%GetData(1) > 0 Return "node_has_relationships: '" _ pId _ "' has " _ +tRS.%GetData(1) _ " live relationship(s); delete or mark them first"
+        Set tReason = ..DeleteNodeRows(tSchema, pId, .pRecords, "", pMark)
+        If tReason '= "" Return tReason
+    } Else {
+        Do ..Rec(.pRecords, "mark_unreadable", "node", pId, "", ..EncNull(), ..Enc(pMark))
+    }
+    Do ..KillNodeUnread(pId)
+    Set ^IVG.Ledger("unread", "node", pId, "*") = $ListBuild(pCtx("seq"), pMark)
+    Return ""
+}
+
+/// The node's label set, or one of its properties, could not be read: its live rows go. The node must be readable.
+ClassMethod MarkNodeAttr(ByRef pCtx, ByRef pRecords, pId As %String, pItem As %String, pKey As %String, pMark As %String) As %String
+{
+    Set tSchema = pCtx("schema")
+    If $Data(pCtx("deletedNode", pId)) Return "node '" _ pId _ "' was deleted earlier in this changeset"
+    Set tMissing = ..MissingNode(tSchema, pId)
+    If tMissing '= "" Return tMissing
+    If pItem = "labels" {
+        If ..NodeUnread(pId, "labels") Return ""
+        Set tLabels = []
+        Set tRS = ..Run("SELECT label FROM " _ tSchema _ ".rdf_labels WHERE s = ? AND " _ ..#DEFAULTGRAPH _ " ORDER BY label", pId)
+        If tRS.%SQLCODE < 0 Return "label lookup failed: " _ tRS.%Message
+        While tRS.%Next() { Do tLabels.%Push(tRS.%GetData(1)) }
+        Set tRS = ..Run("DELETE FROM " _ tSchema _ ".rdf_labels WHERE s = ? AND " _ ..#DEFAULTGRAPH, pId)
+        If tRS.%SQLCODE < 0 Return "delete labels failed: " _ tRS.%Message
+        Do ..Rec(.pRecords, "mark_unreadable", "node", pId, "labels", ..Enc(tLabels.%ToJSON()), ..Enc(pMark))
+        Set ^IVG.Ledger("unread", "node", pId, "labels") = $ListBuild(pCtx("seq"), pMark)
+        Return ""
+    }
+    If pKey = "" Return "property key is required"
+    If ..IsReserved(pKey) Return "reserved_property: '" _ pKey _ "'"
+    If ..NodeUnread(pId, "p:" _ pKey) Return ""
+    Set tRS = ..Run("SELECT val FROM " _ tSchema _ ".rdf_props WHERE s = ? AND ""key"" = ? AND " _ ..#DEFAULTGRAPH, pId, pKey)
+    If tRS.%SQLCODE < 0 Return "property lookup failed: " _ tRS.%Message
+    Set tPrior = ..EncNull()
+    If tRS.%Next() {
+        Set tPrior = ..Enc(tRS.%GetData(1))
+        Set tRS = ..Run("DELETE FROM " _ tSchema _ ".rdf_props WHERE s = ? AND ""key"" = ? AND " _ ..#DEFAULTGRAPH, pId, pKey)
+        If tRS.%SQLCODE < 0 Return "delete property failed: " _ tRS.%Message
+    }
+    Do ..Rec(.pRecords, "mark_unreadable", "node", pId, "prop:" _ pKey, tPrior, ..Enc(pMark))
+    Set ^IVG.Ledger("unread", "node", pId, "p:" _ pKey) = $ListBuild(pCtx("seq"), pMark)
+    Return ""
+}
+
+/// Whether a relationship exists, and its qualifiers, could not be read: a live one leaves the tables (as a delete
+/// does) and its statement identity is closed; a relationship that was not live, or never known, is recorded by its
+/// tuple. Named by tuple. Already unreadable: unchanged.
+ClassMethod MarkRel(pTuple As %DynamicObject, ByRef pCtx, ByRef pRecords, ByRef pFirst As %String, ByRef pLast As %String, pMark As %String) As %String
+{
+    If '$IsObject(pTuple) Return "tuple is required"
+    Set tSchema = pCtx("schema"), tSeq = pCtx("seq")
+    Set tS = ##class(Graph.KG.Ledger).MetaGet(pTuple, "s", ""), tP = ##class(Graph.KG.Ledger).MetaGet(pTuple, "p", "")
+    Set tO = ##class(Graph.KG.Ledger).MetaGet(pTuple, "o", ""), tG = ##class(Graph.KG.Ledger).MetaGet(pTuple, "graph", "")
+    If (tS = "") || (tP = "") || (tO = "") Return "tuple requires s, p and o"
+    If ..RelUnread(tS, tP, tO, tG, "*") Return ""
+    Set tEdgeId = ..FindEdge(tSchema, tS, tP, tO, tG, .tQuals)
+    If tEdgeId '= "" {
+        Set tFlags = ""
+        Set tStmt = $Get(^IVG.Ledger("tuple", tS, tP, tO, ##class(Graph.KG.Ledger).GKey(tG)), "")
+        If tStmt = "" { Set tStmt = ..AllocStmt(tSeq, tS, tP, tO, tG, .pFirst, .pLast)  Set tFlags = "assigned_stmt" }
+        If $Data(pCtx("deletedStmt", tStmt)) Return "statement " _ tStmt _ " was deleted earlier in this changeset"
+        Set tReason = ..DeleteRelInternal(tSchema, tSeq, tStmt, tEdgeId, tS, tP, tO, tG, tQuals, tFlags, .pRecords, .pCtx, pMark)
+        If tReason '= "" Return tReason
+    } Else {
+        Do ..Rec(.pRecords, "mark_unreadable", "rel", ..TupleJson(tS, tP, tO, tG), "", ..EncNull(), ..Enc(pMark), tG)
+    }
+    Do ..KillRelUnread(tS, tP, tO, tG)
+    Set ^IVG.Ledger("unread", "rel", tS, tP, tO, ##class(Graph.KG.Ledger).GKey(tG), "*") = $ListBuild(tSeq, pMark)
+    Return ""
+}
+
+/// One qualifier of a live relationship could not be read: it leaves the relationship's qualifiers in the tables.
+ClassMethod MarkQual(pOp As %DynamicObject, ByRef pCtx, ByRef pRecords, ByRef pFirst As %String, ByRef pLast As %String, pMark As %String) As %String
+{
+    Set tSchema = pCtx("schema"), tSeq = pCtx("seq")
+    Set tReason = ..ResolveRef(pOp.%Get("ref"), .pCtx, .tStmt, .tEdgeId, .tS, .tP, .tO, .tG, .tCur, .tFlags, .pFirst, .pLast)
+    If tReason '= "" Return tReason
+    Set tKey = ##class(Graph.KG.Ledger).MetaGet(pOp, "key", "")
+    If tKey = "" Return "qualifier key is required"
+    If ..RelUnread(tS, tP, tO, tG, "q:" _ tKey) Return ""
+    Set tPrior = ..EncNull()
+    If tCur.%IsDefined(tKey) {
+        Set tPrior = ..Enc("" _ tCur.%Get(tKey))
+        Do tCur.%Remove(tKey)
+        Set tReason = ..PersistQuals(tSchema, tEdgeId, tS, tP, tO, tG, tCur)
+        If tReason '= "" Return tReason
+    }
+    Do ..Rec(.pRecords, "mark_unreadable", "rel", tStmt, "qual:" _ tKey, tPrior, ..Enc(pMark), tG, tFlags)
+    Set ^IVG.Ledger("unread", "rel", tS, tP, tO, ##class(Graph.KG.Ledger).GKey(tG), "q:" _ tKey) = $ListBuild(tSeq, pMark)
+    Return ""
+}
+
 /// ---------------------------------------------------------------- node ops
 
 ClassMethod OpCreateNode(pOp As %DynamicObject, ByRef pCtx, ByRef pRecords, pUpsert As %Boolean) As %String
@@ -220,6 +400,8 @@ ClassMethod OpCreateNode(pOp As %DynamicObject, ByRef pCtx, ByRef pRecords, pUps
     If $Data(pCtx("deletedNode", tId)) Return "node '" _ tId _ "' was deleted earlier in this changeset"
     Set tExists = ..NodeExists(tSchema, tId)
     If tExists && 'pUpsert Return "node_exists: '" _ tId _ "'"
+    // spec 265: a node that could not be read has no row; creating it states it, and ends the unreadable state
+    Set tWasUnread = ..NodeUnread(tId, "*")
     // reserved names first so nothing is applied
     Set tProps = pOp.%Get("props")
     If $IsObject(tProps) {
@@ -229,13 +411,14 @@ ClassMethod OpCreateNode(pOp As %DynamicObject, ByRef pCtx, ByRef pRecords, pUps
     If 'tExists {
         Set tRS = ..Run("INSERT INTO " _ tSchema _ ".nodes (node_id) VALUES (?)", tId)
         If tRS.%SQLCODE < 0 Return "insert node failed: " _ tRS.%Message
-        Do ..Rec(.pRecords, "create_node", "node", tId, "", ..EncNull(), ..Enc(""))
+        Do ..Rec(.pRecords, "create_node", "node", tId, "", ..EncNull(), ..Enc(""), "", $Select(tWasUnread: "prior_unreadable", 1: ""))
+        If tWasUnread Do ..KillNodeUnread(tId)
     }
     Set tLabels = pOp.%Get("labels")
     If $IsObject(tLabels) {
         For tI = 0:1:(tLabels.%Size() - 1) {
             Set tL = "" _ tLabels.%Get(tI)
-            Set tReason = ..AddLabel(tSchema, tId, tL, .pRecords)
+            Set tReason = ..AddLabel(tSchema, tId, tL, .pRecords, 1)
             If tReason '= "" Return tReason
         }
     }
@@ -250,15 +433,22 @@ ClassMethod OpCreateNode(pOp As %DynamicObject, ByRef pCtx, ByRef pRecords, pUps
 }
 
 /// FR-009c: adding an existing label succeeds with no record.
-ClassMethod AddLabel(pSchema As %String, pId As %String, pLabel As %String, ByRef pRecords) As %String
+///
+/// Spec 265: while a node's label set is unreadable, one label added on its own claims nothing about the others, so
+/// add_label is refused (labels_unreadable); an upsert_node that names labels (pResolve) states the set, and the
+/// first label it adds is a record that resolves the unreadable one.
+ClassMethod AddLabel(pSchema As %String, pId As %String, pLabel As %String, ByRef pRecords, pResolve As %Boolean = 0) As %String
 {
     If pLabel = "" Return "label is required"
+    Set tWasUnread = ..NodeUnread(pId, "labels")
+    If tWasUnread && 'pResolve Return "labels_unreadable: the label set of '" _ pId _ "' could not be read; name its labels in upsert_node to resolve it"
     Set tRS = ..Run("SELECT 1 FROM " _ pSchema _ ".rdf_labels WHERE s = ? AND label = ? AND " _ ..#DEFAULTGRAPH, pId, pLabel)
     If tRS.%SQLCODE < 0 Return "label lookup failed: " _ tRS.%Message
     If tRS.%Next() Return ""
     Set tRS = ..Run("INSERT INTO " _ pSchema _ ".rdf_labels (s, label, graph_id) VALUES (?, ?, '')", pId, pLabel)
     If tRS.%SQLCODE < 0 Return "insert label failed: " _ tRS.%Message
-    Do ..Rec(.pRecords, "add_label", "node", pId, pLabel, ..EncNull(), ..Enc(""))
+    Do ..Rec(.pRecords, "add_label", "node", pId, pLabel, ..EncNull(), ..Enc(""), "", $Select(tWasUnread: "prior_unreadable", 1: ""))
+    If tWasUnread Do ..KillNodeUnread(pId, "labels")
     Return ""
 }
 
@@ -279,7 +469,10 @@ ClassMethod SetProp(pSchema As %String, pId As %String, pKey As %String, pValue 
     }
     Set tRS2 = ..Run("INSERT INTO " _ pSchema _ ".rdf_props (s, ""key"", val, graph_id) VALUES (?, ?, ?, '')", pId, pKey, pValue)
     If tRS2.%SQLCODE < 0 Return "insert property failed: " _ tRS2.%Message
-    Do ..Rec(.pRecords, "set_prop", "node", pId, pKey, ..EncNull(), ..Enc(pValue))
+    // spec 265: a value set on a property that could not be read resolves it; the record says so
+    Set tWasUnread = ..NodeUnread(pId, "p:" _ pKey)
+    Do ..Rec(.pRecords, "set_prop", "node", pId, pKey, ..EncNull(), ..Enc(pValue), "", $Select(tWasUnread: "prior_unreadable", 1: ""))
+    If tWasUnread Do ..KillNodeUnread(pId, "p:" _ pKey)
     Return ""
 }
 
@@ -287,7 +480,8 @@ ClassMethod OpAddLabel(pOp As %DynamicObject, ByRef pCtx, ByRef pRecords) As %St
 {
     Set tId = ##class(Graph.KG.Ledger).MetaGet(pOp, "id", "")
     If $Data(pCtx("deletedNode", tId)) Return "node '" _ tId _ "' was deleted earlier in this changeset"
-    If '..NodeExists(pCtx("schema"), tId) Return "node_not_found: '" _ tId _ "'"
+    Set tMissing = ..MissingNode(pCtx("schema"), tId)
+    If tMissing '= "" Return tMissing
     Return ..AddLabel(pCtx("schema"), tId, ##class(Graph.KG.Ledger).MetaGet(pOp, "label", ""), .pRecords)
 }
 
@@ -296,7 +490,9 @@ ClassMethod OpRemoveLabel(pOp As %DynamicObject, ByRef pCtx, ByRef pRecords) As 
     Set tSchema = pCtx("schema")
     Set tId = ##class(Graph.KG.Ledger).MetaGet(pOp, "id", ""), tL = ##class(Graph.KG.Ledger).MetaGet(pOp, "label", "")
     If $Data(pCtx("deletedNode", tId)) Return "node '" _ tId _ "' was deleted earlier in this changeset"
-    If '..NodeExists(tSchema, tId) Return "node_not_found: '" _ tId _ "'"
+    Set tMissing = ..MissingNode(tSchema, tId)
+    If tMissing '= "" Return tMissing
+    If ..NodeUnread(tId, "labels") Return "labels_unreadable: the label set of '" _ tId _ "' could not be read; name its labels in upsert_node to resolve it"
     Set tRS = ..Run("SELECT 1 FROM " _ tSchema _ ".rdf_labels WHERE s = ? AND label = ? AND " _ ..#DEFAULTGRAPH, tId, tL)
     If tRS.%SQLCODE < 0 Return "label lookup failed: " _ tRS.%Message
     If 'tRS.%Next() Return "label_not_present: '" _ tL _ "' on '" _ tId _ "'"
@@ -312,7 +508,8 @@ ClassMethod OpSetProp(pOp As %DynamicObject, ByRef pCtx, ByRef pRecords) As %Str
     If $Data(pCtx("deletedNode", tId)) Return "node '" _ tId _ "' was deleted earlier in this changeset"
     Set tKey = ##class(Graph.KG.Ledger).MetaGet(pOp, "key", "")
     If ..IsReserved(tKey) Return "reserved_property: '" _ tKey _ "'"
-    If '..NodeExists(pCtx("schema"), tId) Return "node_not_found: '" _ tId _ "'"
+    Set tMissing = ..MissingNode(pCtx("schema"), tId)
+    If tMissing '= "" Return tMissing
     Return ..SetProp(pCtx("schema"), tId, tKey, ##class(Graph.KG.Ledger).MetaGet(pOp, "value", ""), .pRecords)
 }
 
@@ -322,10 +519,19 @@ ClassMethod OpRemoveProp(pOp As %DynamicObject, ByRef pCtx, ByRef pRecords) As %
     Set tId = ##class(Graph.KG.Ledger).MetaGet(pOp, "id", ""), tKey = ##class(Graph.KG.Ledger).MetaGet(pOp, "key", "")
     If $Data(pCtx("deletedNode", tId)) Return "node '" _ tId _ "' was deleted earlier in this changeset"
     If ..IsReserved(tKey) Return "reserved_property: '" _ tKey _ "'"
-    If '..NodeExists(tSchema, tId) Return "node_not_found: '" _ tId _ "'"
+    Set tMissing = ..MissingNode(tSchema, tId)
+    If tMissing '= "" Return tMissing
     Set tRS = ..Run("SELECT val FROM " _ tSchema _ ".rdf_props WHERE s = ? AND ""key"" = ? AND " _ ..#DEFAULTGRAPH, tId, tKey)
     If tRS.%SQLCODE < 0 Return "property lookup failed: " _ tRS.%Message
-    If 'tRS.%Next() Return "property_not_present: '" _ tKey _ "' on '" _ tId _ "'"
+    If 'tRS.%Next() {
+        // spec 265: removing a property that could not be read resolves it to absent
+        If ..NodeUnread(tId, "p:" _ tKey) {
+            Do ..Rec(.pRecords, "remove_prop", "node", tId, tKey, ..EncNull(), ..EncNull(), "", "prior_unreadable")
+            Do ..KillNodeUnread(tId, "p:" _ tKey)
+            Return ""
+        }
+        Return "property_not_present: '" _ tKey _ "' on '" _ tId _ "'"
+    }
     Set tCur = tRS.%GetData(1)
     Set tRS = ..Run("DELETE FROM " _ tSchema _ ".rdf_props WHERE s = ? AND ""key"" = ? AND " _ ..#DEFAULTGRAPH, tId, tKey)
     If tRS.%SQLCODE < 0 Return "delete property failed: " _ tRS.%Message
@@ -351,7 +557,7 @@ ClassMethod NodeSnapshotJson(pSchema As %String, pId As %String) As %String
 }
 
 /// Delete a node row with its labels, props and embeddings, appending one delete_node record.
-ClassMethod DeleteNodeRows(pSchema As %String, pId As %String, ByRef pRecords, pFlags As %String = "") As %String
+ClassMethod DeleteNodeRows(pSchema As %String, pId As %String, ByRef pRecords, pFlags As %String = "", pMark As %String = "") As %String
 {
     Set tPrior = ..NodeSnapshotJson(pSchema, pId)
     // `node_id`, not `id`: spec 227 re-keyed both tables, and this DELETE's status
@@ -366,7 +572,14 @@ ClassMethod DeleteNodeRows(pSchema As %String, pId As %String, ByRef pRecords, p
     If tRS.%SQLCODE < 0 Return "delete props failed: " _ tRS.%Message
     Set tRS = ..Run("DELETE FROM " _ pSchema _ ".nodes WHERE node_id = ? AND " _ ..#DEFAULTGRAPH, pId)
     If tRS.%SQLCODE < 0 Return "delete node failed: " _ tRS.%Message
-    Do ..Rec(.pRecords, "delete_node", "node", pId, "", ..Enc(tPrior), ..EncNull(), "", pFlags)
+    // spec 265: what could not be read about the node goes with it. pMark: the node is not deleted but could not
+    // be read, and the record says so (prior is what it held).
+    Do ..KillNodeUnread(pId)
+    If pMark '= "" {
+        Do ..Rec(.pRecords, "mark_unreadable", "node", pId, "", ..Enc(tPrior), ..Enc(pMark))
+    } Else {
+        Do ..Rec(.pRecords, "delete_node", "node", pId, "", ..Enc(tPrior), ..EncNull(), "", pFlags)
+    }
     Return ""
 }
 
@@ -377,6 +590,12 @@ ClassMethod OpDeleteNode(pOp As %DynamicObject, ByRef pCtx, ByRef pRecords, ByRe
     Set tId = ##class(Graph.KG.Ledger).MetaGet(pOp, "id", "")
     Set tMode = ##class(Graph.KG.Ledger).MetaGet(pOp, "mode", "strict")
     If $Data(pCtx("deletedNode", tId)) Return "node '" _ tId _ "' was deleted earlier in this changeset"
+    If '..NodeExists(tSchema, tId) && ..NodeUnread(tId, "*") {
+        Do ..KillNodeUnread(tId)
+        Do ..Rec(.pRecords, "delete_node", "node", tId, "", ..EncNull(), ..EncNull(), "", "prior_unreadable")
+        Set pCtx("deletedNode", tId) = 1
+        Return ""
+    }
     If '..NodeExists(tSchema, tId) Return "node_not_found: '" _ tId _ "'"
     // incident live relationships of the default graph's node only. A named graph's edge ends at that graph's
     // node of the same id, which this delete leaves; before 4.6.0 R290 such an edge refused a strict delete,
@@ -456,8 +675,10 @@ ClassMethod OpCreateRel(pOp As %DynamicObject, ByRef pCtx, ByRef pRecords, ByRef
     Set tO = ##class(Graph.KG.Ledger).MetaGet(tT, "o", ""), tG = ##class(Graph.KG.Ledger).MetaGet(tT, "graph", "")
     If (tS = "") || (tP = "") || (tO = "") Return "tuple requires s, p and o"
     If $Data(pCtx("deletedNode", tS)) || $Data(pCtx("deletedNode", tO)) Return "endpoint was deleted earlier in this changeset"
-    If '..NodeExists(tSchema, tS) Return "node_not_found: '" _ tS _ "'"
-    If '..NodeExists(tSchema, tO) Return "node_not_found: '" _ tO _ "'"
+    Set tMissing = ..MissingNode(tSchema, tS)
+    If tMissing '= "" Return tMissing
+    Set tMissing = ..MissingNode(tSchema, tO)
+    If tMissing '= "" Return tMissing
     Set tQuals = pOp.%Get("quals")
     If '$IsObject(tQuals) Set tQuals = {}
     If tQuals.%IsDefined("weight") && '..IsNumeric("" _ tQuals.%Get("weight")) Return "qualifier 'weight' must be numeric"
@@ -512,7 +733,11 @@ ClassMethod OpCreateRel(pOp As %DynamicObject, ByRef pCtx, ByRef pRecords, ByRef
     } Else {
         Do ##class(Graph.KG.Adjacency).Put(tGKey, tS, tP, tO, ..WeightOf(tQuals))
     }
-    Do ..Rec(.pRecords, "create_rel", "rel", tStmt, "", ..EncNull(), ..Enc(..TupleJson(tS, tP, tO, tG)), tG)
+    // spec 265: creating a relationship that could not be read states it, and ends the unreadable state of the
+    // relationship and of every one of its qualifiers
+    Set tWasUnread = ..RelUnread(tS, tP, tO, tG, "*")
+    Do ..Rec(.pRecords, "create_rel", "rel", tStmt, "", ..EncNull(), ..Enc(..TupleJson(tS, tP, tO, tG)), tG, $Select(tWasUnread: "prior_unreadable", 1: ""))
+    Do ..KillRelUnread(tS, tP, tO, tG)
     Kill tKeys
     Set tIter = tQuals.%GetIterator()
     While tIter.%GetNext(.tK, .tV) { Set tKeys(tK) = "" _ tV }
@@ -542,7 +767,13 @@ ClassMethod MergeQuals(pSchema As %String, pSeq As %Integer, pStmt As %String, p
         If pCur.%IsDefined(tK) && (("" _ pCur.%Get(tK)) = tNewV) Continue
         Set tPrior = $Select(pCur.%IsDefined(tK): ..Enc("" _ pCur.%Get(tK)), 1: ..EncNull())
         Do pCur.%Set(tK, tNewV)
-        Do ..Rec(.pRecords, "set_qual", "rel", pStmt, tK, tPrior, ..Enc(tNewV), pG, pFlags)
+        // spec 265: a value set on a qualifier that could not be read resolves it; the record says so
+        Set tRecFlags = pFlags
+        If ..RelUnread(pS, pP, pO, pG, "q:" _ tK) {
+            Set tRecFlags = pFlags _ $Select(pFlags = "": "", 1: ",") _ "prior_unreadable"
+            Do ..KillRelUnread(pS, pP, pO, pG, "q:" _ tK)
+        }
+        Do ..Rec(.pRecords, "set_qual", "rel", pStmt, tK, tPrior, ..Enc(tNewV), pG, tRecFlags)
         Set tChanged = 1
     }
     If 'tChanged Return ""
@@ -581,7 +812,14 @@ ClassMethod OpQual(pOp As %DynamicObject, ByRef pCtx, ByRef pRecords, ByRef pFir
     If pMode = "remove" {
         Set tKey = ##class(Graph.KG.Ledger).MetaGet(pOp, "key", "")
         If tKey = "" Return "qualifier key is required"
-        If 'tCur.%IsDefined(tKey) Return "qualifier_not_present: '" _ tKey _ "' on statement " _ tStmt
+        If 'tCur.%IsDefined(tKey) {
+            If ..RelUnread(tS, tP, tO, tG, "q:" _ tKey) {
+                Do ..Rec(.pRecords, "remove_qual", "rel", tStmt, tKey, ..EncNull(), ..EncNull(), tG, tFlags _ $Select(tFlags = "": "", 1: ",") _ "prior_unreadable")
+                Do ..KillRelUnread(tS, tP, tO, tG, "q:" _ tKey)
+                Return ""
+            }
+            Return "qualifier_not_present: '" _ tKey _ "' on statement " _ tStmt
+        }
         Set tPrior = "" _ tCur.%Get(tKey)
         Do tCur.%Remove(tKey)
         Do ..Rec(.pRecords, "remove_qual", "rel", tStmt, tKey, ..Enc(tPrior), ..EncNull(), tG, tFlags)
@@ -603,6 +841,23 @@ ClassMethod OpQual(pOp As %DynamicObject, ByRef pCtx, ByRef pRecords, ByRef pFir
         Do tCur.%Remove(tK)
         Do ..Rec(.pRecords, "remove_qual", "rel", tStmt, tK, ..Enc(tExisting(tK)), ..EncNull(), tG, tFlags)
         Set tChanged = 1
+    }
+    // spec 265: replace states the whole qualifier set, so a qualifier that could not be read and is not named is absent
+    Set tUk = ""
+    For {
+        Set tUk = $Order(^IVG.Ledger("unread", "rel", tS, tP, tO, ##class(Graph.KG.Ledger).GKey(tG), tUk))
+        Quit:tUk=""
+        If $Extract(tUk, 1, 2) '= "q:" Continue
+        Set tUq = $Extract(tUk, 3, *)
+        If tNew.%IsDefined(tUq) Continue
+        Do ..Rec(.pRecords, "remove_qual", "rel", tStmt, tUq, ..EncNull(), ..EncNull(), tG, tFlags _ $Select(tFlags = "": "", 1: ",") _ "prior_unreadable")
+        Set tUnreadKill(tUq) = ""
+    }
+    Set tUq = ""
+    For {
+        Set tUq = $Order(tUnreadKill(tUq))
+        Quit:tUq=""
+        Do ..KillRelUnread(tS, tP, tO, tG, "q:" _ tUq)
     }
     Set tReason = ..MergeQuals(tSchema, tSeq, tStmt, tEdgeId, tS, tP, tO, tG, tCur, tNew, tFlags, .pRecords)
     If tReason '= "" Return tReason
@@ -642,6 +897,19 @@ ClassMethod OpCreateTemporalEdge(pOp As %DynamicObject, ByRef pCtx, ByRef pRecor
 
 ClassMethod OpDeleteRel(pOp As %DynamicObject, ByRef pCtx, ByRef pRecords, ByRef pFirst As %String, ByRef pLast As %String) As %String
 {
+    // spec 265: a relationship that could not be read has no row and no live statement; deleting it by its tuple
+    // states that it is absent
+    Set tRef = pOp.%Get("ref")
+    If $IsObject(tRef) && tRef.%IsDefined("tuple") && $IsObject(tRef.%Get("tuple")) {
+        Set tT = tRef.%Get("tuple")
+        Set tS = ##class(Graph.KG.Ledger).MetaGet(tT, "s", ""), tP = ##class(Graph.KG.Ledger).MetaGet(tT, "p", "")
+        Set tO = ##class(Graph.KG.Ledger).MetaGet(tT, "o", ""), tG = ##class(Graph.KG.Ledger).MetaGet(tT, "graph", "")
+        If (tS '= "") && (tP '= "") && (tO '= "") && ..RelUnread(tS, tP, tO, tG, "*") {
+            Do ..Rec(.pRecords, "delete_rel", "rel", ..TupleJson(tS, tP, tO, tG), "", ..EncNull(), ..EncNull(), tG, "prior_unreadable")
+            Do ..KillRelUnread(tS, tP, tO, tG)
+            Return ""
+        }
+    }
     Set tReason = ..ResolveRef(pOp.%Get("ref"), .pCtx, .tStmt, .tEdgeId, .tS, .tP, .tO, .tG, .tCur, .tFlags, .pFirst, .pLast)
     If tReason '= "" Return tReason
     Return ..DeleteRelInternal(pCtx("schema"), pCtx("seq"), tStmt, tEdgeId, tS, tP, tO, tG, tCur, tFlags, .pRecords, .pCtx)
@@ -649,7 +917,7 @@ ClassMethod OpDeleteRel(pOp As %DynamicObject, ByRef pCtx, ByRef pRecords, ByRef
 
 /// Delete one live relationship: cascade reifications, delete the row, close the statement,
 /// maintain adjacency, and record delete_rel (prior = tuple+qualifiers JSON).
-ClassMethod DeleteRelInternal(pSchema As %String, pSeq As %Integer, pStmt As %String, pEdgeId As %String, pS, pP, pO, pG, pQuals As %DynamicObject, pFlags As %String, ByRef pRecords, ByRef pCtx) As %String
+ClassMethod DeleteRelInternal(pSchema As %String, pSeq As %Integer, pStmt As %String, pEdgeId As %String, pS, pP, pO, pG, pQuals As %DynamicObject, pFlags As %String, ByRef pRecords, ByRef pCtx, pMark As %String = "") As %String
 {
     // reification cascade (FR-012)
     // Keyed by edge_id. It read WHERE %ID = ?, the reification row's own id, so it found the
@@ -687,7 +955,14 @@ ClassMethod DeleteRelInternal(pSchema As %String, pSeq As %Integer, pStmt As %St
     // deleted the default graph's entry for the same triple along with its counters.
     Set tGKey = ##class(Graph.KG.GraphKey).ForIndex(pG)
     If $Data(^KG("out", tGKey, pS, pP, pO)) Do ##class(Graph.KG.Adjacency).Remove(tGKey, pS, pP, pO)
-    Do ..Rec(.pRecords, "delete_rel", "rel", pStmt, "", ..Enc(tPriorObj.%ToJSON()), ..EncNull(), pG, pFlags)
+    // spec 265: what could not be read about the relationship's qualifiers goes with it. pMark: the relationship is
+    // not deleted but could not be read, and the record says so (prior is what it held).
+    Do ..KillRelUnread(pS, pP, pO, pG)
+    If pMark '= "" {
+        Do ..Rec(.pRecords, "mark_unreadable", "rel", pStmt, "", ..Enc(tPriorObj.%ToJSON()), ..Enc(pMark), pG, pFlags)
+    } Else {
+        Do ..Rec(.pRecords, "delete_rel", "rel", pStmt, "", ..Enc(tPriorObj.%ToJSON()), ..EncNull(), pG, pFlags)
+    }
     Set pCtx("deletedStmt", pStmt) = 1
     Return ""
 }

@@ -12,9 +12,10 @@ import math
 import re
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
-from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple, Union
 
 from .errors import LedgerVerificationReadError, ReconstructionTooLargeError
+from .state_root import UNREADABLE, _Unreadable
 
 RESERVED_PROPERTIES = frozenset({"id", "__graph"})
 RECORD_PAGE = 5_000
@@ -23,6 +24,11 @@ REDACTED_OP = "redacted"
 REVISION_KIND = "revision"
 REDACTION_IN_PROGRESS = "redaction_in_progress"
 COULD_NOT_VERIFY = "could_not_verify"
+# Spec 265 story 2. An item someone tried to read and could not is recorded by an operation of its own, never by a
+# value: `attr` says what ("" the whole entity, "labels", "prop:<key>", "qual:<key>") and `new` holds the reason and
+# detail as JSON (metadata, not state). An operation that resolves an unreadable item carries the flag below.
+MARK_UNREADABLE = "mark_unreadable"
+PRIOR_UNREADABLE = "prior_unreadable"
 
 
 def contributes(r: "MutationRecord") -> bool:
@@ -55,6 +61,34 @@ class MutationRecord:
     @property
     def redacted(self) -> bool:
         return self.op == REDACTED_OP
+
+    @property
+    def is_unreadable_mark(self) -> bool:
+        """The record says an item could not be read (spec 265 FR-012)."""
+        return self.op == MARK_UNREADABLE
+
+    @property
+    def prior_unreadable(self) -> bool:
+        """The item this record changes was unreadable before it: the record resolves it (scenarios 4 and 5)."""
+        return PRIOR_UNREADABLE in self.flags
+
+    def _reason_object(self) -> Dict[str, Any]:
+        if not self.is_unreadable_mark or not self.new:
+            return {}
+        try:
+            obj = json.loads(self.new)
+        except ValueError:
+            return {}
+        return obj if isinstance(obj, dict) else {}
+
+    @property
+    def unreadable_reason(self) -> Optional[str]:
+        """Why the item could not be read (``error``, ``timeout``, ``refused``, ``unavailable``): metadata only."""
+        return self._reason_object().get("reason")
+
+    @property
+    def unreadable_detail(self) -> Optional[str]:
+        return self._reason_object().get("detail") or None
 
     @classmethod
     def from_row(cls, row) -> "MutationRecord":
@@ -125,6 +159,11 @@ class NodeState:
     # A default-graph node the replay made only because a ledger write put a label or property in the default graph
     # for a node that only a named graph holds (NodeExists reads every graph, the write is the default graph's).
     implicit: bool = field(default=False, compare=False, repr=False)
+    # Spec 265. ``unreadable``: the whole node could not be read (it has no labels or properties in the state);
+    # ``labels_unreadable``: its label set could not be read. A property that could not be read is
+    # ``props[key] is UNREADABLE``: present in the state, with no value, never ``""`` and never absent.
+    unreadable: bool = False
+    labels_unreadable: bool = False
 
 
 @dataclass
@@ -134,6 +173,9 @@ class StmtState:
     o: str
     graph: Optional[str]
     quals: Dict[str, str] = field(default_factory=dict)
+    # Spec 265: a relationship that could not be read at all (``GraphState.unreadable_rels``). A qualifier that could
+    # not be read is ``quals[key] is UNREADABLE``.
+    unreadable: bool = False
 
     @property
     def tuple(self) -> Tuple[str, str, str, Optional[str]]:
@@ -159,6 +201,29 @@ def _parse_tuple(text: Optional[str]) -> Tuple[str, str, str, Optional[str]]:
     )
 
 
+def _tuple_text(t: Tuple[str, str, str, Optional[str]]) -> str:
+    """A relationship's tuple as the canonical JSON the ledger and the comparison use as its identity."""
+    return json.dumps({"graph": t[3], "o": t[2], "p": t[1], "s": t[0]}, sort_keys=True, separators=(",", ":"))
+
+
+def _copy_node(ns: NodeState) -> NodeState:
+    return NodeState(set(ns.labels), dict(ns.props), unreadable=ns.unreadable, labels_unreadable=ns.labels_unreadable)
+
+
+def _merge_node(cur: NodeState, ns: NodeState) -> None:
+    """Fold a named graph's node into the one the export lists for the id: the default graph's value wins, a node
+    that could not be read stays so."""
+    if cur.unreadable:
+        return
+    if ns.unreadable:
+        cur.unreadable, cur.labels, cur.props, cur.labels_unreadable = True, set(), {}, False
+        return
+    cur.labels |= ns.labels
+    cur.labels_unreadable = cur.labels_unreadable or ns.labels_unreadable
+    for k, v in ns.props.items():
+        cur.props.setdefault(k, v)
+
+
 class GraphState:
     """Logical structural graph: nodes (labels, props) and statements (tuple, quals).
 
@@ -175,10 +240,12 @@ class GraphState:
         # (graph, id) of every endpoint of an edge row in a named graph (read_canonical) and, in a replay, of every
         # statement ever created there, deleted or not (apply): the node rows those edges needed. See compare().
         self.implied_endpoints: Set[Tuple[str, str]] = set()
+        # Spec 265: relationships that could not be read, by tuple. Not in ``statements``: nothing is known of them.
+        self.unreadable_rels: Dict[Tuple[str, str, str, Optional[str]], StmtState] = {}
 
     @property
     def entity_count(self) -> int:
-        return len(self.nodes) + len(self.graph_nodes) + len(self.statements)
+        return len(self.nodes) + len(self.graph_nodes) + len(self.statements) + len(self.unreadable_rels)
 
     def stmt_for_tuple(self, t: Tuple[str, str, str, Optional[str]]) -> Optional[str]:
         return self._stmt_by_tuple.get(t)
@@ -190,13 +257,23 @@ class GraphState:
         """
         if not self.graph_nodes:
             return self.nodes
-        out = {nid: NodeState(set(ns.labels), dict(ns.props)) for nid, ns in self.nodes.items()}
+        out = {nid: _copy_node(ns) for nid, ns in self.nodes.items()}
         for (_g, nid), ns in sorted(self.graph_nodes.items(), key=lambda kv: (kv[0][1], kv[0][0])):
-            cur = out.setdefault(nid, NodeState())
-            cur.labels |= ns.labels
-            for k, v in ns.props.items():
-                cur.props.setdefault(k, v)
+            _merge_node(out.setdefault(nid, NodeState()), ns)
         return out
+
+    def blind_node(self, nid: str) -> Optional[NodeState]:
+        """:meth:`blind_nodes` for one id (None when no graph holds it)."""
+        base = self.nodes.get(nid)
+        if nid not in self._named_ids:
+            return base
+        cur = _copy_node(base) if base is not None else NodeState()
+        found = base is not None
+        for (_g, gid), ns in sorted(self.graph_nodes.items()):
+            if gid == nid:
+                found = True
+                _merge_node(cur, ns)
+        return cur if found else None
 
     def _set_named(self, graph: str, nid: str, node: NodeState) -> None:
         if (graph, nid) not in self.graph_nodes:
@@ -227,17 +304,27 @@ class GraphState:
                     self.nodes.pop(r.entity_id, None)
                 else:
                     self._drop_named(graph, r.entity_id)
+            elif op == MARK_UNREADABLE:
+                self._mark_node(r, graph)
             else:
                 node = self.nodes.get(r.entity_id) if graph is None else self.graph_nodes.get((graph, r.entity_id))
                 if node is None and graph is None and r.entity_id in self._named_ids:
                     # a ledger write to the default graph of a node only a named graph holds: orphan rows
                     node = self.nodes[r.entity_id] = NodeState(implicit=True)
-                if node is None:
+                if node is None or node.unreadable:
+                    # the server refuses an operation on a node it could not read (node_unreadable): no record
+                    # exists; a replay that met one stays deterministic and leaves the node as it is
                     return
                 if op == "add_label":
+                    if node.labels_unreadable:
+                        # a label named while the set was unreadable states the set (the server allows it only
+                        # through upsert_node): it is the first of the labels the node has
+                        node.labels_unreadable = False
+                        node.labels = set()
                     node.labels.add(r.attr)
                 elif op == "remove_label":
-                    node.labels.discard(r.attr)
+                    if not node.labels_unreadable:
+                        node.labels.discard(r.attr)
                 elif op == "set_prop":
                     node.props[r.attr] = r.new if r.new is not None else ""
                 elif op == "remove_prop":
@@ -253,10 +340,17 @@ class GraphState:
             st = StmtState(s, p, o, g)
             self.statements[r.entity_id] = st
             self._stmt_by_tuple[st.tuple] = r.entity_id
+            self.unreadable_rels.pop(st.tuple, None)
         elif op == "delete_rel":
+            if r.entity_id.startswith("{"):
+                # by tuple: resolves an unreadable relationship to absent (the statement identity is not live)
+                self.unreadable_rels.pop(_parse_tuple(r.entity_id), None)
+                return
             st = self.statements.pop(r.entity_id, None)
             if st is not None:
                 self._stmt_by_tuple.pop(st.tuple, None)
+        elif op == MARK_UNREADABLE:
+            self._mark_rel(r)
         else:
             st = self.statements.get(r.entity_id)
             if st is None:
@@ -266,21 +360,92 @@ class GraphState:
             elif op == "remove_qual":
                 st.quals.pop(r.attr, None)
 
+    def _mark_node(self, r: MutationRecord, graph: Optional[str]) -> None:
+        """A node, its label set or one property could not be read (spec 265 FR-012)."""
+        if r.attr == "":
+            node = NodeState(unreadable=True)
+            if graph is None:
+                self.nodes[r.entity_id] = node
+            else:
+                self._set_named(graph, r.entity_id, node)
+            return
+        node = self.nodes.get(r.entity_id) if graph is None else self.graph_nodes.get((graph, r.entity_id))
+        if node is None or node.unreadable:
+            return
+        if r.attr == "labels":
+            node.labels = set()
+            node.labels_unreadable = True
+        elif r.attr.startswith("prop:"):
+            node.props[r.attr[5:]] = UNREADABLE
+
+    def _mark_rel(self, r: MutationRecord) -> None:
+        """A relationship or one qualifier could not be read. The record names a live statement by id, or a
+        relationship that was not live (or never known) by its tuple."""
+        if r.attr.startswith("qual:"):
+            st = self.statements.get(r.entity_id)
+            if st is not None:
+                st.quals[r.attr[5:]] = UNREADABLE
+            return
+        st = self.statements.pop(r.entity_id, None)
+        if st is not None:
+            self._stmt_by_tuple.pop(st.tuple, None)
+            t = st.tuple
+        elif r.entity_id.startswith("{"):
+            t = _parse_tuple(r.entity_id)
+            sid = self._stmt_by_tuple.pop(t, None)
+            if sid is not None:
+                self.statements.pop(sid, None)
+        elif r.prior:
+            t = _parse_tuple(r.prior)
+        else:
+            return
+        if t[3] is not None:
+            self.implied_endpoints.update(((t[3], t[0]), (t[3], t[2])))
+        self.unreadable_rels[t] = StmtState(t[0], t[1], t[2], t[3], unreadable=True)
+
+    def unreadable_items(self) -> List[Tuple[str, str, str]]:
+        """What this state holds that could not be read, as ``(kind, id, attr)``: for a node its id and ``""``
+        (the node), ``"labels"`` or ``"prop:<key>"``; for a relationship its tuple as canonical JSON and ``""`` or
+        ``"qual:<key>"``. Sorted. A reader that returns a graph can say which of its items it did not see."""
+        out: List[Tuple[str, str, str]] = []
+        for nid, ns in sorted(self.blind_nodes().items()):
+            if ns.unreadable:
+                out.append(("node", nid, ""))
+                continue
+            if ns.labels_unreadable:
+                out.append(("node", nid, "labels"))
+            out.extend(("node", nid, f"prop:{k}") for k, v in sorted(ns.props.items()) if v is UNREADABLE)
+        rels: List[Tuple[Tuple[str, str, str, str], str, str]] = []
+        for st in self.statements.values():
+            tid = _tuple_text(st.tuple)
+            rels.extend(
+                ((st.s, st.p, st.o, st.graph or ""), tid, f"qual:{k}") for k, v in st.quals.items() if v is UNREADABLE
+            )
+        rels.extend(((t[0], t[1], t[2], t[3] or ""), _tuple_text(t), "") for t in self.unreadable_rels)
+        out.extend(("rel", tid, attr) for _k, tid, attr in sorted(rels))
+        return out
+
     # -- comparison helpers --------------------------------------------------
 
     def as_comparable(self) -> Dict[str, Any]:
+        def node(n: NodeState) -> Dict[str, Any]:
+            return {
+                "labels": set(n.labels),
+                "props": dict(n.props),
+                "unreadable": n.unreadable,
+                "labels_unreadable": n.labels_unreadable,
+            }
+
         return {
             "nodes": {
-                **{("", nid): {"labels": set(n.labels), "props": dict(n.props)} for nid, n in self.nodes.items()},
-                **{
-                    (g, nid): {"labels": set(n.labels), "props": dict(n.props)}
-                    for (g, nid), n in self.graph_nodes.items()
-                },
+                **{("", nid): node(n) for nid, n in self.nodes.items()},
+                **{(g, nid): node(n) for (g, nid), n in self.graph_nodes.items()},
             },
             "rels": {
                 st.tuple: {"quals": dict(st.quals), "stmt_id": sid}
                 for sid, st in self.statements.items()
             },
+            "unreadable_rels": set(self.unreadable_rels),
         }
 
 
@@ -424,9 +589,11 @@ def fetch_history(
 class DiffEntry:
     entity_kind: str
     entity_id: str
-    attr: str  # "" existence; "label:<name>"; "prop:<key>"; "qual:<key>"
-    before: Optional[str]
-    after: Optional[str]
+    attr: str  # "" existence; "label:<name>"; "prop:<key>"; "qual:<key>"; "labels" (the label set, unreadable)
+    # ``None`` is absent, a string is a value (``""`` too), and ``UNREADABLE`` is "could not be read" (spec 265): a
+    # third thing, never turned into either of the first two.
+    before: Union[str, None, _Unreadable]
+    after: Union[str, None, _Unreadable]
     # A node's graph (4.7.2): None is the default graph. A relationship names its graph in its tuple, not here.
     graph: Optional[str] = None
 
@@ -449,7 +616,7 @@ class DiffEntry:
         if self.entity_kind != "rel":
             return None
         src = self.after if self.after is not None else self.before
-        if src is None:
+        if not isinstance(src, str):  # absent, or an unreadable side with nothing else to read the tuple from
             return None
         try:
             return json.loads(src)
@@ -461,12 +628,17 @@ class DiffEntry:
             "entity_kind": self.entity_kind,
             "entity_id": self.entity_id,
             "attr": self.attr,
-            "before": self.before,
-            "after": self.after,
+            "before": _side_wire(self.before),
+            "after": _side_wire(self.after),
         }
         if self.graph is not None:
             wire["graph"] = self.graph
         return wire
+
+
+def _side_wire(v):
+    """A diff side on the wire: text, null (absent), or ``{"unreadable": true}`` (could not be read)."""
+    return {"unreadable": True} if v is UNREADABLE else v
 
 
 def _sort_key(e: DiffEntry):
@@ -504,16 +676,21 @@ class _Lifecycle:
         "created_in_range",
         "existence_prior",
         "existence_new",
+        "prior_unreadable",
+        "unreadable_whole",
     )
 
     def __init__(self) -> None:
         self.existed_before: Optional[bool] = None  # unknown until first record
         self.exists_after: bool = True
-        self.attrs_before: Dict[str, Optional[str]] = {}
-        self.attrs_after: Dict[str, Optional[str]] = {}
+        self.attrs_before: Dict[str, Any] = {}  # str, None (absent) or UNREADABLE
+        self.attrs_after: Dict[str, Any] = {}
         self.created_in_range = False
         self.existence_prior: Optional[str] = None
-        self.existence_new: Optional[str] = None
+        self.existence_new: Any = None
+        # spec 265: the entity could not be read before this lifecycle's first record / at some point in the range
+        self.prior_unreadable = False
+        self.unreadable_whole = False
 
 
 def compute_diff(records: Iterable[MutationRecord]) -> Diff:
@@ -529,19 +706,20 @@ def compute_diff(records: Iterable[MutationRecord]) -> Diff:
     def flush_closed(kind: str, eid: str, graph: Optional[str], lc: _Lifecycle) -> None:
         # deletion entry for a lifecycle that existed before the range
         if lc.existed_before:
-            entries.append(
-                DiffEntry(
-                    kind,
-                    eid,
-                    "",
-                    lc.existence_prior if lc.existence_prior is not None else "",
-                    None,
-                    graph,
-                )
-            )
+            if lc.unreadable_whole:
+                # it could not be read in the range, and what it was before is what the mark's record held
+                before: Any = lc.attrs_before.get("")
+                before = UNREADABLE if before is None else before
+            elif lc.prior_unreadable:
+                before = UNREADABLE
+            else:
+                before = lc.existence_prior if lc.existence_prior is not None else ""
+            entries.append(DiffEntry(kind, eid, "", before, None, graph))
         # a lifecycle created and deleted inside the range leaves no trace
 
     def attr_key(op: str, attr: str) -> str:
+        if op == MARK_UNREADABLE:
+            return attr  # "", "labels", "prop:<key>" or "qual:<key>"
         if op in ("add_label", "remove_label"):
             return f"label:{attr}"
         if op in ("set_prop", "remove_prop"):
@@ -559,10 +737,18 @@ def compute_diff(records: Iterable[MutationRecord]) -> Diff:
         graph = _graph_key(r.graph) if r.entity_kind == "node" else None
         key = (r.entity_kind, r.entity_id, graph)
         if r.op in ("create_node", "create_rel"):
+            old = live.get(key)
             lc = _Lifecycle()
-            lc.existed_before = False
-            lc.created_in_range = True
-            lc.existence_new = r.new if r.new is not None else ""
+            if old is not None and old.unreadable_whole and old.existed_before:
+                # it could not be read in the range and is created again: one change of an entity that was there
+                lc.existed_before = True
+                lc.attrs_before[""] = old.attrs_before.get("")
+                lc.attrs_after[""] = r.new if r.new is not None else ""
+            else:
+                lc.existed_before = False
+                lc.created_in_range = True
+                lc.existence_new = r.new if r.new is not None else ""
+                lc.prior_unreadable = r.prior_unreadable or (old is not None and old.prior_unreadable)
             live[key] = lc
             continue
         if r.op in ("delete_node", "delete_rel"):
@@ -570,27 +756,46 @@ def compute_diff(records: Iterable[MutationRecord]) -> Diff:
             if lc is None:
                 lc = _Lifecycle()
                 lc.existed_before = True
+                lc.prior_unreadable = r.prior_unreadable
             lc.existence_prior = r.prior
             lc.exists_after = False
             flush_closed(r.entity_kind, r.entity_id, graph, lc)
             continue
-        # attribute change
+        # attribute change, or a mark: the item could not be read
         lc = live.get(key)
         if lc is None:
             lc = _Lifecycle()
             lc.existed_before = True
             live[key] = lc
         ak = attr_key(r.op, r.attr)
+        if r.is_unreadable_mark and ak == "":
+            # the whole entity: what it held before the mark is no longer in the state, and nothing of it is known
+            if lc.created_in_range:
+                lc.existence_new = UNREADABLE
+                lc.attrs_after.clear()
+            else:
+                lc.attrs_before = {"": lc.attrs_before.get("", r.prior)}
+                lc.attrs_after = {"": UNREADABLE}
+            lc.unreadable_whole = True
+            continue
         if ak not in lc.attrs_before:
-            lc.attrs_before[ak] = r.prior if lc.existed_before else None
-        lc.attrs_after[ak] = r.new
+            if r.prior_unreadable and lc.existed_before:
+                lc.attrs_before[ak] = UNREADABLE
+            else:
+                lc.attrs_before[ak] = r.prior if lc.existed_before else None
+        lc.attrs_after[ak] = UNREADABLE if r.is_unreadable_mark else r.new
 
     # flush live lifecycles
     for (kind, eid, graph), lc in live.items():
         if lc.created_in_range:
             entries.append(
                 DiffEntry(
-                    kind, eid, "", None, lc.existence_new if lc.existence_new is not None else "", graph
+                    kind,
+                    eid,
+                    "",
+                    UNREADABLE if lc.prior_unreadable else None,
+                    lc.existence_new if lc.existence_new is not None else "",
+                    graph,
                 )
             )
             for ak, after in lc.attrs_after.items():
@@ -631,6 +836,8 @@ def reconstruct(records: Iterable[MutationRecord], bound: Optional[int], stream:
             yield ("node", nid, ns)
         for sid, st in state.statements.items():
             yield ("rel", sid, st)
+        for t, st in state.unreadable_rels.items():
+            yield ("rel", _tuple_text(t), st)
 
     return _gen()
 
@@ -842,15 +1049,28 @@ def compare(replayed: GraphState, canonical: GraphState) -> Tuple[List[DiffEntry
         side["nodes"] = {
             k: n
             for k, n in side["nodes"].items()
-            if not (k[0] and k in implied and not n["labels"] and not n["props"])
+            if not (
+                k[0]
+                and k in implied
+                and not n["labels"]
+                and not n["props"]
+                and not n["unreadable"]
+                and not n["labels_unreadable"]
+            )
         }
+    # The live tables hold values only, so a read of them shows an item the ledger says could not be read as absent
+    # (spec 265 Open question 2). Absent is what the ledger and the tables agree on; a live value (or row) where the
+    # ledger says unreadable is the divergence, reported with the ledger's side as UNREADABLE (FR-016).
     for key in sorted(set(a["nodes"]) | set(b["nodes"])):
         # a node is per graph: ("", id) is the default graph's, (name, id) a named graph's
         g, nid = key
         graph = g or None
         na, nb = a["nodes"].get(key), b["nodes"].get(key)
-        if na is None:
-            entries.append(DiffEntry("node", nid, "", None, "", graph))
+        if na is None or na["unreadable"]:
+            if na is not None and nb is None:
+                continue  # unreadable in the ledger, absent in the tables: the same thing
+            # what the tables hold is an unrecorded node (or, where the ledger says unreadable, a resolved one)
+            entries.append(DiffEntry("node", nid, "", UNREADABLE if na is not None else None, "", graph))
             for lbl in sorted(nb["labels"]):
                 entries.append(DiffEntry("node", nid, f"label:{lbl}", None, "", graph))
             for k, v in sorted(nb["props"].items()):
@@ -865,20 +1085,33 @@ def compare(replayed: GraphState, canonical: GraphState) -> Tuple[List[DiffEntry
                     "node",
                     nid,
                     f"label:{lbl}",
-                    "" if lbl in na["labels"] else None,
+                    UNREADABLE
+                    if na["labels_unreadable"]
+                    else ("" if lbl in na["labels"] else None),
                     "" if lbl in nb["labels"] else None,
                     graph,
                 )
             )
         for k in sorted(set(na["props"]) | set(nb["props"])):
             va, vb = na["props"].get(k), nb["props"].get(k)
-            if va != vb:
+            if va is UNREADABLE:
+                if vb is not None:
+                    entries.append(DiffEntry("node", nid, f"prop:{k}", UNREADABLE, vb, graph))
+            elif va != vb:
                 entries.append(DiffEntry("node", nid, f"prop:{k}", va, vb, graph))
-    for t in sorted(set(a["rels"]) | set(b["rels"]), key=lambda x: (x[0], x[1], x[2], x[3] or "")):
+    unreadable_a = a["unreadable_rels"]
+    for t in sorted(
+        set(a["rels"]) | set(b["rels"]) | unreadable_a, key=lambda x: (x[0], x[1], x[2], x[3] or "")
+    ):
         ra, rb = a["rels"].get(t), b["rels"].get(t)
-        tid = json.dumps(
-            {"graph": t[3], "o": t[2], "p": t[1], "s": t[0]}, sort_keys=True, separators=(",", ":")
-        )
+        tid = _tuple_text(t)
+        if t in unreadable_a:
+            if rb is None:
+                continue
+            entries.append(DiffEntry("rel", tid, "", UNREADABLE, tid))
+            for k, v in sorted(rb["quals"].items()):
+                entries.append(DiffEntry("rel", tid, f"qual:{k}", None, _plain(v)))
+            continue
         if ra is None:
             entries.append(DiffEntry("rel", tid, "", None, tid))
             for k, v in sorted(rb["quals"].items()):
@@ -889,7 +1122,10 @@ def compare(replayed: GraphState, canonical: GraphState) -> Tuple[List[DiffEntry
             continue
         for k in sorted(set(ra["quals"]) | set(rb["quals"])):
             va, vb = ra["quals"].get(k), rb["quals"].get(k)
-            if not _qual_same(va, vb):
+            if va is UNREADABLE:
+                if vb is not None:
+                    entries.append(DiffEntry("rel", ra["stmt_id"], f"qual:{k}", UNREADABLE, _plain(vb)))
+            elif not _qual_same(va, vb):
                 entries.append(DiffEntry("rel", ra["stmt_id"], f"qual:{k}", va, _plain(vb)))
     entries.sort(key=_sort_key)
     return entries, ("unrecorded_writes" if entries else None)
@@ -901,7 +1137,7 @@ def _adoption_items(entries: List[DiffEntry], replayed: GraphState) -> List[Dict
     for e in entries:
         if e.entity_kind == "node":
             if e.attr == "":
-                op = "create_node" if e.before is None else "delete_node"
+                op = "create_node" if (e.before is None or e.before is UNREADABLE) else "delete_node"
                 items.append(
                     {
                         "op": op,
@@ -942,7 +1178,7 @@ def _adoption_items(entries: List[DiffEntry], replayed: GraphState) -> List[Dict
         else:
             if e.attr == "":
                 if (
-                    e.before is None
+                    e.before is None or e.before is UNREADABLE
                 ):  # unrecorded live relationship → create_rel with tuple JSON in "new"
                     g = json.loads(e.after).get("graph")
                     items.append(
@@ -983,6 +1219,11 @@ def _adoption_items(entries: List[DiffEntry], replayed: GraphState) -> List[Dict
                         "graph": st.graph if st else None,
                     }
                 )
+        if e.before is UNREADABLE and items:
+            # what the tables hold resolves an item the ledger says could not be read: the record says so (the
+            # marker object never goes into the adoption payload, which is JSON text)
+            items[-1]["prior"] = None
+            items[-1]["prior_unreadable"] = True
     return items
 
 

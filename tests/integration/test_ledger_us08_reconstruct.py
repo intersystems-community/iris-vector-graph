@@ -101,7 +101,11 @@ class TestUS8Reconstruct:
         expected = _as_tables(engine.ledger.reconstruct(ids["H4"]))
         path = str(tmp_path / "at-h4.ndjson")
         summary = engine.ledger.export_reconstruction(ids["H4"], path)
-        assert (summary.nodes, summary.rels) == (3, 2)
+        assert (summary.nodes, summary.rels) == (3, 2)  # the header line is not counted (spec 263)
+        with open(path, encoding="utf-8") as f:
+            first = f.readline()
+            assert "stmt_id" not in first + f.read()
+        assert first == '{"format":"ivg-ledger-export","type":"header","version":1}\n'
         head_before = engine.ledger.head().revision_id
         # wipe the structural graph (leave the ledger) and import into the empty store
         cur = engine.conn.cursor()

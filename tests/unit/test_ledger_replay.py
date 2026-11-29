@@ -335,7 +335,9 @@ class TestReconstruct:
         summary = export_ndjson(st, str(tmp_path / "out.ndjson"))
         assert (summary.nodes, summary.rels) == (2, 1)
         lines = [json.loads(line) for line in open(tmp_path / "out.ndjson")]
-        assert lines[0] == {"type": "node", "id": "a", "labels": ["L"], "props": {"k": "v"}}
+        # spec 263: a header first, and a relationship line has no stmt_id (the tuple identifies it)
+        assert lines[0] == {"type": "header", "format": "ivg-ledger-export", "version": 1}
+        assert lines[1] == {"type": "node", "id": "a", "labels": ["L"], "props": {"k": "v"}}
         rel = [line for line in lines if line["type"] == "rel"][0]
         assert rel == {
             "type": "rel",
@@ -344,7 +346,6 @@ class TestReconstruct:
             "o": "b",
             "graph": None,
             "quals": {"w": "1"},
-            "stmt_id": "1",
         }
 
 
