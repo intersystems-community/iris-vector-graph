@@ -99,6 +99,8 @@ class Parser:
         #: whether the text has such a pattern (the translator then binds the parameter's map; see
         #: ast.CypherQuery.pattern_param_maps)
         self._pattern_param_maps = False
+        #: the conditions the patterns of the MATCH being parsed carry inside their parentheses (`_match_clauses`)
+        self._match_inline_preds: List[Any] = []
 
     def peek(self) -> Token:
         return self.lexer.peek()
@@ -512,7 +514,7 @@ class Parser:
             tok = self.peek()
             kind = tok.kind
             if kind == TokenType.MATCH:
-                clauses.append(self.parse_match_clause(optional=False))
+                clauses.extend(self._match_clauses(optional=False))
             elif (
                 kind == TokenType.IDENTIFIER
                 and tok.value
@@ -521,7 +523,7 @@ class Parser:
                 self.eat()
                 if self.peek().kind == TokenType.MATCH:
                     self.expect(TokenType.MATCH)
-                    clauses.append(self.parse_match_clause(optional=True))
+                    clauses.extend(self._match_clauses(optional=True))
                 elif (
                     self.peek().kind == TokenType.CALL
                     and self.lexer.peek_ahead(1).kind == TokenType.LBRACE
@@ -529,7 +531,7 @@ class Parser:
                     clauses.append(self.parse_subquery_call())
                 else:
                     self.expect(TokenType.MATCH)
-                    clauses.append(self.parse_match_clause(optional=True))
+                    clauses.extend(self._match_clauses(optional=True))
             elif kind == TokenType.UNWIND:
                 clauses.append(self.parse_unwind_clause())
             elif kind in (
@@ -564,6 +566,7 @@ class Parser:
             self.expect(TokenType.MATCH)
 
         patterns = []
+        inline_where: List[Any] = []
         named_paths = []
         while True:
             path_var = None
@@ -580,7 +583,7 @@ class Parser:
             ):
                 fn_name = self.eat().value
                 self.expect(TokenType.LPAREN)
-                pattern = self.parse_graph_pattern()
+                pattern = self.parse_graph_pattern(inline_where)
                 self.expect(TokenType.RPAREN)
                 is_all = fn_name == "allShortestPaths"
                 for rel in pattern.relationships:
@@ -595,7 +598,7 @@ class Parser:
                         rel.variable_length.shortest = not is_all
                         rel.variable_length.all_shortest = is_all
             else:
-                pattern = self.parse_graph_pattern()
+                pattern = self.parse_graph_pattern(inline_where)
 
             patterns.append(pattern)
 
@@ -605,9 +608,36 @@ class Parser:
             if not self.matches(TokenType.COMMA):
                 break
 
+        self._match_inline_preds = inline_where
         return ast.MatchClause(
             patterns=patterns, named_paths=named_paths, optional=optional
         )
+
+    def _match_clauses(self, optional: bool) -> List[Any]:
+        """A MATCH clause, and the WHERE its patterns' own `WHERE`s make (`MATCH (n:X WHERE n.a > 1)`), joined by AND
+        with the WHERE that follows the clause, if any: an element's condition is the clause's condition."""
+        clause = self.parse_match_clause(optional=optional)
+        preds, self._match_inline_preds = self._match_inline_preds, []
+        if not preds:
+            return [clause]
+        cond = preds[0]
+        for more in preds[1:]:
+            cond = ast.BooleanExpression(ast.BooleanOperator.AND, [cond, more])
+        if self.matches(TokenType.WHERE):
+            cond = ast.BooleanExpression(ast.BooleanOperator.AND, [cond, self.parse_expression()])
+        return [clause, ast.WhereClause(expression=cond)]
+
+    def _parse_inline_where(self, sink: Optional[list]) -> None:
+        """`WHERE <condition>` inside a node or relationship pattern, after its labels and properties."""
+        tok = self.eat()
+        if sink is None:
+            raise CypherParseError(
+                "UnsupportedFeature: WHERE inside a pattern is accepted in the patterns of MATCH and OPTIONAL MATCH "
+                "only; write the condition in the WHERE of the EXISTS, the comprehension or the CREATE's MATCH",
+                tok.line,
+                tok.column,
+            )
+        sink.append(self.parse_expression())
 
     def parse_unwind_clause(self) -> ast.UnwindClause:
         """Parse UNWIND [1,2,3] AS x"""
@@ -1082,20 +1112,21 @@ class Parser:
         # Helper to get value of token just consumed
         return self.lexer.tokens[self.lexer.token_index - 1].value or ""
 
-    def parse_graph_pattern(self) -> ast.GraphPattern:
-        """Parse a full graph pattern (node)-[rel]->(node)"""
+    def parse_graph_pattern(self, inline_where: Optional[list] = None) -> ast.GraphPattern:
+        """Parse a full graph pattern (node)-[rel]->(node). `inline_where` collects the conditions written inside the
+        parentheses and brackets (a MATCH passes one); a pattern anywhere else refuses them."""
         nodes = []
         relationships = []
 
-        nodes.append(self.parse_node_pattern())
+        nodes.append(self.parse_node_pattern(inline_where))
 
         while self.peek().kind in (TokenType.MINUS, TokenType.ARROW_LEFT):
-            relationships.append(self.parse_relationship_pattern())
-            nodes.append(self.parse_node_pattern())
+            relationships.append(self.parse_relationship_pattern(inline_where))
+            nodes.append(self.parse_node_pattern(inline_where))
 
         return ast.GraphPattern(nodes=nodes, relationships=relationships)
 
-    def parse_node_pattern(self) -> ast.NodePattern:
+    def parse_node_pattern(self, inline_where: Optional[list] = None) -> ast.NodePattern:
         """Parse (variable:Label {props})"""
         self.expect(TokenType.LPAREN)
 
@@ -1130,6 +1161,8 @@ class Parser:
             props = self.parse_map_literal()
             self.expect(TokenType.RBRACE)
 
+        if self.peek().kind == TokenType.WHERE:
+            self._parse_inline_where(inline_where)
         self.expect(TokenType.RPAREN)
         return ast.NodePattern(
             variable=var,
@@ -1140,7 +1173,7 @@ class Parser:
             properties_param=props_param,
         )
 
-    def parse_relationship_pattern(self) -> ast.RelationshipPattern:
+    def parse_relationship_pattern(self, inline_where: Optional[list] = None) -> ast.RelationshipPattern:
         """Parse -[r:TYPE]-> or <-[r:TYPE]- or -[r:TYPE]- or --> or <-- or --
 
         Supports both explicit brackets -[r:TYPE]-> and anonymous relationships:
@@ -1301,6 +1334,16 @@ class Parser:
             props = self.parse_map_literal()
             self.expect(TokenType.RBRACE)
 
+        if self.peek().kind == TokenType.WHERE:
+            if var_len is not None:
+                tok = self.peek()
+                raise CypherParseError(
+                    "UnsupportedFeature: WHERE inside a variable-length relationship pattern would test each "
+                    "relationship of the path; write it as a WHERE on the clause with all(...)",
+                    tok.line,
+                    tok.column,
+                )
+            self._parse_inline_where(inline_where)
         self.expect(TokenType.RBRACKET)
 
         # Closing arrow

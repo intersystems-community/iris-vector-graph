@@ -62,8 +62,6 @@ def _xfail(root_cause, raises):
 # --- translate errors: (root cause, minimal query, parameters, what the grammar sources say) -----------------------
 
 TRANSLATE_CASES = [
-    # grounded: <element pattern where clause>
-    ("inline-where", "MATCH (n:X WHERE n.a > 1) RETURN n", {}),
     # grounded: <label expression> (and, or, not, wildcard)
     ("label-expression", "MATCH (n:A&B) RETURN n", {}),
     # grounded: <graph pattern quantifier>

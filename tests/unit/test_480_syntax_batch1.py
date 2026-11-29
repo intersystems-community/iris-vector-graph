@@ -84,3 +84,50 @@ def test_a_semicolon_in_a_string_is_text():
 def test_more_than_one_statement_is_a_named_error(q):
     with pytest.raises(SyntaxError, match="MultipleStatements"):
         parse_query(q)
+
+
+# --- 3. a WHERE inside a node or relationship pattern ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "inline, plain",
+    [
+        ("MATCH (n:X WHERE n.a > 1) RETURN n", "MATCH (n:X) WHERE n.a > 1 RETURN n"),
+        ("MATCH (n:X {b: 2} WHERE n.a > 1) RETURN n", "MATCH (n:X {b: 2}) WHERE n.a > 1 RETURN n"),
+        ("MATCH (n WHERE n.a > 1) RETURN n", "MATCH (n) WHERE n.a > 1 RETURN n"),
+        ("MATCH (n:X WHERE n.a > 1) WHERE n.b < 5 RETURN n", "MATCH (n:X) WHERE n.a > 1 AND n.b < 5 RETURN n"),
+        ("MATCH (n:X WHERE n.a > 1 OR n.a < -4) WHERE n.b < 5 RETURN n",
+         "MATCH (n:X) WHERE (n.a > 1 OR n.a < -4) AND n.b < 5 RETURN n"),
+        ("MATCH (a:X WHERE a.a = 1)-[:R]->(b:Y WHERE b.b = 2) RETURN a, b",
+         "MATCH (a:X)-[:R]->(b:Y) WHERE a.a = 1 AND b.b = 2 RETURN a, b"),
+        ("MATCH (a:X)-[r:R WHERE r.w > 1]->(b:Y) RETURN b", "MATCH (a:X)-[r:R]->(b:Y) WHERE r.w > 1 RETURN b"),
+        ("MATCH (a:X)<-[r WHERE r.w > 1]-(b) RETURN b", "MATCH (a:X)<-[r]-(b) WHERE r.w > 1 RETURN b"),
+        ("MATCH (a:X), (b:Y WHERE b.b = 2) RETURN a, b", "MATCH (a:X), (b:Y) WHERE b.b = 2 RETURN a, b"),
+        ("MATCH (a:X) OPTIONAL MATCH (a)-[:R]->(b:Y WHERE b.b = 2) RETURN a, b",
+         "MATCH (a:X) OPTIONAL MATCH (a)-[:R]->(b:Y) WHERE b.b = 2 RETURN a, b"),
+        ("MATCH (n:X WHERE n.a > $lo) RETURN n", "MATCH (n:X) WHERE n.a > $lo RETURN n"),
+        ("MATCH (n:X WHERE n.a IS NOT NULL) RETURN count(n) AS c",
+         "MATCH (n:X) WHERE n.a IS NOT NULL RETURN count(n) AS c"),
+        ("MATCH (n:X WHERE n.a > 1) WITH n RETURN n", "MATCH (n:X) WHERE n.a > 1 WITH n RETURN n"),
+    ],
+)
+def test_a_where_inside_a_pattern_is_the_where_of_its_match(inline, plain):
+    params = {"lo": 1}
+    assert _sql(inline, params) == _sql(plain, params)
+
+
+@pytest.mark.parametrize("q", [
+    "CREATE (n:X WHERE n.a > 1)",
+    "MERGE (n:X WHERE n.a > 1)",
+    "MATCH (a:X) WHERE EXISTS { (a)-[:R]->(b WHERE b.a = 1) } RETURN a",
+    "MATCH (a:X) RETURN [(a)-[:R]->(b WHERE b.a = 1) | b.a] AS v",
+    "MATCH (a:X) WHERE (a)-[:R]->(:Y WHERE a.a = 1) RETURN a",
+])
+def test_an_inline_where_outside_a_match_pattern_is_a_named_error(q):
+    with pytest.raises(CypherParseError, match="UnsupportedFeature: WHERE inside a pattern"):
+        parse_query(q)
+
+
+def test_an_inline_where_on_a_variable_length_hop_is_a_named_error():
+    with pytest.raises(CypherParseError, match="variable-length"):
+        parse_query("MATCH (a:X)-[r:R*1..2 WHERE r.w > 1]->(b) RETURN b")
