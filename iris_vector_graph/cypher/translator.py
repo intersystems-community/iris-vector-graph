@@ -7888,6 +7888,126 @@ def _lower_with_star_items(cypher_query):
     )
 
 
+def _has_scoped_call(q) -> bool:
+    for part in q.query_parts:
+        for c in part.clauses:
+            if isinstance(c, ast.SubqueryCall) and (c.scoped or _has_scoped_call(c.inner_query)):
+                return True
+    branches = [b.get("query") if isinstance(b, dict) else b for b in q.union_queries]
+    return any(b is not None and _has_scoped_call(b) for b in branches + list(q.subsequent_queries))
+
+
+def _call_body_names(inner) -> tuple:
+    """(names the body reads, names it binds itself) for the body of a `CALL (...) { }`."""
+    reads, binds = set(), set()
+    for node in _walk_expr_nodes(inner):
+        cls = type(node)
+        if cls is ast.Variable:
+            if not node.is_parameter:
+                reads.add(node.name)
+        elif cls in (ast.PropertyReference, ast.LabelPredicate):
+            reads.add(node.variable)
+        elif cls in (ast.NodePattern, ast.RelationshipPattern):
+            binds.add(node.variable)
+        elif cls in (ast.NamedPath, ast.ListComprehension, ast.ListPredicateExpression, ast.PatternComprehension):
+            binds.add(getattr(node, "variable", None) or getattr(node, "path_variable", None))
+        elif cls is ast.ReduceExpression:
+            binds.update((node.accumulator, node.variable))
+        elif cls is ast.UnwindClause:
+            binds.add(node.alias)
+        elif cls is ast.ReturnItem:
+            binds.add(node.alias)
+        elif cls is ast.SubqueryCall:
+            reads.update(node.import_variables)
+    binds.discard(None)
+    return reads, binds
+
+
+def _lower_scoped_calls(cypher_query):
+    """The query with each `CALL (a, b) { ... }` and `CALL (*) { ... }` as the importing form the translator has,
+    `CALL { WITH a, b ... }` (4.8.0): the imports are checked against the variables bound before the call (a name
+    that is not bound, and a body that reads an outer variable it does not import, are UndefinedVariable errors), and
+    `(*)` imports every one. The tree is cached: it is copied, never changed."""
+    if not _has_scoped_call(cypher_query):
+        return cypher_query
+
+    def lower_branch(b):
+        if isinstance(b, dict):
+            return {**b, "query": _lower_scoped_calls(b["query"])} if b.get("query") is not None else b
+        return _lower_scoped_calls(b)
+
+    scope: list = []
+    unknown = False
+    head = cypher_query.procedure_call
+    if head is not None:
+        unknown = head.yield_star
+        scope.extend((y[1] or y[0]) if isinstance(y, tuple) else y for y in head.yield_items)
+    parts = []
+    for part in cypher_query.query_parts:
+        clauses = []
+        for clause in part.clauses:
+            if isinstance(clause, ast.MatchClause):
+                scope.extend(_pattern_variable_names(clause.patterns, clause.named_paths))
+            elif isinstance(clause, ast.CreateClause):
+                scope.extend(_pattern_variable_names(clause.patterns, getattr(clause, "named_paths", ())))
+            elif isinstance(clause, ast.MergeClause):
+                scope.extend(_pattern_variable_names([clause.pattern]) + [clause.path_variable or ""])
+            elif isinstance(clause, ast.UnwindClause):
+                scope.append(clause.alias)
+            elif isinstance(clause, ast.SubqueryCall):
+                inner = _lower_scoped_calls(clause.inner_query)
+                if clause.scoped:
+                    known = [n for n in dict.fromkeys(scope) if n and not n.startswith("__ivg_le")]
+                    if clause.import_all:
+                        if unknown:
+                            raise SyntaxError("CALL (*) after CALL ... YIELD * is not supported: name the variables")
+                        imports = known
+                    else:
+                        imports = list(clause.import_variables)
+                        if not unknown:
+                            for name in imports:
+                                if name not in known:
+                                    raise SyntaxError(
+                                        f"UndefinedVariable: Variable `{name}` is not defined before the CALL"
+                                    )
+                    reads, binds = _call_body_names(inner)
+                    for name in sorted(reads):
+                        if name in known and name not in imports and name not in binds:
+                            raise SyntaxError(
+                                f"UndefinedVariable: Variable `{name}` is not imported by the CALL: write "
+                                f"`CALL ({', '.join(imports + [name])}) {{ ... }}` or `CALL (*) {{ ... }}`"
+                            )
+                    clause = dataclasses.replace(clause, inner_query=inner, import_variables=imports,
+                                                 scoped=False, import_all=False)
+                elif inner is not clause.inner_query:
+                    clause = dataclasses.replace(clause, inner_query=inner)
+                ret = clause.inner_query.return_clause
+                if ret is not None:
+                    scope.extend(
+                        i.alias or (i.expression.name if isinstance(i.expression, ast.Variable) else "")
+                        for i in ret.items
+                    )
+            clauses.append(clause)
+        call = part.procedure_call
+        if call is not None:
+            unknown = unknown or call.yield_star
+            scope.extend((y[1] or y[0]) if isinstance(y, tuple) else y for y in call.yield_items)
+        scope = list(dict.fromkeys(n for n in scope if n))
+        w = part.with_clause
+        if w is not None:
+            carried = [i.alias or (i.expression.name if isinstance(i.expression, ast.Variable) else "") for i in w.items]
+            scope = (scope if w.star else []) + [n for n in carried if n]
+        parts.append(dataclasses.replace(part, clauses=clauses))
+    return dataclasses.replace(
+        cypher_query,
+        query_parts=parts,
+        union_queries=[lower_branch(b) for b in cypher_query.union_queries],
+        subsequent_queries=[lower_branch(b) for b in cypher_query.subsequent_queries],
+        param_clash=None,
+        param_twin=None,
+    )
+
+
 def _translate_to_sql(cypher_query, params, engine, procedures) -> SQLQuery:
     # The graph is stamped on whichever SQLQuery we return, so a caller that never
     # runs the SQL (the variable-length path) can still see it. Set once here rather
@@ -7895,6 +8015,7 @@ def _translate_to_sql(cypher_query, params, engine, procedures) -> SQLQuery:
     # forgotten by the sixth (spec 227).
     cypher_query = _bind_pattern_param_maps(cypher_query, params)
     cypher_query = _bind_dynamic_names(cypher_query, params)
+    cypher_query = _lower_scoped_calls(cypher_query)
     cypher_query = _lower_with_star_items(cypher_query)
     cypher_query = yield_where_as_with(cypher_query)
     cypher_query, params = _isolate_colliding_parameters(cypher_query, params)

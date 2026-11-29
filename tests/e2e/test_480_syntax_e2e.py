@@ -220,3 +220,48 @@ def test_count_and_collect_subqueries_answer_per_row(engs, route):
     assert rows == [[[]]]
     # a plain count() over rows is the aggregate it always was
     assert _run(e, "MATCH (a:SYA) RETURN count(a) AS c") == [[3]]
+
+
+# --- CALL (vars) { } and CALL (*) { } ------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_a_scoped_call_runs_its_body_once_per_outer_row(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (a:SYA {k: 'a1'})-[:SYR]->(:SYB {k: 'b1', n: 5}), (a)-[:SYR]->(:SYB {k: 'b2', n: 50}), "
+            "(:SYA {k: 'a2'})-[:SYR]->(:SYB {k: 'b3', n: 500}), (:SYA {k: 'a3'})")
+    assert _run(e, "MATCH (a:SYA) CALL (a) { MATCH (a)-[:SYR]->(m) RETURN count(m) AS c } RETURN c, a.k ORDER BY a.k") == [
+        [2, "a1"], [1, "a2"], [0, "a3"]]
+    assert _run(e, "MATCH (a:SYA) CALL (a) { MATCH (a)-[:SYR]->(m) RETURN m } RETURN a.k, m.k ORDER BY m.k") == [
+        ["a1", "b1"], ["a1", "b2"], ["a2", "b3"]]
+    assert _run(e, "MATCH (a:SYA) CALL (*) { MATCH (a)-[:SYR]->(m) WHERE m.n > 10 RETURN m } RETURN a.k, m.k ORDER BY m.k") == [
+        ["a1", "b2"], ["a2", "b3"]]
+    assert _run(e, "MATCH (a:SYA {k: 'a1'}) CALL () { MATCH (m:SYB) RETURN count(m) AS c } RETURN a.k, c") == [["a1", 3]]
+    assert _run(e, "MATCH (a:SYA) WITH a.k AS x CALL (x) { RETURN x + 'z' AS y } RETURN x, y ORDER BY x") == [
+        ["a1", "a1z"], ["a2", "a2z"], ["a3", "a3z"]]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_a_scoped_call_without_a_return_writes_for_each_outer_row(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (:SYA {k: 'a1'}), (:SYA {k: 'a2'})")
+    _run(e, "MATCH (a:SYA) CALL (a) { SET a.seen = true }")
+    assert _run(e, "MATCH (a:SYA) RETURN a.k, a.seen ORDER BY a.k") == [["a1", True], ["a2", True]]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_a_scoped_call_cannot_read_an_outer_variable_it_does_not_import(engs, route):
+    e = engs[route]
+    with pytest.raises(Exception, match="not imported by the CALL"):
+        _run(e, "MATCH (a:SYA), (b:SYB) CALL (a) { RETURN b.k AS v } RETURN v")
+
+
+@pytest.mark.xfail(strict=True, reason="a correlated CALL subquery's aggregate column is projected first, whatever "
+                   "order the RETURN gives (the importing form `CALL { WITH a ... }` has the same defect)")
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_a_scoped_call_aggregate_keeps_the_order_of_the_return(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (a:SYA {k: 'a1'})-[:SYR]->(:SYB {k: 'b1'})")
+    r = e.execute_cypher("MATCH (a:SYA) CALL (a) { MATCH (a)-[:SYR]->(m) RETURN count(m) AS c } RETURN a.k, c",
+                         {}, raise_on_error=True)
+    assert list(r.columns) == ["a.k", "c"] and r.rows == [["a1", 1]]

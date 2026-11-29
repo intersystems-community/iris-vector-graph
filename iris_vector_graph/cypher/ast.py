@@ -406,6 +406,10 @@ class SubqueryCall:
     import_variables: List[str] = field(default_factory=list)
     in_transactions: bool = False
     transactions_batch_size: Optional[int] = None
+    # `CALL (a, b) { ... }` and `CALL (*) { ... }` (4.8.0): the imports are written in parentheses. The translator
+    # (`_lower_scoped_calls`) checks them against the variables in scope and turns the call into the unscoped form.
+    scoped: bool = False
+    import_all: bool = False
 
 
 @dataclass(slots=True)

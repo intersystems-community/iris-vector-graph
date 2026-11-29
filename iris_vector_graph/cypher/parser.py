@@ -317,7 +317,7 @@ class Parser:
         query_parts = []
 
         if self.peek().kind == TokenType.CALL:
-            if self.lexer.peek_ahead(1).kind == TokenType.LBRACE:
+            if self.lexer.peek_ahead(1).kind in (TokenType.LBRACE, TokenType.LPAREN):
                 pass  # fall through to normal query_part parsing below
             else:
                 proc = self.parse_procedure_call()
@@ -528,7 +528,7 @@ class Parser:
                     clauses.extend(self._match_clauses(optional=True))
                 elif (
                     self.peek().kind == TokenType.CALL
-                    and self.lexer.peek_ahead(1).kind == TokenType.LBRACE
+                    and self.lexer.peek_ahead(1).kind in (TokenType.LBRACE, TokenType.LPAREN)
                 ):
                     clauses.append(self.parse_subquery_call())
                 else:
@@ -551,7 +551,7 @@ class Parser:
                 clauses.append(self.parse_where_clause())
             elif (
                 kind == TokenType.CALL
-                and self.lexer.peek_ahead(1).kind == TokenType.LBRACE
+                and self.lexer.peek_ahead(1).kind in (TokenType.LBRACE, TokenType.LPAREN)
             ):
                 clauses.append(self.parse_subquery_call())
             elif kind == TokenType.CALL:
@@ -959,10 +959,36 @@ class Parser:
 
     def parse_subquery_call(self) -> ast.SubqueryCall:
         self.expect(TokenType.CALL)
+        scoped, import_all = False, False
+        import_variables: list = []
+        if self.peek().kind == TokenType.LPAREN:
+            scoped = True
+            self.eat()
+            if self.matches(TokenType.STAR):
+                import_all = True
+            elif self.peek().kind != TokenType.RPAREN:
+                while True:
+                    var_tok = self.expect(TokenType.IDENTIFIER)
+                    if var_tok.value:
+                        import_variables.append(var_tok.value)
+                    if not self.matches(TokenType.COMMA):
+                        break
+            self.expect(TokenType.RPAREN)
         self.expect(TokenType.LBRACE)
 
-        import_variables: list = []
-        if self.peek().kind == TokenType.WITH:
+        if scoped and self.peek().kind == TokenType.WITH:
+            # `CALL (n) { WITH n ... }`: a first WITH that only repeats the imports is what the old form's import is
+            at = self.lexer.token_index
+            first = self.parse_with_clause()
+            repeats = (
+                not first.star and not first.distinct and first.where_clause is None and not first.order_by_clause
+                and first.skip is None and first.limit is None
+                and all(isinstance(i.expression, ast.Variable) and not i.expression.is_parameter and i.alias is None
+                        and i.expression.name in import_variables for i in first.items)
+            )
+            if not repeats:
+                self.lexer.token_index = at  # a WITH that computes: part of the body
+        elif self.peek().kind == TokenType.WITH:
             self.eat()
             while True:
                 var_tok = self.expect(TokenType.IDENTIFIER)
@@ -1027,6 +1053,8 @@ class Parser:
             import_variables=import_variables,
             in_transactions=in_transactions,
             transactions_batch_size=batch_size,
+            scoped=scoped,
+            import_all=import_all,
         )
 
     def parse_case_expression(self) -> ast.CaseExpression:

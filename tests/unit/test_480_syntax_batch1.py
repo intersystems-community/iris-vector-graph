@@ -464,3 +464,67 @@ def test_a_count_or_collect_subquery_ivg_cannot_answer_is_a_named_error(q, messa
 def test_a_malformed_count_or_collect_subquery_is_a_parse_error(q):
     with pytest.raises(CypherParseError):
         parse_query(q)
+
+
+# --- 8. CALL (vars) { ... } and CALL (*) { ... } -------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "scoped, old",
+    [
+        ("MATCH (n:X) CALL (n) { MATCH (n)-[:R]->(m) RETURN m } RETURN n.id AS i, m.id AS j",
+         "MATCH (n:X) CALL { WITH n MATCH (n)-[:R]->(m) RETURN m } RETURN n.id AS i, m.id AS j"),
+        ("MATCH (n:X) CALL (n) { MATCH (n)-[:R]->(m) RETURN count(m) AS c } RETURN n.id AS i, c",
+         "MATCH (n:X) CALL { WITH n MATCH (n)-[:R]->(m) RETURN count(m) AS c } RETURN n.id AS i, c"),
+        ("MATCH (a:X), (b:Y) CALL (a, b) { MATCH (a)-[:R]->(m) WHERE m.k = b.k RETURN m } RETURN a.id AS i, m.id AS j",
+         "MATCH (a:X), (b:Y) CALL { WITH a, b MATCH (a)-[:R]->(m) WHERE m.k = b.k RETURN m } RETURN a.id AS i, m.id AS j"),
+        ("MATCH (n:X) CALL () { MATCH (m:Y) RETURN count(m) AS c } RETURN n.id AS i, c",
+         "MATCH (n:X) CALL { MATCH (m:Y) RETURN count(m) AS c } RETURN n.id AS i, c"),
+        ("MATCH (n:X) CALL (*) { MATCH (n)-[:R]->(m) RETURN m } RETURN n.id AS i, m.id AS j",
+         "MATCH (n:X) CALL { WITH n MATCH (n)-[:R]->(m) RETURN m } RETURN n.id AS i, m.id AS j"),
+        ("MATCH (a:X)-[r:R]->(b) CALL (*) { MATCH (b)-[:S]->(m) RETURN m } RETURN a.id AS i, m.id AS j",
+         "MATCH (a:X)-[r:R]->(b) CALL { WITH a, r, b MATCH (b)-[:S]->(m) RETURN m } RETURN a.id AS i, m.id AS j"),
+        ("MATCH (n:X) WITH n, 1 AS k CALL (*) { MATCH (n)-[:R]->(m) RETURN m } RETURN n.id AS i, m.id AS j, k",
+         "MATCH (n:X) WITH n, 1 AS k CALL { WITH n, k MATCH (n)-[:R]->(m) RETURN m } RETURN n.id AS i, m.id AS j, k"),
+        ("UNWIND [1, 2] AS x CALL (x) { RETURN x * 2 AS y } RETURN x, y",
+         "UNWIND [1, 2] AS x CALL { WITH x RETURN x * 2 AS y } RETURN x, y"),
+        ("MATCH (n:X) CALL (n) { SET n.seen = true }", "MATCH (n:X) CALL { WITH n SET n.seen = true }"),
+        ("MATCH (n:X) CALL (n) { SET n.seen = true, n.k = 2 } RETURN n.id AS i",
+         "MATCH (n:X) CALL { WITH n SET n.seen = true, n.k = 2 } RETURN n.id AS i"),
+        ("MATCH (n:X) CALL (n) { WITH n MATCH (n)-[:R]->(m) RETURN m } RETURN n.id AS i, m.id AS j",
+         "MATCH (n:X) CALL { WITH n MATCH (n)-[:R]->(m) RETURN m } RETURN n.id AS i, m.id AS j"),
+    ],
+)
+def test_a_scoped_call_imports_the_variables_it_names(scoped, old):
+    assert _sql(scoped) == _sql(old)
+
+
+def test_the_parenthesis_of_a_scoped_call_is_not_a_procedure_call():
+    assert _sql("CALL db.labels()") == _sql("CALL db.labels()")
+    assert _sql("MATCH (n:X) CALL { MATCH (m:Y) RETURN count(m) AS c } RETURN c")
+
+
+@pytest.mark.parametrize("q, message", [
+    ("MATCH (n:X), (m:Y) CALL (n) { MATCH (n)-[:R]->(k) WHERE k.a = m.a RETURN k } RETURN k",
+     "UndefinedVariable: Variable `m` is not imported by the CALL"),
+    ("MATCH (n:X), (m:Y) CALL (n) { RETURN m.a AS v } RETURN v", "UndefinedVariable: Variable `m` is not imported by the CALL"),
+    ("MATCH (n:X) CALL (zz) { RETURN 1 AS v } RETURN v", "UndefinedVariable: Variable `zz` is not defined before the CALL"),
+    ("CALL (*) { RETURN 1 AS v } RETURN v", None),
+])
+def test_a_scoped_call_reads_only_what_it_imports(q, message):
+    if message is None:
+        assert _sql(q)
+        return
+    with pytest.raises(SyntaxError, match=message):
+        _translate(q)
+
+
+@pytest.mark.parametrize("q", ["MATCH (n:X) CALL (n { RETURN 1 AS v } RETURN v",
+                               "MATCH (n:X) CALL (n,) { RETURN 1 AS v } RETURN v",
+                               "MATCH (n:X) CALL (1) { RETURN 1 AS v } RETURN v",
+                               "MATCH (n:X) CALL (*, n) { RETURN 1 AS v } RETURN v",
+                               "MATCH (n:X) CALL (n.a) { RETURN 1 AS v } RETURN v",
+                               "MATCH (n:X) CALL (n) RETURN n"])
+def test_a_malformed_scoped_call_is_a_parse_error(q):
+    with pytest.raises(CypherParseError):
+        parse_query(q)
