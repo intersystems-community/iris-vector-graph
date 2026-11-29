@@ -1824,6 +1824,18 @@ class Parser:
                 self.expect(TokenType.RBRACKET)
             return ast.Literal(items)
 
+        if tok.kind == TokenType.PLUS:
+            # Unary plus: a number stays itself. Any other operand takes the type check of unary minus by being
+            # negated twice, so `+'a'` is the error `-'a'` is and `+x` is x for a number, null for null.
+            self.eat()
+            inner = self.parse_primary_expression()
+            if isinstance(inner, ast.Literal) and isinstance(inner.value, (int, float)) and not isinstance(
+                inner.value, bool
+            ):
+                return inner
+            negated = ast.FunctionCall(function_name="__arith_-", arguments=[ast.Literal(0), inner])
+            return ast.FunctionCall(function_name="__arith_-", arguments=[ast.Literal(0), negated])
+
         if tok.kind == TokenType.MINUS:
             self.eat()
             # Special-case: INTEGER_LITERAL token for 2^63 is rejected by the literal

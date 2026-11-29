@@ -726,3 +726,79 @@ def test_the_cached_tree_is_not_changed_by_the_lowering():
     _translate(q)
     again = parse_query(q)
     assert again is first and first.query_parts[0].with_clause.star and len(first.query_parts[0].with_clause.items) == 1
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# unary-plus: `+x` is x for a number (openCypher: <unary add or subtract>). It has the type rule of unary minus.
+
+
+@pytest.mark.parametrize(
+    "query, value",
+    [
+        ("RETURN +1", 1),
+        ("RETURN +1.5", 1.5),
+        ("RETURN + 1", 1),
+        ("RETURN +-1", -1),
+        ("RETURN -+1", -1),
+        ("RETURN ++1", 1),
+        ("RETURN +0x1F", 31),
+    ],
+)
+def test_unary_plus_on_a_number_literal_is_the_number(query, value):
+    item = parse_query(query).return_clause.items[0].expression
+    assert isinstance(item, ast.Literal) and item.value == value and type(item.value) is type(value)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "RETURN +1 + 2",
+        "RETURN 1 + +2",
+        "RETURN 1 - +2",
+        "RETURN 2 * +3",
+        "RETURN [+1, +2]",
+        "RETURN +1 IN [1]",
+        "MATCH (n:L) RETURN +n.a",
+        "MATCH (n:L) RETURN +n.a + 1 AS s",
+        "MATCH (n:L) WHERE +n.a > 0 RETURN n",
+        "MATCH (n:L) WHERE n.a = +1 RETURN n",
+        "MATCH (n:L) SET n.a = +1",
+        "MATCH (n:L) SET n.a = +n.b",
+        "RETURN +$a",
+        "RETURN +(1 + 2)",
+        "RETURN +size([1, 2])",
+        "UNWIND [1, 2] AS x RETURN +x",
+        "RETURN CASE WHEN +1 > 0 THEN +2 ELSE +3 END",
+        "MATCH (n:L) RETURN n.a ORDER BY +n.a",
+        "MATCH (n:L) RETURN n SKIP +1 LIMIT +2",
+    ],
+)
+def test_unary_plus_translates(query):
+    assert _translate(query, {"a": 1}).sql
+
+
+def test_unary_plus_on_a_property_has_the_type_check_of_unary_minus():
+    plus = _sql("MATCH (n:L) RETURN +n.a")
+    assert "CY_ARITH(0, '-'" in plus  # the same guarded negation that `-n.a` is
+    assert plus.count("CY_ARITH") == _sql("MATCH (n:L) RETURN -n.a").count("CY_ARITH") * 2
+
+
+@pytest.mark.parametrize("query", ["RETURN +'a'"])
+def test_unary_plus_on_a_non_number_is_the_error_unary_minus_gives(query):
+    minus = query.replace("+", "-", 1)
+    with pytest.raises(Exception) as minus_err:
+        _translate(minus)
+    with pytest.raises(type(minus_err.value)) as plus_err:
+        _translate(query)
+    assert str(plus_err.value).split(":")[0] == str(minus_err.value).split(":")[0]
+
+
+def test_set_plus_equals_is_not_a_unary_plus():
+    assert _translate("MATCH (n:L) SET n += {a: 1}")
+    assert _translate("MATCH (n:L) SET n.a += 1")
+
+
+@pytest.mark.parametrize("query", ["RETURN +", "RETURN 1 +", "RETURN + + "])
+def test_a_plus_with_no_operand_is_still_a_syntax_error(query):
+    with pytest.raises(CypherParseError):
+        parse_query(query)

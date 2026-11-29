@@ -119,11 +119,6 @@ ROOT_CAUSES = [
         "RETURN [(1), 2]",
     ),
     (
-        "unary-plus",
-        "parse error",
-        "RETURN +1",
-    ),
-    (
         "optional-match-unwind-write-scope",
         "unknown-variable-or-type-conflict",
         "OPTIONAL MATCH (n)-[rs:T]->(m) UNWIND [1] AS x SET n.a = 1 RETURN m",
@@ -200,4 +195,4 @@ def test_valid_cypher_translates(query):
 def test_one_test_per_root_cause():
     ids = [rc for rc, _c, _q in ROOT_CAUSES]
     assert len(ids) == len(set(ids))
-    assert len(ids) >= 30
+    assert len(ids) >= 10  # fixes remove entries; the file is about the ones still open

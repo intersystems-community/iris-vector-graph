@@ -89,6 +89,11 @@ tests); a backtick name that is an identifier (``$`a` ``) is the plain parameter
   "NegativeIntegerArgument", as the TCK expects. Checked by translation here; the live check is
   `tests/e2e/test_480_parse_e2e.py`.
 
+- **A unary plus parses.** `RETURN +1`, `1 - +2`, `+n.a`, `WHERE +n.a > 0` and `SET n.a = +$x` raised "Unexpected
+  token in expression: PLUS". A plus before a number is the number; before anything else it takes the type check of
+  unary minus (the operand is negated twice), so `+n.a` is the value for a number, null for null and an error for a
+  string, as `-n.a` is. `SET n += {...}` is unchanged.
+
 **Fixed: the revision ledger**
 
 - **A ledger enabled over edges that `BulkLoader.load_edges` wrote verifies `equal` when nobody has touched it.**

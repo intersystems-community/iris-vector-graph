@@ -291,3 +291,29 @@ def test_a_page_that_is_not_a_constant_whole_number_is_refused(engs, route, page
     _seed_five(e)
     with pytest.raises(Exception):
         _run(e, f"MATCH (n:PF) RETURN n.k AS k ORDER BY k {page}")
+
+
+# --- unary-plus ----------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_unary_plus_is_the_number(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (:PF {k: 'a', v: 4, f: 1.5}), (:PF {k: 'b'})")
+    assert _typed(_run(e, "RETURN +1, +1.5, 1 - +2, +-3")) == [[(1, "int"), (1.5, "float"), (-1, "int"), (-3, "int")]]
+    assert _run(e, "MATCH (n:PF) WHERE n.v IS NOT NULL RETURN +n.v, +n.f, +n.v + 1") == [[4, 1.5, 5]]
+    assert _run(e, "MATCH (n:PF {k: 'b'}) RETURN +n.v") == [[None]]
+    assert _run(e, "MATCH (n:PF) WHERE +n.v > 3 RETURN n.k") == [["a"]]
+    assert _run(e, "RETURN +$x", {"x": 7}) == [[7]]
+    _run(e, "MATCH (n:PF {k: 'b'}) SET n.v = +9")
+    assert _run(e, "MATCH (n:PF {k: 'b'}) RETURN n.v") == [[9]]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_unary_plus_on_a_string_is_an_error_as_unary_minus_is(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (:PF {k: 'a', s: 'text'})")
+    with pytest.raises(Exception):
+        _run(e, "MATCH (n:PF) RETURN -n.s")
+    with pytest.raises(Exception):
+        _run(e, "MATCH (n:PF) RETURN +n.s")

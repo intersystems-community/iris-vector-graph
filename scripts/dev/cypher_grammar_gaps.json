@@ -252,20 +252,6 @@
   "note": ""
  },
  {
-  "id": "unary-plus",
-  "kind": "root-cause",
-  "classification": "parse error",
-  "rank": 23,
-  "stage": "PARSE",
-  "message": "Unexpected token in expression: TokenType.PLUS",
-  "query": null,
-  "tier": null,
-  "ext": false,
-  "title": "Unary plus: `RETURN +s`",
-  "witness": "RETURN +1",
-  "note": ""
- },
- {
   "id": "optional-match-unwind-write-scope",
   "kind": "root-cause",
   "classification": "unknown-variable-or-type-conflict",
