@@ -2065,6 +2065,14 @@ def get_window_sources(
 
 Return distinct source node IDs with at least one edge for a predicate over a time window, without materializing per-edge JSON.
 
+#### `has_temporal_edges`
+
+```python
+def has_temporal_edges() -> 'bool'
+```
+
+True when the namespace holds a temporal edge in any graph (a graph key under `^KG("tout")`). A temporal edge is not in the ledger, so an as-of read that reads relationships asks this first.
+
 #### `intern_label_set`
 
 ```python
