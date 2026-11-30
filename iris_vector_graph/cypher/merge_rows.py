@@ -141,6 +141,11 @@ def plan_row_merge(q: ast.CypherQuery, params: Optional[Dict[str, Any]]) -> Opti
         for it in ret.items:
             used |= _vars_in(it.expression)
     outer = used - bound_by_suffix - set(params)
+    for c in trailing:
+        for it in c.items:
+            # a map (`SET n += row.props`) read from the rows is text by the time it is bound: static statements
+            if not isinstance(it.expression, ast.PropertyReference) and _vars_in(it.value) & outer:
+                return None
 
     head_clauses = part.clauses[:j]
     if j == 0:

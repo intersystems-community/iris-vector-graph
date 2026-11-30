@@ -13323,7 +13323,7 @@ def translate_merge_clause(merge, context, metadata):
     context._merge_writes_default = context.graph_context is None
     for action, is_create in [(merge.on_create, True), (merge.on_match, False)]:
         if action:
-            for item in _merge_action_items(action.items, context):
+            for item in _snapshot_set_items(_merge_action_items(action.items, context), context):
                 if (
                     _keyed_ids is not None
                     and isinstance(item, ast.SetItem)
@@ -15366,12 +15366,91 @@ def _require_bound_write_target(expression, context) -> None:
         raise SyntaxError(f"Undefined variable: {name}")
 
 
+#: The working property a SET item's value is read into before the clause writes anything (`_snapshot_set_items`)
+_SET_SNAPSHOT_KEY = "__ivg_set_{}"
+#: A property no item sets: reading it is null, which removes the working properties (a literal null left the key)
+_SET_SNAPSHOT_NULL = "__ivg_set_null"
+
+
+def _set_item_reads(item) -> set:
+    """The names of the variables the value of a SET item reads (a parameter is no variable)."""
+    from iris_vector_graph.cypher.merge_rows import _walk
+
+    out = set()
+    for n in _walk(getattr(item, "value", None)):
+        if isinstance(n, ast.Variable):
+            if not n.is_parameter:
+                out.add(n.name)
+        elif isinstance(getattr(n, "variable", None), str):
+            out.add(n.variable)  # a property reference, a label predicate
+    return out
+
+
+def _set_item_target(item) -> Optional[str]:
+    e = getattr(item, "expression", None)
+    if isinstance(e, ast.PropertyReference):
+        return e.variable
+    return e.name if isinstance(e, ast.Variable) else None
+
+
+def _snapshot_set_items(items, context) -> list:
+    """The items of one SET clause (or ON CREATE / ON MATCH action), such that each value reads the graph as it was
+    before the clause.
+
+    openCypher's SET is one update of the graph the clause received: every right-hand side is evaluated against it, so
+    `SET n.a = n.b, n.b = n.a` swaps (Green et al., "Updating graph databases with Cypher", PVLDB 2019). The statements
+    are written item after item and each reads the rows as the items before it left them: both properties ended with
+    b's value, and `SET n.a = 5, n.b = n.a` stored 5 (4.8.0). An item whose value reads a variable an earlier item of the
+    clause writes is read first, into a working property of its own target (`__ivg_set_<i>`, which no earlier item has
+    written); the clause then writes every item, those items from the working property, and last removes the working
+    properties. A `+=` with a map known before the query runs is its keys, written one by one (`n += {a: 1, b: n.a}`
+    reads `a` as it was). A clause where no item reads what an earlier one writes comes back as it was.
+    """
+    # a `+=` with a map known before the query runs is its keys, written one by one
+    flat = []
+    for item in items:
+        entries = None
+        if isinstance(item, ast.SetItem) and isinstance(item.expression, ast.Variable) and item.merge:
+            entries = _set_map_entries(item.value, context)
+        if entries is None:
+            flat.append(item)
+        else:
+            flat.extend(
+                ast.SetItem(expression=ast.PropertyReference(item.expression.name, k), value=v) for k, v in entries
+            )
+    if len(flat) < 2:
+        return list(items)
+    written, hazard = set(), set()
+    for i, item in enumerate(flat):
+        if _set_item_reads(item) & written:
+            hazard.add(i)
+        target = _set_item_target(item)
+        if target is not None:
+            written.add(target)
+    if not hazard:
+        return list(items)
+    snap, final, clean = [], [], []
+    for i, item in enumerate(flat):
+        if i not in hazard:
+            final.append(item)
+            continue
+        var, key = item.expression.variable, item.expression.property_name
+        tmp = _SET_SNAPSHOT_KEY.format(len(snap))
+        snap.append(ast.SetItem(expression=ast.PropertyReference(var, tmp), value=item.value))
+        final.append(ast.SetItem(expression=ast.PropertyReference(var, key), value=ast.PropertyReference(var, tmp)))
+        # removed by a value that reads as null: a literal null stored an empty value under the key (KNOWN_ISSUES)
+        clean.append(
+            ast.SetItem(expression=ast.PropertyReference(var, tmp), value=ast.PropertyReference(var, _SET_SNAPSHOT_NULL))
+        )
+    return snap + final + clean
+
+
 def translate_set_clause(set_cl, context, metadata):
     # Track which properties are being SET so we can exclude them from the final SELECT WHERE clause
     if not hasattr(context, "_set_properties"):
         context._set_properties = set()
 
-    for item in set_cl.items:
+    for item in _snapshot_set_items(set_cl.items, context):
         _require_bound_write_target(item.expression, context)
         entries = None
         if isinstance(item.expression, ast.Variable) and not isinstance(item.value, list):
