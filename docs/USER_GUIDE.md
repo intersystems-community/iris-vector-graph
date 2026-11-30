@@ -1327,8 +1327,13 @@ observation={"instance": "plant-a", "connection": {"kind": "native-api", "endpoi
   the revision that marked it. A later `set_property`, `remove_property`, `upsert_node` (which resolves a node or a
   label set), `create_relationship`, `delete_relationship`, `set_qualifier` or `remove_qualifier` on the item resolves
   it, and the record says so (`prior_unreadable`); history keeps the mark. Marking an item that is already unreadable
-  records nothing. A node with live relationships cannot be marked, and an operation on a node that could not be read
-  is refused with `node_unreadable` until it is stated again. `verify()` reports `equal` when the store shows an
+  records nothing. A node with live relationships cannot be marked. A node that could not be read can still be written
+  to: a `set_property`, an `add_label` or a relationship that ends at it is recorded and kept (the tables get the
+  node's row for it, and a relationship's row goes with its last relationship), and the node stays unreadable, so a
+  read that depends on it still fails naming it; `upsert_node` ends the unreadable state and keeps what was recorded,
+  overwriting only the values it names, and `delete_node` makes it absent. Marking the node again discards what it
+  held. Its state root carries both (`docs/ledger-state-root.md`, vectors 12 and 13), and the export writes the known
+  labels and properties on its `"unreadable":true` line. `verify()` reports `equal` when the store shows an
   unreadable item as absent, and a divergence when it holds a value there. `mark_unreadable` needs the 4.8.0 classes:
   run `initialize_schema()` once in each namespace. Not covered: redaction of a record that names a relationship that
   could not be read. A read as of a revision that depends on an unreadable item fails and names it (below).
@@ -1363,14 +1368,23 @@ now.as_of.revision_id == result.revision.revision_id, now.as_of.selector
   The first as-of read in a namespace creates the four tables; where the users who read may not create tables, run
   `engine.ledger.prepare_as_of()` once as one who may (it writes: it creates them). The reconstruction is bounded
   (spec 213, 250,000 entities unless `enable(recon_bound=...)` said otherwise): a graph over it raises
-  `AsOfTooLargeError` with the bound and the size reached, and is never read truncated. Each call loads the whole
+  `AsOfTooLargeError` with the bound and the largest size the replay reached (a count of its entities), and is never read
+  truncated. Each call loads the whole
   reconstruction, about 150,000 rows a second, so reading one revision many times costs more than reading it once.
 - **What an as-of read refuses.** It runs one read statement. A statement with `CREATE`, `MERGE`, `SET`, `DELETE`,
   `REMOVE` or `FOREACH` raises `AsOfWriteRefusedError` (a `PermissionError`) before anything is read or written.
-  `AsOfUnsupportedError` names what a reconstruction cannot answer: a `CALL` of a procedure, a variable-length or
-  shortest-path pattern (a fixed number of hops is fine), a temporal edge (`r.ts`, read at event time, not
-  transaction time), a label mapped to a SQL table, and anything whose translated SQL would name a live table. It is
-  never answered from the live graph instead. `ledger.resolve_as_of(at)` names the serving revision without reading
+  `AsOfUnsupportedError` names what a reconstruction cannot answer: a `CALL` of a procedure (procedures run in the
+  engine over the live graph, and the scratch tables are not theirs to read), a shortest-path pattern or a `DISTINCT`
+  aggregate over a variable-length walk (the engine walks the live adjacency indexes for them), a label mapped to a
+  SQL table, and anything whose translated SQL would name a live table. A variable-length pattern (`*1..3`, `*`,
+  `*2`, in either direction, optional, with a path variable) is answered: SQL expands it over the reconstruction. It
+  is never answered from the live graph instead.
+- **Temporal edges.** A temporal edge is read at event time from the temporal store, and a temporal write creates no
+  revision, so the ledger never holds one. A statement that reads any relationship (`r.ts`, `r['ts']`,
+  `properties(r)`, `count(r)`, a bare pattern, `EXISTS`, a pattern comprehension) raises `AsOfUnsupportedError` when
+  the namespace holds a temporal edge, because its answer would leave the edge out and call that the graph as of the
+  revision. A statement that reads nodes only is answered. `engine.has_temporal_edges()` says whether the namespace
+  holds one. `ledger.resolve_as_of(at)` names the serving revision without reading
   it, and `ledger.read_as_of(at)` returns the reconstructed `GraphState` and the same description.
 - **Redaction and unreadable items.** Content a redaction removed is absent, as in `reconstruct`, and
   `result.as_of.redaction_touched` and `redacted_seqs` say that a redaction touched revisions at or before the one

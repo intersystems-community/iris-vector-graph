@@ -111,8 +111,8 @@ class AsOfTooLargeError(ReconstructionTooLargeError):
         self.estimate = estimate
         LedgerError.__init__(
             self,
-            f"the graph at that revision holds at least {estimate} entities, over the reconstruction bound of {bound} "
-            "(spec 213 FR-036); an as-of read is never answered from a truncated graph",
+            f"rebuilding the graph at that revision held {estimate} entities at its largest, over the reconstruction "
+            f"bound of {bound} (spec 213 FR-036); an as-of read is never answered from a truncated graph",
         )
 
 

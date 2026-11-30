@@ -90,7 +90,11 @@ def _iter_entities(state_or_iter: Union[GraphState, Iterable]):
 
 def _node_line(ident: str, ns: NodeState) -> dict:
     if ns.unreadable:
-        return {"type": "node", "id": ident, "unreadable": True}
+        line = {"type": "node", "id": ident, "unreadable": True}
+        if ns.labels or ns.props:  # what was recorded after the mark (plan-unreadable-with-state.md); else as always
+            line["labels"] = sorted(ns.labels)
+            line["props"] = _wire_map(ns.props)
+        return line
     return {
         "type": "node",
         "id": ident,

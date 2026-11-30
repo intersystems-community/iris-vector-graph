@@ -74,6 +74,22 @@ An entity that could not be read at all (a whole node, a whole relationship) has
 interior node above. A node with no labels and no properties still has a hash: `interior({"l": E, "p": E})` where
 `E = H(0x01)`. It is not the same as an absent node, which has no entry at all.
 
+### A node that could not be read and holds state
+
+A node that could not be read can still have a label or a property that was recorded after it could not be read (a
+property set on it, a label added to it): the node stays unreadable, and what is known about it is kept. Such a node is
+the node above with a **third child**, `"u"`, the `unreadable` hash:
+
+```text
+node_u = interior({ "l": labels, "p": props, "u": unreadable })     the node could not be read, and it holds a label or a property
+```
+
+`labels` and `props` are as above (the node holds at least one label or one property, so they are not both `E`). A
+node that could not be read and holds no label and no property is still the `unreadable` hash alone, as above. A
+readable node has no `"u"` child, so the three shapes (readable `{l, p}`, unreadable with state `{l, p, u}`, unreadable
+alone) are different bytes, and a root of a state that has none of the middle one is the root it always had. Vectors 12
+and 13 below are this shape.
+
 ### Statements that share a tuple
 
 A statement is identified by its statement id, not by its tuple. A graph in multigraph mode holds the same
@@ -145,8 +161,10 @@ above. Reading it:
    `null` for the default graph. Ignore `stmt_id` if the file has it.
 4. Version 2 only: where an item could not be read, the file holds the marker `{"unreadable":true}` where its value
    would be. A property or qualifier value that is the marker is `unreadable`; a `labels` that is the marker is an
-   unreadable label set; a node line with `"unreadable":true` is an unreadable node (it has no `labels` or `props`); a
-   rel line with `"unreadable":true` is an unreadable relationship (it has no `quals`). Nothing else is a marker: the
+   unreadable label set; a node line with `"unreadable":true` is an unreadable node, and it has `labels` and `props` only
+   when it holds a label or a property that was recorded after the mark (then it is the `node_u` of "A node that could
+   not be read and holds state"; a line with neither is the `unreadable` hash alone); a rel line with
+   `"unreadable":true` is an unreadable relationship (it has no `quals`). Nothing else is a marker: the
    empty string is a value, and an item that is not in the file is absent. A marker in a file that is not version 2, an
    `unreadable` that is not `true`, or a marker object with any other key is an error. The reason a mark was made is
    not in the file and is not in the root.
@@ -182,9 +200,17 @@ relationship is `(s, p, o, graph) {quals}`.
 | 9   | `é: [] {"a\nb": "x\ny", "ünï": "ç"}` and the node with the empty id `"": [] {}`                                             | `44f140faf4e1cd81dc8a277e64ac1a15a53f3db1795758bd8784fd6b6b67b105` |
 | 10  | `n: [] {"～" (U+FF5E): "1", "😀" (U+1F600): "2", "a": "3", "B": "4", "aa": "5"}` (sorts differently in UTF-8 and in UTF-16) | `f67cc5d7de9481993bc896e1618079b01c068dbede56f47f15804c1c5ee6684c` |
 | 11  | `a: [] {}`, `b: [] {}`; `(a,KNOWS,b,-) {w:"1.0"}`, `(a,KNOWS,b,"g1") {}`, `(b,KNOWS,a,-) {w: U, x: ""}`, `(a,LIKES,b,-) U`  | `3356ca1a2a46a32f811271df05426c6e616026c0d21861ab4d081f669b8c3f03` |
+| 12  | `a: U+[L] {k: "v"}` (the node could not be read; a label and a property were recorded after)                                | `39c431e40e3bf516dbc94e4aeb39473342a63a4b4d2a3409fd7906e17a510ee4` |
+| 13  | `a: U+[] {k: ""}` (the node could not be read; the empty string was recorded after)                                         | `3787c31d83ca3e4c9b10d2c1157393a2b79f3a415cac3fbda0fc3034bd484197` |
 
 Vectors 3 to 6 differ in one place and have four different roots: a value, the empty string, an unreadable value and
 an absent one are four different states.
+
+Vectors 12 and 13 write `U+` for a node that could not be read and holds state. In vector 12 the node's hash is
+`H(01 || 00000001 "l" labels || 00000001 "p" props || 00000001 "u" unreadable)`, with `labels = H(01 || 00000001 "L" ||
+H(00))` (`9e88c047...26c5`), `props = H(01 || 00000001 "k" || H(00 || "v"))` (`4331a06a...bb45`) and `unreadable =
+H(02)` (`dbc1b4c9...d986`); the node is `7e1c42fa...c582`, and its key `a` is placed like the node of the worked example
+below.
 
 ## Worked example
 
@@ -267,18 +293,61 @@ chain_hash(k)     = SHA-256-hex( enc("ivg-ledger-chain-v1")  || enc(prev) || enc
 ```
 
 - `d_i` is the **record digest** of the revision's i-th mutation record in ordinal order: the SHA-256, lowercase hex,
-  of the record's canonical JSON (keys in alphabetical order, compact, as `Graph.KG.Ledger.CanonicalRecord` writes
-  it). A redacted record (spec 256) keeps its digest, so a redaction changes no `d_i`.
-  Every text field in it (`attr`, `entity_id`, `entity_kind`, `graph`, `new`, `prior`) is a JSON string, a
-  relationship's numeric id included (`"entity_id":"1"`), and an absent value is `null`.
+  of the UTF-8 bytes of the record's canonical JSON, defined under "The record digest" below. A redacted record (spec 256) keeps its digest, so a redaction changes no `d_i`.
 - `prev` is the previous revision's chain hash; for revision 1 it is 64 zeros.
 - `seq`, `committed_ms` and `op_count` are decimal integers with no leading zeros. `kind` is the revision kind
   (`genesis`, `changeset`, `adoption`, `redaction`, `seal`).
 - `state_root` is the revision's recorded state root in hex, or the empty string when none was recorded (a revision
   of a ledger sealed after the fact, before its seal, has none; see "Recording the root at commit" below). The chain
   hash names the field either way, so filling it changed no existing hash.
+- An absent text (an `actor`, `actor_type` or `conn_user` that is null, a `state_root` not recorded) is the empty string,
+  so `enc` of it is `0:`. It is never the word `None` or `null`. The server writes it that way and so does the Python
+  client (`iris_vector_graph.ledger.chain.enc(None)` is `b"0:"`).
 - The chain covers only what a redaction leaves in place. It does not cover `message`, `source`, `correlation_id`,
   `idempotency_key` (redaction clears them), and it does not cover the random `revision_id`.
+
+### The record digest
+
+A record is digested as the UTF-8 bytes of one line of JSON with exactly these ten keys, in this order (ascending), no
+spaces after `:` or `,`, and no other key:
+
+| Key           | JSON type        | Holds                                                                                                                                                                                   |
+| ------------- | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `attr`        | string           | The label, property key or qualifier key the operation names; `""` when it names none. An unreadable mark names what it covers: `""` (the entity), `labels`, `prop:<key>`, `qual:<key>` |
+| `entity_id`   | string           | A node's id. A relationship's statement id, as decimal digits (`"1"`, never `1`). A relationship marked unreadable by tuple: the tuple's JSON text                                      |
+| `entity_kind` | string           | `node`, `rel`, or `revision` (the audit record of a redaction)                                                                                                                          |
+| `flags`       | array of strings | The record's flags in the order they were stored, which is not sorted: `genesis`, `assigned_stmt`, `cascade`, `prior_unreadable`. `[]` when there are none                              |
+| `graph`       | string or `null` | A named graph's name. `null` for a record with no graph, which is every record of a commit in the default graph. A genesis statement in the default graph is `"\u0000"`, see below      |
+| `new`         | string or `null` | The value after the operation, always as a string (`"1"`, never `1`); `null` when the operation leaves no value                                                                         |
+| `op`          | string           | The operation: `create_node`, `set_prop`, `create_rel`, `set_qual`, `mark_unreadable`, ...                                                                                              |
+| `ordinal`     | integer          | The record's position in its revision, from 1                                                                                                                                           |
+| `prior`       | string or `null` | The value before the operation, a string; `null` when there was none                                                                                                                    |
+| `seq`         | integer          | The revision's sequence number                                                                                                                                                          |
+
+An integer is written in decimal with no sign, leading zero, fraction or exponent. A string is written between double
+quotes with this escaping and no other: a quote is `\"`, a backslash is `\\`, U+0008 is `\b`, U+000C is `\f`, U+000A is
+`\n`, U+000D is `\r`, U+0009 is `\t`, and any other character below U+0020 is `\u00` followed by two **lowercase** hex
+digits (`\u001f`, `\u000b`). Every other character is written as itself, encoded as UTF-8: the slash, U+007F, a
+no-break space, U+2028, and every non-ASCII character (a character outside the BMP is its four UTF-8 bytes, not a
+surrogate pair). The digest is of those bytes.
+
+**The default graph of a genesis.** A record a commit writes for the default graph has `"graph":null`. A genesis keeps
+the graph of an `rdf_edges` row as the table stores it, and IRIS stores SQL's empty string `''` as a single NUL
+character, so the `create_rel` and `set_qual` records of a genesis statement in the default graph carry `"graph":"\u0000"`
+(six characters in the text, one NUL in the value). The genesis records of nodes do not: they carry `null`. The text
+of such a `create_rel` record's `new` holds the statement's tuple JSON, which spells the graph the same way
+(`{"graph":"\u0000","o":...}`), and inside the record's own JSON that text is escaped like any string. The two are
+different bytes and so different digests: a verifier that reads the NUL as `null` computes a digest the server never stored.
+
+**What a SQL reader sees.** The view `ledger_records` returns the stored graph as it is, and SQL has no NUL character
+in a string: the `graph` column is SQL NULL where the record's JSON has `null`, and the empty string `''` where it has
+`"\u0000"`. A SQL reader recovers the digest's input with that rule and no other: NULL is `null`, `''` is `"\u0000"`,
+anything else is the graph's name (a graph is never named by the empty string). The columns `prior` and `new` come with
+`prior_null` and `new_null` (1 for JSON `null`; a `null` and an empty string are different bytes), and `flags` is the
+array joined by commas. `tests/oracle/ledger_state_root.py` (`canonical_json`, `record_digest`, `graph_of_view`) writes
+this out from this section alone, and `tests/e2e/test_480_record_digest_e2e.py` compares it with every stored record and
+digest of a live ledger, including a record with every field, ids with every character above, and a genesis record in the
+default graph.
 
 A ledger that was written before the chain existed gets one revision of kind `seal`, once, that computes the digests
 and hashes of the revisions it already holds and records the chain hash of the last of them. From the seal on the

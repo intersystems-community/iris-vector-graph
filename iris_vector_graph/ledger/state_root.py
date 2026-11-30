@@ -143,14 +143,21 @@ def _item(value: Value) -> bytes:
     return unreadable_hash() if value is UNREADABLE else leaf_hash(value)  # type: ignore[arg-type]
 
 
-def node_hash(labels: Labels, props: Mapping[str, Value]) -> bytes:
-    """A node: ``{"l": labels, "p": props}``. An unreadable label set is the unreadable leaf in place of ``"l"``."""
+def node_hash(labels: Labels, props: Mapping[str, Value], unreadable: bool = False) -> bytes:
+    """A node: ``{"l": labels, "p": props}``. An unreadable label set is the unreadable leaf in place of ``"l"``.
+
+    ``unreadable``: the node could not be read and holds a label or a property all the same (recorded after the mark);
+    it has a third child, ``"u"``, the unreadable leaf. A node that could not be read and holds nothing is
+    :func:`unreadable_hash` itself (the caller's: it has no children)."""
     if labels is UNREADABLE:
         lab = unreadable_hash()
     else:
         lab = interior_hash({str(name).encode("utf-8"): _EMPTY_LEAF for name in labels})  # type: ignore[union-attr]
     prop = interior_hash({str(k).encode("utf-8"): _item(v) for k, v in props.items()})
-    return interior_hash({b"l": lab, b"p": prop})
+    children = {b"l": lab, b"p": prop}
+    if unreadable:
+        children[b"u"] = _UNREADABLE_HASH
+    return interior_hash(children)
 
 
 def rel_hash(quals: Mapping[str, Value]) -> bytes:
@@ -223,8 +230,14 @@ class StateTree:
         self._dirty[kind].add(path)
         self._top = None
 
-    def set_node(self, node_id: str, labels: Labels, props: Optional[Mapping[str, Value]] = None) -> None:
-        self._put(_NODES, node_key(node_id), node_hash(labels, props or {}))
+    def set_node(
+        self,
+        node_id: str,
+        labels: Labels,
+        props: Optional[Mapping[str, Value]] = None,
+        unreadable: bool = False,
+    ) -> None:
+        self._put(_NODES, node_key(node_id), node_hash(labels, props or {}, unreadable))
 
     def set_node_unreadable(self, node_id: str) -> None:
         self._put(_NODES, node_key(node_id), unreadable_hash())
@@ -302,7 +315,7 @@ def _tree_of(nodes: Mapping[str, Any], rels: Mapping[RelKey, Any]) -> StateTree:
         if v is UNREADABLE:
             tree.set_node_unreadable(node_id)
         else:
-            tree.set_node(node_id, v[0], v[1])
+            tree.set_node(node_id, v[0], v[1], len(v) > 2 and v[2] is UNREADABLE)
     for key, quals in rels.items():
         if quals is UNREADABLE:
             tree.set_rel_unreadable(key)
@@ -329,7 +342,8 @@ def _plain_of(state) -> Tuple[Dict[str, Tuple[List[str], Dict[str, str]]], Dict[
     nodes: Dict[str, Any] = {}
     for nid, ns in state.blind_nodes().items():
         if ns.unreadable:
-            nodes[nid] = UNREADABLE
+            # one that holds a label or a property keeps them: (labels, props, UNREADABLE)
+            nodes[nid] = (sorted(ns.labels), dict(ns.props), UNREADABLE) if (ns.labels or ns.props) else UNREADABLE
         else:
             nodes[nid] = (UNREADABLE if ns.labels_unreadable else sorted(ns.labels), dict(ns.props))
     rels: Dict[RelKey, Any] = {}
@@ -381,17 +395,17 @@ def state_root_from_export(path: str) -> str:
                 raise ValueError(f"{where}: unknown line type {kind!r}")
             marked = _marked(line, version, where)
             if marked:
-                extra = [k for k in ("labels", "props", "quals") if line.get(k)]
+                # a node line may hold what was recorded after the mark (plan-unreadable-with-state.md); a rel holds none
+                extra = [k for k in (("quals",) if kind == "node" else ("labels", "props", "quals")) if line.get(k)]
                 if extra:
                     raise ValueError(f"{where}: an unreadable {kind} line holds no {', '.join(extra)}")
             if kind == "node":
+                labels = _labels_of(line.get("labels"), version, where)
+                props = {str(k): _value(v, version, where) for k, v in (line.get("props") or {}).items()}
+                if marked and (labels is UNREADABLE or UNREADABLE in props.values()):
+                    raise ValueError(f"{where}: an unreadable node line holds no unreadable label set or property")
                 nodes[str(line["id"])] = (
-                    UNREADABLE
-                    if marked
-                    else (
-                        _labels_of(line.get("labels"), version, where),
-                        {str(k): _value(v, version, where) for k, v in (line.get("props") or {}).items()},
-                    )
+                    ((labels, props, UNREADABLE) if (labels or props) else UNREADABLE) if marked else (labels, props)
                 )
             else:
                 graph = line.get("graph")
@@ -498,10 +512,12 @@ class StateRootTracker:
             ns = self.state.blind_node(nid)
             if ns is None:
                 self.tree.remove_node(nid)
-            elif ns.unreadable:
+            elif ns.unreadable and not (ns.labels or ns.props):
                 self.tree.set_node_unreadable(nid)
             else:
-                self.tree.set_node(nid, UNREADABLE if ns.labels_unreadable else sorted(ns.labels), ns.props)
+                self.tree.set_node(
+                    nid, UNREADABLE if ns.labels_unreadable else sorted(ns.labels), ns.props, ns.unreadable
+                )
         for t in self._rels:
             sts = self.state.statements_at(t)
             if sts:

@@ -172,12 +172,22 @@ def test_a_marker_is_not_a_string_and_the_empty_string_is_not_a_marker(tmp_path)
         {"type": "node", "id": "a", "labels": {"unreadable": True, "x": 1}, "props": {}},
         {"type": "node", "id": "a", "labels": {}, "props": {}},
         {"type": "node", "id": "a", "labels": [], "props": {"k": {"unreadable": 1}}},
-        {"type": "node", "id": "a", "unreadable": True, "labels": ["L"]},
-        {"type": "node", "id": "a", "unreadable": True, "props": {"k": "v"}},
+        # an unreadable node line may hold what was recorded after the mark, but not an unreadable label set or value
+        {"type": "node", "id": "a", "unreadable": True, "labels": {"unreadable": True}, "props": {}},
+        {"type": "node", "id": "a", "unreadable": True, "labels": [], "props": {"k": {"unreadable": True}}},
         {"type": "rel", "s": "a", "p": "R", "o": "b", "graph": None, "unreadable": True, "quals": {"w": "1"}},
         {"type": "rel", "s": "a", "p": "R", "o": "b", "graph": None, "unreadable": "yes"},
     ],
-    ids=["false", "extra key", "empty dict", "int", "node with labels", "node with props", "rel with quals", "not true"],
+    ids=[
+        "false",
+        "extra key",
+        "empty dict",
+        "int",
+        "node with an unreadable label set",
+        "node with an unreadable value",
+        "rel with quals",
+        "not true",
+    ],
 )
 def test_a_marker_that_is_not_exactly_the_marker_is_refused_not_read_as_something_else(tmp_path, line):
     path = tmp_path / "bad.ndjson"

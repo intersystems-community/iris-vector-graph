@@ -360,7 +360,7 @@ def test_9d_the_unreadable_item_is_a_value_before_it_was_marked_and_absent_from_
 @pytest.mark.parametrize(
     "text",
     [
-        "MATCH (a)-[:KNOWS*1..3]->(b) RETURN b.id",
+        "MATCH p = shortestPath((a {id:'v472a'})-[*]-(b {id:'v472b'})) RETURN length(p) AS l",
         "CALL db.labels() YIELD label RETURN label",
         "MATCH (a)-[r:KNOWS]->(b) WHERE r.ts >= 1 RETURN b.id",
     ],

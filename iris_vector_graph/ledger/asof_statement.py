@@ -1,8 +1,10 @@
 """What a statement run as of a revision may say, and which unreadable items its answer depends on (spec 265 story 3).
 
 :func:`check_statement` parses the text and refuses, before anything is read or written, a write clause (FR-019) and
-what a reconstruction cannot answer: a procedure call, a variable-length or shortest-path pattern, a temporal edge
-(FR-022). It returns the parsed query.
+what a reconstruction cannot answer: a procedure call, a shortest-path pattern, a temporal edge (FR-022). A
+variable-length pattern is answered: SQL expands it over the scratch tables (``CY_VLP_PATHS`` reads the table it is
+given). The ones the engine walks over the live graph's adjacency indexes instead are refused after translation
+(:func:`asof_run.run_as_of`). It returns the parsed query.
 
 :func:`unreadable_dependencies` says which of the unreadable items of the served state the statement could read. The rule
 is conservative, on purpose: where it cannot tell whether a statement reads an item it says it does, so the answer is a
@@ -67,10 +69,13 @@ def check_statement(text: str):
                 "as of a revision; an as-of read cannot run it"
             )
         if isinstance(node, ast.RelationshipPattern) and node.variable_length is not None:
-            raise AsOfUnsupportedError(
-                "a variable-length or shortest-path pattern is walked over the live graph's indexes, which are not the "
-                "graph as of a revision; an as-of read cannot run it (a fixed number of hops can)"
-            )
+            vl = node.variable_length
+            if vl.shortest or vl.all_shortest:
+                raise AsOfUnsupportedError(
+                    "a shortest-path pattern is searched by the engine over the live graph's adjacency indexes, which "
+                    "are not the graph as of a revision; an as-of read cannot run it (a variable-length pattern "
+                    "without shortestPath can)"
+                )
         if isinstance(node, ast.PropertyReference) and node.property_name == "ts" and node.variable in rel_vars:
             raise AsOfUnsupportedError(
                 f"{node.variable}.ts: temporal edges are read at event time, from the temporal store, and an as-of read "
@@ -78,6 +83,14 @@ def check_statement(text: str):
             )
         stack.extend(_children(node))
     return parsed
+
+
+def reads_relationships(parsed) -> bool:
+    """True when the statement has a relationship pattern anywhere: in a MATCH, an EXISTS, a pattern comprehension or a
+    subquery. Every way to read a relationship starts from one."""
+    from iris_vector_graph.cypher import ast
+
+    return any(isinstance(node, ast.RelationshipPattern) for node in _walk(parsed))
 
 
 _WRITE_MESSAGE = (

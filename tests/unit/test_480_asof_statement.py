@@ -67,9 +67,8 @@ def test_a_statement_that_does_not_parse_is_a_syntax_error_not_a_write_refusal()
 @pytest.mark.parametrize(
     "text, what",
     [
-        ("MATCH (a)-[:KNOWS*1..3]->(b) RETURN b.id", "variable-length"),
-        ("MATCH p = shortestPath((a {id:'x'})-[*]-(b {id:'y'})) RETURN p", "variable-length"),
-        ("MATCH (a)-[:KNOWS*]->(b) RETURN b.id", "variable-length"),
+        ("MATCH p = shortestPath((a {id:'x'})-[*]-(b {id:'y'})) RETURN p", "shortest-path"),
+        ("MATCH p = allShortestPaths((a {id:'x'})-[:KNOWS*]-(b {id:'y'})) RETURN p", "shortest-path"),
         ("CALL db.labels() YIELD label RETURN label", "procedure"),
         ("CALL ivg.vector.search('Gene', 'embedding', [0.1], 5) YIELD node RETURN node", "procedure"),
         ("MATCH (a)-[r:KNOWS]->(b) WHERE r.ts >= 100 AND r.ts <= 200 RETURN b.id", "temporal"),
@@ -93,6 +92,11 @@ def test_what_a_reconstruction_cannot_answer_is_refused_by_name(text, what):
         "MATCH (a) RETURN a.id UNION MATCH (b) RETURN b.id",
         "MATCH (a:Person) WHERE EXISTS { (a)-[:KNOWS]->() } RETURN a.id",
         "MATCH (n) CALL { WITH n MATCH (n)-[:KNOWS]->(m) RETURN count(m) AS c } RETURN n.id, c",
+        # a variable-length pattern is expanded by SQL over the scratch tables (CY_VLP_PATHS reads the table it is given)
+        "MATCH (a)-[:KNOWS*1..3]->(b) RETURN b.id",
+        "MATCH (a)-[:KNOWS*]->(b) RETURN b.id",
+        "MATCH (a)-[:KNOWS*2]-(b) RETURN b.id",
+        "MATCH p = (a)-[:KNOWS*1..3]->(b) RETURN length(p)",
     ],
 )
 def test_an_ordinary_read_is_accepted_and_parsed(text):

@@ -9,7 +9,8 @@ Inputs are plain Python values:
 * ``UNREADABLE``: the marker for an item that could not be read (a whole node or relationship, a label set, a property
   or qualifier value).
 * a node: ``nodes[node_id] = (labels, props)`` where ``labels`` is an iterable of label strings or ``UNREADABLE`` and
-  ``props`` maps a name to a string or ``UNREADABLE``; or ``nodes[node_id] = UNREADABLE``.
+  ``props`` maps a name to a string or ``UNREADABLE``; or ``nodes[node_id] = UNREADABLE``; or
+  ``nodes[node_id] = (labels, props, UNREADABLE)``: a node that could not be read and holds a label or a property.
 * a relationship statement: ``(subject, predicate, object, graph_or_None, quals)`` where ``quals`` maps a name to a
   string or ``UNREADABLE``, or is ``UNREADABLE`` for the whole statement. Two statements with one tuple are two
   statements of that tuple.
@@ -65,14 +66,18 @@ def _value_hash(value: Any) -> bytes:
 def node_hash(entry: Any) -> bytes:
     if entry is UNREADABLE:
         return unreadable_hash()
-    labels, props = entry
+    labels, props = entry[0], entry[1]
     labels_hash = (
         unreadable_hash()
         if labels is UNREADABLE
         else interior({label: leaf("") for label in labels})
     )
     props_hash = interior({name: _value_hash(v) for name, v in props.items()})
-    return interior({"l": labels_hash, "p": props_hash})
+    children: Dict[Name, bytes] = {"l": labels_hash, "p": props_hash}
+    if len(entry) > 2 and entry[2] is UNREADABLE:
+        # a node that could not be read and holds state: a third child "u", the unreadable leaf
+        children["u"] = unreadable_hash()
+    return interior(children)
 
 
 def statement_hash(quals: Any) -> bytes:
@@ -173,17 +178,21 @@ def state_root_from_export_text(text: str) -> str:
     for line in lines:
         kind = line.get("type")
         if kind == "node":
+            unread_node = False
             if "unreadable" in line:
                 if line["unreadable"] is not True or version != 2:
                     raise ValueError("bad unreadable node line")
-                nodes[line["id"]] = UNREADABLE
-                continue
+                unread_node = True
+                if not line.get("labels") and not line.get("props"):
+                    nodes[line["id"]] = UNREADABLE
+                    continue
             labels = line["labels"]
             if _marker(labels):
                 if version != 2:
                     raise ValueError("marker in a version 1 file")
                 labels = UNREADABLE
-            nodes[line["id"]] = (labels, values(line["props"]))
+            entry = (labels, values(line["props"]))
+            nodes[line["id"]] = entry + (UNREADABLE,) if unread_node else entry
         elif kind == "rel":
             if "unreadable" in line:
                 if line["unreadable"] is not True or version != 2:
@@ -203,10 +212,61 @@ def _chain_enc(value: Any) -> bytes:
     return _enc("" if value is None else str(value))
 
 
+#: The ten keys of a record's canonical JSON, in the order the note gives (ascending).
+RECORD_KEYS = ("attr", "entity_id", "entity_kind", "flags", "graph", "new", "op", "ordinal", "prior", "seq")
+_SHORT_ESCAPES = {'"': '\\"', "\\": "\\\\", "\b": "\\b", "\f": "\\f", "\n": "\\n", "\r": "\\r", "\t": "\\t"}
+
+
+def _json_string(value: str) -> str:
+    """The note's escaping rule, written out: a quote, a backslash and the control characters below U+0020 are escaped
+    (the five with a short form use it, the rest are ``\\u00`` and two lowercase hex digits); every other character, the
+    slash, U+007F and anything not ASCII included, is written as itself."""
+    out = []
+    for ch in value:
+        if ch in _SHORT_ESCAPES:
+            out.append(_SHORT_ESCAPES[ch])
+        elif ord(ch) < 0x20:
+            out.append("\\u%04x" % ord(ch))
+        else:
+            out.append(ch)
+    return '"' + "".join(out) + '"'
+
+
+def _json_value(key: str, value: Any) -> str:
+    if key in ("ordinal", "seq"):
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise TypeError(f"{key} is an integer, not {value!r}")
+        return str(value)
+    if key == "flags":
+        return "[" + ",".join(_json_string(f) for f in value) + "]"
+    if value is None:
+        if key not in ("graph", "new", "prior"):
+            raise TypeError(f"{key} is a string, never null")
+        return "null"
+    return _json_string(value)
+
+
+def canonical_json(record: Dict[str, Any]) -> str:
+    """The text a record is digested as, written from the note: the ten keys in ascending order, no spaces, the text
+    fields as strings (an absent ``graph``, ``new`` or ``prior`` is ``null``), ``flags`` an array of strings in their
+    stored order, ``ordinal`` and ``seq`` integers."""
+    if sorted(record) != list(RECORD_KEYS):
+        raise ValueError(f"a record has exactly the keys {RECORD_KEYS}, not {sorted(record)}")
+    return "{" + ",".join(_json_string(k) + ":" + _json_value(k, record[k]) for k in RECORD_KEYS) + "}"
+
+
+def graph_of_view(value: Optional[str]) -> Optional[str]:
+    """A record's graph as the digest has it, from the ``graph`` column of the SQL view ``ledger_records``: SQL NULL is a
+    record with no graph (JSON ``null``) and the empty string is the NUL character a genesis keeps for the default graph
+    of a statement (JSON ``"\\u0000"``). A named graph is itself."""
+    if value is None:
+        return None
+    return "\x00" if value == "" else value
+
+
 def record_digest(record: Dict[str, Any]) -> str:
-    """SHA-256 hex of the record's canonical JSON: keys alphabetical, compact separators, text fields as strings."""
-    text = json.dumps(record, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    """SHA-256 hex of the record's canonical JSON, as UTF-8 bytes."""
+    return hashlib.sha256(canonical_json(record).encode("utf-8")).hexdigest()
 
 
 def records_digest(digests: Sequence[str]) -> str:

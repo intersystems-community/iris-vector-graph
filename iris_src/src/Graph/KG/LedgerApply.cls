@@ -142,9 +142,9 @@ ClassMethod ParseQuals(pRaw As %String) As %DynamicObject
 }
 
 /// Find a live edge by tuple. Returns edgeId ("" when absent); pQuals gets the parsed qualifiers.
-ClassMethod FindEdge(pSchema As %String, pS As %String, pP As %String, pO As %String, pGraph As %String, ByRef pQuals As %DynamicObject) As %String
+ClassMethod FindEdge(pSchema As %String, pS As %String, pP As %String, pO As %String, pGraph As %String, ByRef pQuals As %DynamicObject, ByRef pRows As %Integer) As %String
 {
-    Set pQuals = {}
+    Set pQuals = {}, pRows = 0
     If pGraph = "" {
         Set tRS = ..Run("SELECT %ID, qualifiers FROM " _ pSchema _ ".rdf_edges WHERE s = ? AND p = ? AND o_id = ? AND COALESCE(graph_id, '') = ''", pS, pP, pO)
     } Else {
@@ -154,15 +154,62 @@ ClassMethod FindEdge(pSchema As %String, pS As %String, pP As %String, pO As %St
     If 'tRS.%Next() Return ""
     Set tId = tRS.%GetData(1)
     Set pQuals = ..ParseQuals(tRS.%GetData(2))
+    // parallel statements (spec 234, 265 FR-009) share a tuple: a second row says the tuple does not name one row
+    Set pRows = 1
+    If tRS.%Next() Set pRows = 2
     Return tId
 }
 
+/// The reason a relationship named by its tuple cannot be told from its parallel statements, or "".
+ClassMethod AmbiguousTuple(pS As %String, pP As %String, pO As %String, pRows As %Integer) As %String
+{
+    If pRows < 2 Return ""
+    Return "ambiguous_relationship: " _ pS _ " -[" _ pP _ "]-> " _ pO _ " holds several statements; name one with stmt_id"
+}
+
+/// The row a statement stands for: the one it was bound to when it was recorded (slot 7 of its ("stmt") row), when
+/// that row is still there and holds the statement's tuple; otherwise the first row of the tuple, as before a
+/// statement was bound to a row. Several statements may share a tuple, and the tuple alone then names the wrong one.
+ClassMethod RowOfStmt(pSchema As %String, pRow As %List, ByRef pQuals As %DynamicObject) As %String
+{
+    Set tEdgeId = $ListGet(pRow, 7, "")
+    If tEdgeId '= "" {
+        Set tRS = ..Run("SELECT s, p, o_id, graph_id, qualifiers FROM " _ pSchema _ ".rdf_edges WHERE %ID = ?", tEdgeId)
+        If (tRS.%SQLCODE >= 0) && tRS.%Next() {
+            If (tRS.%GetData(1) = $ListGet(pRow, 1)) && (tRS.%GetData(2) = $ListGet(pRow, 2)) && (tRS.%GetData(3) = $ListGet(pRow, 3)) && ($Translate(tRS.%GetData(4), $Char(0), "") = $Translate($ListGet(pRow, 4), $Char(0), "")) {
+                Set pQuals = ..ParseQuals(tRS.%GetData(5))
+                Return tEdgeId
+            }
+        }
+    }
+    Return ..FindEdge(pSchema, $ListGet(pRow, 1), $ListGet(pRow, 2), $ListGet(pRow, 3), $ListGet(pRow, 4), .pQuals)
+}
+
+/// The live statement bound to a row: the tuple index's, when it is bound to this row (or to none); else the live
+/// statement of the tuple whose slot 7 names the row, or "". A walk of ("stmt"), taken only when a tuple holds
+/// several statements.
+ClassMethod StmtOfRow(pEdgeId As %String, pS As %String, pP As %String, pO As %String, pGraph As %String) As %String
+{
+    Set tStmt = $Get(^IVG.Ledger("tuple", pS, pP, pO, ##class(Graph.KG.Ledger).GKey(pGraph)), "")
+    If tStmt = "" Return ""
+    Set tBound = $ListGet($Get(^IVG.Ledger("stmt", tStmt)), 7, "")
+    If (tBound = "") || (tBound = pEdgeId) Return tStmt
+    Set tId = ""
+    For {
+        Set tId = $Order(^IVG.Ledger("stmt", tId), 1, tRow)
+        Quit:tId=""
+        If ($ListGet(tRow, 7, "") = pEdgeId) && ($ListGet(tRow, 6, "") = "") && ($ListGet(tRow, 1) = pS) && ($ListGet(tRow, 2) = pP) && ($ListGet(tRow, 3) = pO) Return tId
+    }
+    Return ""
+}
+
 /// Allocate a statement identity for a live tuple and register it (R4).
-ClassMethod AllocStmt(pSeq As %Integer, pS As %String, pP As %String, pO As %String, pGraph As %String, ByRef pFirst As %String, ByRef pLast As %String) As %String
+ClassMethod AllocStmt(pSeq As %Integer, pS As %String, pP As %String, pO As %String, pGraph As %String, ByRef pFirst As %String, ByRef pLast As %String, pEdgeId As %String = "") As %String
 {
     Set tId = +$Get(^IVG.Ledger("stmtNext"), 1)
     Set ^IVG.Ledger("stmtNext") = tId + 1
-    Set ^IVG.Ledger("stmt", tId) = $ListBuild(pS, pP, pO, pGraph, pSeq, "")
+    // slot 7: the row the statement was bound to (what tells it from its parallel statements)
+    Set ^IVG.Ledger("stmt", tId) = $ListBuild(pS, pP, pO, pGraph, pSeq, "", pEdgeId)
     Set ^IVG.Ledger("tuple", pS, pP, pO, ##class(Graph.KG.Ledger).GKey(pGraph)) = tId
     If pFirst = "" Set pFirst = tId
     Set pLast = tId
@@ -188,8 +235,10 @@ ClassMethod ResolveRef(pRef As %DynamicObject, ByRef pCtx, ByRef pStmt As %Strin
         If '$IsObject(tT) Return "tuple reference is not an object"
         Set pS = ##class(Graph.KG.Ledger).MetaGet(tT, "s", ""), pP = ##class(Graph.KG.Ledger).MetaGet(tT, "p", "")
         Set pO = ##class(Graph.KG.Ledger).MetaGet(tT, "o", ""), pGraph = ##class(Graph.KG.Ledger).MetaGet(tT, "graph", "")
-        Set pEdgeId = ..FindEdge(tSchema, pS, pP, pO, pGraph, .pQuals)
+        Set pEdgeId = ..FindEdge(tSchema, pS, pP, pO, pGraph, .pQuals, .tRows)
         If pEdgeId = "" Return "relationship not found: " _ pS _ " -[" _ pP _ "]-> " _ pO
+        Set tAmbiguous = ..AmbiguousTuple(pS, pP, pO, tRows)
+        If tAmbiguous '= "" Return tAmbiguous
         Set pStmt = $Get(^IVG.Ledger("tuple", pS, pP, pO, ##class(Graph.KG.Ledger).GKey(pGraph)), "")
         If pStmt = "" {
             Set pStmt = ..AllocStmt(tSeq, pS, pP, pO, pGraph, .pFirst, .pLast)
@@ -206,7 +255,7 @@ ClassMethod ResolveRef(pRef As %DynamicObject, ByRef pCtx, ByRef pStmt As %Strin
     If tRow = "" Return "statement " _ pStmt _ " is unknown"
     If $ListGet(tRow, 6) '= "" Return "statement " _ pStmt _ " was deleted in revision " _ $ListGet(tRow, 6)
     Set pS = $ListGet(tRow, 1), pP = $ListGet(tRow, 2), pO = $ListGet(tRow, 3), pGraph = $ListGet(tRow, 4)
-    Set pEdgeId = ..FindEdge(tSchema, pS, pP, pO, pGraph, .pQuals)
+    Set pEdgeId = ..RowOfStmt(tSchema, tRow, .pQuals)
     If pEdgeId = "" Return "statement " _ pStmt _ " has no row in the store (ledger inconsistency)"
     Return ""
 }
@@ -256,12 +305,44 @@ ClassMethod KillRelUnread(pS As %String, pP As %String, pO As %String, pGraph As
     If pAttr = "" { Kill ^IVG.Ledger("unread", "rel", pS, pP, pO, tG) } Else { Kill ^IVG.Ledger("unread", "rel", pS, pP, pO, tG, pAttr) }
 }
 
-/// An unreadable node has no row, so an operation that needs one names why.
+/// An unreadable node that holds nothing has no row, so an operation that needs one names why. (A write that states
+/// something about the node takes NodeForWrite instead: plan-unreadable-with-state.md, rule 2.)
 ClassMethod MissingNode(pSchema As %String, pId As %String) As %String
 {
     If ..NodeExists(pSchema, pId) Return ""
     If ..NodeUnread(pId, "*") Return "node_unreadable: '" _ pId _ "' could not be read; resolve it with upsert_node or delete it first"
     Return "node_not_found: '" _ pId _ "'"
+}
+
+/// The node a write is about: the row it has, or, when it could not be read and has none, the row the write needs (the
+/// tables hold no property, label or relationship without one). No record: the node stays unreadable and nothing is
+/// said about it but the write.
+ClassMethod NodeForWrite(pSchema As %String, pId As %String) As %String
+{
+    If ..NodeExists(pSchema, pId) Return ""
+    If '..NodeUnread(pId, "*") Return "node_not_found: '" _ pId _ "'"
+    Return ..EnsureEndpoint(pSchema, pId, "")
+}
+
+/// A relationship's endpoint: a node that exists, or one that could not be read (its row is made with the relationship).
+ClassMethod EndpointCheck(pSchema As %String, pId As %String) As %String
+{
+    If ..NodeExists(pSchema, pId) || ..NodeUnread(pId, "*") Return ""
+    Return "node_not_found: '" _ pId _ "'"
+}
+
+/// The bare row an unreadable endpoint was given for a relationship goes with the last relationship that needed it.
+/// pCtx("detaching", id): a detaching delete of the node itself deletes the row.
+ClassMethod DropStubEndpoint(pSchema As %String, pId As %String, ByRef pCtx)
+{
+    If '..NodeUnread(pId, "*") || $Data(pCtx("detaching", pId)) Quit
+    Set tRS = ..Run("SELECT 1 FROM " _ pSchema _ ".rdf_labels WHERE s = ? AND " _ ..#DEFAULTGRAPH, pId)
+    If (tRS.%SQLCODE < 0) || tRS.%Next() Quit
+    Set tRS = ..Run("SELECT 1 FROM " _ pSchema _ ".rdf_props WHERE s = ? AND " _ ..#DEFAULTGRAPH, pId)
+    If (tRS.%SQLCODE < 0) || tRS.%Next() Quit
+    Set tRS = ..Run("SELECT 1 FROM " _ pSchema _ ".rdf_edges WHERE (s = ? OR o_id = ?) AND " _ ..#DEFAULTGRAPH, pId, pId)
+    If (tRS.%SQLCODE < 0) || tRS.%Next() Quit
+    Do ..Run("DELETE FROM " _ pSchema _ ".nodes WHERE node_id = ? AND " _ ..#DEFAULTGRAPH, pId)
 }
 
 ClassMethod OpMarkUnreadable(pOp As %DynamicObject, ByRef pCtx, ByRef pRecords, ByRef pFirst As %String, ByRef pLast As %String) As %String
@@ -353,8 +434,10 @@ ClassMethod MarkRel(pTuple As %DynamicObject, ByRef pCtx, ByRef pRecords, ByRef 
     Set tO = ##class(Graph.KG.Ledger).MetaGet(pTuple, "o", ""), tG = ##class(Graph.KG.Ledger).MetaGet(pTuple, "graph", "")
     If (tS = "") || (tP = "") || (tO = "") Return "tuple requires s, p and o"
     If ..RelUnread(tS, tP, tO, tG, "*") Return ""
-    Set tEdgeId = ..FindEdge(tSchema, tS, tP, tO, tG, .tQuals)
+    Set tEdgeId = ..FindEdge(tSchema, tS, tP, tO, tG, .tQuals, .tRows)
     If tEdgeId '= "" {
+        Set tAmbiguous = ..AmbiguousTuple(tS, tP, tO, tRows)
+        If tAmbiguous '= "" Return tAmbiguous
         Set tFlags = ""
         Set tStmt = $Get(^IVG.Ledger("tuple", tS, tP, tO, ##class(Graph.KG.Ledger).GKey(tG)), "")
         If tStmt = "" { Set tStmt = ..AllocStmt(tSeq, tS, tP, tO, tG, .pFirst, .pLast)  Set tFlags = "assigned_stmt" }
@@ -413,6 +496,10 @@ ClassMethod OpCreateNode(pOp As %DynamicObject, ByRef pCtx, ByRef pRecords, pUps
         If tRS.%SQLCODE < 0 Return "insert node failed: " _ tRS.%Message
         Do ..Rec(.pRecords, "create_node", "node", tId, "", ..EncNull(), ..Enc(""), "", $Select(tWasUnread: "prior_unreadable", 1: ""))
         If tWasUnread Do ..KillNodeUnread(tId)
+    } ElseIf tWasUnread {
+        // it could not be read and holds what was recorded since (a row): the upsert ends the flag and keeps that
+        Do ..Rec(.pRecords, "create_node", "node", tId, "", ..EncNull(), ..Enc(""), "", "prior_unreadable")
+        Do ..KillNodeUnread(tId)
     }
     Set tLabels = pOp.%Get("labels")
     If $IsObject(tLabels) {
@@ -480,7 +567,7 @@ ClassMethod OpAddLabel(pOp As %DynamicObject, ByRef pCtx, ByRef pRecords) As %St
 {
     Set tId = ##class(Graph.KG.Ledger).MetaGet(pOp, "id", "")
     If $Data(pCtx("deletedNode", tId)) Return "node '" _ tId _ "' was deleted earlier in this changeset"
-    Set tMissing = ..MissingNode(pCtx("schema"), tId)
+    Set tMissing = ..NodeForWrite(pCtx("schema"), tId)
     If tMissing '= "" Return tMissing
     Return ..AddLabel(pCtx("schema"), tId, ##class(Graph.KG.Ledger).MetaGet(pOp, "label", ""), .pRecords)
 }
@@ -508,7 +595,7 @@ ClassMethod OpSetProp(pOp As %DynamicObject, ByRef pCtx, ByRef pRecords) As %Str
     If $Data(pCtx("deletedNode", tId)) Return "node '" _ tId _ "' was deleted earlier in this changeset"
     Set tKey = ##class(Graph.KG.Ledger).MetaGet(pOp, "key", "")
     If ..IsReserved(tKey) Return "reserved_property: '" _ tKey _ "'"
-    Set tMissing = ..MissingNode(pCtx("schema"), tId)
+    Set tMissing = ..NodeForWrite(pCtx("schema"), tId)
     If tMissing '= "" Return tMissing
     Return ..SetProp(pCtx("schema"), tId, tKey, ##class(Graph.KG.Ledger).MetaGet(pOp, "value", ""), .pRecords)
 }
@@ -597,6 +684,8 @@ ClassMethod OpDeleteNode(pOp As %DynamicObject, ByRef pCtx, ByRef pRecords, ByRe
         Return ""
     }
     If '..NodeExists(tSchema, tId) Return "node_not_found: '" _ tId _ "'"
+    Set tWasUnread = ..NodeUnread(tId, "*")
+    Set pCtx("detaching", tId) = 1
     // incident live relationships of the default graph's node only. A named graph's edge ends at that graph's
     // node of the same id, which this delete leaves; before 4.6.0 R290 such an edge refused a strict delete,
     // and a detach delete removed it.
@@ -607,7 +696,7 @@ ClassMethod OpDeleteNode(pOp As %DynamicObject, ByRef pCtx, ByRef pRecords, ByRe
     While tRS.%Next() {
         Set tCount = tCount + 1
         Set tS = tRS.%GetData(2), tP = tRS.%GetData(3), tO = tRS.%GetData(4), tG = tRS.%GetData(5)
-        Set tStmt = $Get(^IVG.Ledger("tuple", tS, tP, tO, ##class(Graph.KG.Ledger).GKey(tG)), "")
+        Set tStmt = ..StmtOfRow(tRS.%GetData(1), tS, tP, tO, tG)
         Set tFlags = "cascade"
         If tMode = "detach" {
             If tStmt = "" {
@@ -628,7 +717,7 @@ ClassMethod OpDeleteNode(pOp As %DynamicObject, ByRef pCtx, ByRef pRecords, ByRe
             If tReason '= "" Return tReason
         }
     }
-    Set tReason = ..DeleteNodeRows(tSchema, tId, .pRecords)
+    Set tReason = ..DeleteNodeRows(tSchema, tId, .pRecords, $Select(tWasUnread: "prior_unreadable", 1: ""))
     If tReason '= "" Return tReason
     Set pCtx("deletedNode", tId) = 1
     Return ""
@@ -675,14 +764,14 @@ ClassMethod OpCreateRel(pOp As %DynamicObject, ByRef pCtx, ByRef pRecords, ByRef
     Set tO = ##class(Graph.KG.Ledger).MetaGet(tT, "o", ""), tG = ##class(Graph.KG.Ledger).MetaGet(tT, "graph", "")
     If (tS = "") || (tP = "") || (tO = "") Return "tuple requires s, p and o"
     If $Data(pCtx("deletedNode", tS)) || $Data(pCtx("deletedNode", tO)) Return "endpoint was deleted earlier in this changeset"
-    Set tMissing = ..MissingNode(tSchema, tS)
+    Set tMissing = ..EndpointCheck(tSchema, tS)
     If tMissing '= "" Return tMissing
-    Set tMissing = ..MissingNode(tSchema, tO)
+    Set tMissing = ..EndpointCheck(tSchema, tO)
     If tMissing '= "" Return tMissing
     Set tQuals = pOp.%Get("quals")
     If '$IsObject(tQuals) Set tQuals = {}
     If tQuals.%IsDefined("weight") && '..IsNumeric("" _ tQuals.%Get("weight")) Return "qualifier 'weight' must be numeric"
-    Set tEdgeId = ..FindEdge(tSchema, tS, tP, tO, tG, .tCur)
+    Set tEdgeId = ..FindEdge(tSchema, tS, tP, tO, tG, .tCur, .tRows)
     // ADR-0009 / spec 252: a temporal edge's marked row is derived, not a governed relationship. Creating the
     // relationship adopts that row (its qualifiers become the governed ones and the marker goes) instead of
     // refusing it as an existing relationship.
@@ -690,6 +779,8 @@ ClassMethod OpCreateRel(pOp As %DynamicObject, ByRef pCtx, ByRef pRecords, ByRef
     Set tAdopt = (tEdgeId '= "") && ($IsObject(tCur)) && (tCur.%Get("temporal") = "true")
     If (tEdgeId '= "") && ('tAdopt) {
         If 'pUpsert Return "relationship_exists: " _ tS _ " -[" _ tP _ "]-> " _ tO
+        Set tAmbiguous = ..AmbiguousTuple(tS, tP, tO, tRows)
+        If tAmbiguous '= "" Return tAmbiguous
         // merge qualifiers onto the live relationship
         Set tStmt = $Get(^IVG.Ledger("tuple", tS, tP, tO, ##class(Graph.KG.Ledger).GKey(tG)), "")
         Set tFlags = ""
@@ -915,6 +1006,23 @@ ClassMethod OpDeleteRel(pOp As %DynamicObject, ByRef pCtx, ByRef pRecords, ByRef
     Return ..DeleteRelInternal(pCtx("schema"), pCtx("seq"), tStmt, tEdgeId, tS, tP, tO, tG, tCur, tFlags, .pRecords, .pCtx)
 }
 
+/// A parallel statement of the tuple that is still live becomes the tuple index's: the row the table still holds at the
+/// tuple, and the live statement bound to it. No row left (the usual case), or none bound: nothing.
+ClassMethod RepointTuple(pSchema As %String, pS As %String, pP As %String, pO As %String, pG As %String)
+{
+    Set tEdgeId = ..FindEdge(pSchema, pS, pP, pO, pG)
+    If tEdgeId = "" Quit
+    Set tId = ""
+    For {
+        Set tId = $Order(^IVG.Ledger("stmt", tId), 1, tRow)
+        Quit:tId=""
+        If ($ListGet(tRow, 7, "") = tEdgeId) && ($ListGet(tRow, 6, "") = "") && ($ListGet(tRow, 1) = pS) && ($ListGet(tRow, 2) = pP) && ($ListGet(tRow, 3) = pO) {
+            Set ^IVG.Ledger("tuple", pS, pP, pO, ##class(Graph.KG.Ledger).GKey(pG)) = tId
+            Quit
+        }
+    }
+}
+
 /// Delete one live relationship: cascade reifications, delete the row, close the statement,
 /// maintain adjacency, and record delete_rel (prior = tuple+qualifiers JSON).
 ClassMethod DeleteRelInternal(pSchema As %String, pSeq As %Integer, pStmt As %String, pEdgeId As %String, pS, pP, pO, pG, pQuals As %DynamicObject, pFlags As %String, ByRef pRecords, ByRef pCtx, pMark As %String = "") As %String
@@ -945,9 +1053,13 @@ ClassMethod DeleteRelInternal(pSchema As %String, pSeq As %Integer, pStmt As %St
     Do tPriorObj.%Set("s", pS)
     Set tRS = ..Run("DELETE FROM " _ pSchema _ ".rdf_edges WHERE %ID = ?", pEdgeId)
     If tRS.%SQLCODE < 0 Return "delete relationship failed: " _ tRS.%Message
-    Kill ^IVG.Ledger("tuple", pS, pP, pO, ##class(Graph.KG.Ledger).GKey(pG))
+    // the tuple index names one live statement of the tuple: leave it when it names another one, and when it named
+    // this one hand it to a parallel statement that is still live
+    Set tIndexed = ($Get(^IVG.Ledger("tuple", pS, pP, pO, ##class(Graph.KG.Ledger).GKey(pG)), "") = pStmt)
+    If tIndexed Kill ^IVG.Ledger("tuple", pS, pP, pO, ##class(Graph.KG.Ledger).GKey(pG))
     Set tRow = $Get(^IVG.Ledger("stmt", pStmt), "")
     If tRow '= "" Set ^IVG.Ledger("stmt", pStmt) = $ListBuild($ListGet(tRow, 1), $ListGet(tRow, 2), $ListGet(tRow, 3), $ListGet(tRow, 4), $ListGet(tRow, 5), pSeq)
+    If tIndexed Do ..RepointTuple(pSchema, pS, pP, pO, pG)
     // Adjacency: the functional index (when compiled) already removed the entries.
     //
     // The graph the relationship was in, not the default one. Hardcoding 0 left a
@@ -964,6 +1076,10 @@ ClassMethod DeleteRelInternal(pSchema As %String, pSeq As %Integer, pStmt As %St
         Do ..Rec(.pRecords, "delete_rel", "rel", pStmt, "", ..Enc(tPriorObj.%ToJSON()), ..EncNull(), pG, pFlags)
     }
     Set pCtx("deletedStmt", pStmt) = 1
+    If pMark = "" {
+        Do ..DropStubEndpoint(pSchema, pS, .pCtx)
+        If pO '= pS Do ..DropStubEndpoint(pSchema, pO, .pCtx)
+    }
     Return ""
 }
 

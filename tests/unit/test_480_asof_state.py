@@ -122,6 +122,64 @@ def test_a_graph_over_the_bound_is_refused_with_the_bound_and_the_estimate(recor
     assert sorted(state.nodes) == ["a", "b"]
 
 
+def test_the_estimate_is_how_big_the_replay_got_not_the_bound_plus_one(records):
+    """The refusal named bound + 1 whatever the size, because it was taken at the first entity over the bound. By hand:
+    revision 4 holds nodes a, b, c and the relationship a-KNOWS->b, so four entities; revision 5 holds two (a and b),
+    but the replay of revisions 1 to 5 held four at revision 4, so the estimate is the larger, four."""
+    led = _ledger()
+    srv = led._engine._iris_obj.return_value
+    real = srv.classMethodValue
+
+    def bounded(cls, method, *a):
+        out = real(cls, method, *a)
+        if method == "Meta":
+            d = json.loads(out)
+            d["recon_bound"] = 1
+            return json.dumps(d)
+        return out
+
+    srv.classMethodValue = bounded
+    for revision in (4, 5):
+        with pytest.raises(AsOfTooLargeError) as ei:
+            led.read_as_of(revision)
+        assert (ei.value.bound, ei.value.estimate) == (1, 4), revision
+        assert "bound of 1" in str(ei.value) and "4 entities" in str(ei.value)
+
+
+def test_counting_the_size_does_not_keep_the_content_of_the_entities_past_the_bound(records):
+    """The replay that finds the size sheds what it has no use for: labels, properties and qualifiers of the entities
+    that came after the bound was passed are not kept."""
+    seen = []
+    state_cls = R.GraphState
+    original_apply = state_cls.apply
+
+    def watch(self, r):
+        original_apply(self, r)
+        seen.append(self)
+
+    state_cls.apply = watch
+    try:
+        led = _ledger()
+        srv = led._engine._iris_obj.return_value
+        real = srv.classMethodValue
+
+        def bounded(cls, method, *a):
+            out = real(cls, method, *a)
+            if method == "Meta":
+                d = json.loads(out)
+                d["recon_bound"] = 1
+                return json.dumps(d)
+            return out
+
+        srv.classMethodValue = bounded
+        with pytest.raises(AsOfTooLargeError):
+            led.read_as_of(5)
+    finally:
+        state_cls.apply = original_apply
+    state = seen[-1]
+    assert all(not n.labels and not n.props for n in state.nodes.values())
+
+
 def test_a_redaction_at_or_before_the_served_revision_is_reported_and_its_content_is_absent(records):
     # revision 3's set_prop of b's name was redacted after the fact: a tombstone holds its place
     old = RECORDS[5]

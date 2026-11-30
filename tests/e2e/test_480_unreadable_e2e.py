@@ -240,16 +240,20 @@ def test_8_a_node_that_could_not_be_read_leaves_the_tables_and_stays_in_the_ledg
     [r] = led.get_revision(rev.revision_id).records
     assert (r.op, r.attr, r.prior) == ("mark_unreadable", "", '{"labels":["L"],"props":{"k":"v"}}')
     assert w.verify().ok
-    # an operation on it names why, and records nothing
-    cs = Changeset(actor="a", actor_type="human").set_property(n, "k2", "v")
-    with pytest.raises(ChangesetOperationError, match="node_unreadable"):
-        led.commit(cs)
+    # a property set on it is recorded and kept; it stays unreadable (plan-unreadable-with-state.md, rule 2)
+    kept = _commit(w, lambda c: c.set_property(n, "k2", "v"))
+    assert _props(w, n) == {"k2": "v"} and _state(w, kept).nodes[n].unreadable
+    assert _state(w, kept).nodes[n].props == {"k2": "v"}
+    assert w.verify().ok
+    # removing a property it does not hold is still refused: being unreadable does not make a property known
+    with pytest.raises(ChangesetOperationError, match="property_not_present"):
+        led.commit(Changeset(actor="a", actor_type="human").remove_property(n, "never"))
     # a node that could not be read and was never known is unreadable too
     ghost = _commit(w, lambda c: c.mark_node_unreadable(f"{P}ghost", "error"))
     assert _state(w, ghost).nodes[f"{P}ghost"].unreadable
     # upsert states it again; the earlier state is still history
     res = _commit(w, lambda c: c.upsert_node(n, ["M"], {"k": "back"}))
-    assert _node_rows(w, n) != [] and _props(w, n) == {"k": "back"} and _labels(w, n) == ["M"]
+    assert _node_rows(w, n) != [] and _props(w, n) == {"k": "back", "k2": "v"} and _labels(w, n) == ["M"]
     first = led.get_revision(res.revision_id).records[0]
     assert (first.op, first.prior_unreadable) == ("create_node", True)
     assert not _state(w, res).nodes[n].unreadable

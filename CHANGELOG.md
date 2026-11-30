@@ -184,9 +184,17 @@
   the first one committed after it, a time before the first revision raises `NoGraphYetError`, and an unknown revision
   raises `UnknownRevisionError`.
 - **An as-of read is one read statement and says what it cannot answer.** A write raises `AsOfWriteRefusedError` (a
-  `PermissionError`) before anything is read; a procedure call, a variable-length or shortest-path pattern, a temporal
-  edge (`r.ts`) and a mapped label raise `AsOfUnsupportedError`, and a graph larger than the reconstruction bound raises
-  `AsOfTooLargeError`. None is answered from the live graph.
+  `PermissionError`) before anything is read; a procedure call, a shortest-path pattern, a `DISTINCT` aggregate over a
+  variable-length walk, a statement that reads relationships in a namespace that holds temporal edges and a mapped label
+  raise `AsOfUnsupportedError`, and a graph larger than the reconstruction bound raises `AsOfTooLargeError`. None is
+  answered from the live graph. A variable-length pattern (`*1..3`, `*`, `*2`, undirected, optional, with a path
+  variable) is answered: SQL expands it over the reconstruction. A procedure call stays out: procedures run in the
+  engine over the live graph, which the scratch tables are not.
+- **A temporal edge is not in the ledger, so a statement that reads relationships is refused when the namespace holds
+  one.** Temporal writes create no revision, so an as-of read of `r['ts']`, `properties(r).ts`, `count(r)` or a bare
+  `(a)-[:T]->(b)` would leave the edge out and call the rest the graph as of the revision; only `r.ts` was refused
+  before. Now any relationship pattern is, when `^KG("tout")` holds an edge (`engine.has_temporal_edges()`); a statement
+  that reads nodes only is answered.
 - **A read that depends on an item the ledger could not read fails naming it.** `AsOfUnreadableError` lists the items;
   `unreadable="marker"` returns `UNREADABLE` where the item was instead. A statement that does not read the item runs.
 - **`ledger.resolve_as_of(at)`, `ledger.read_as_of(at)` and `ledger.prepare_as_of()`.** The first names the serving
@@ -412,6 +420,23 @@ seven}` failed with SQLCODE -29 (`Stage1.node_id`).
 
 **Fixed: the revision ledger**
 
+- **The note of the ledger's hashes now states what a verifier needs to recompute a record digest, and the Python client
+  agrees with it on an absent text.** `docs/ledger-state-root.md` lists the ten keys of a record's canonical JSON with
+  their types, the escaping rule (a quote, a backslash and the control characters only; lowercase `\u00xx`; everything
+  else as UTF-8), the default graph of a genesis statement (`"graph":"\u0000"`, where a commit writes `null`) and how a
+  SQL reader recovers it from the `ledger_records` view (`NULL` is `null`, `''` is the NUL), and that an absent chained
+  text is the empty string. `iris_vector_graph.ledger.chain.enc(None)` hashed the word `None` (`4:None`) where the
+  server hashes `0:`, so a revision with a null actor, connection user or root would have verified as altered; it is
+  `0:` now. The independent implementation in `tests/oracle/ledger_state_root.py` writes record text from the note
+  (`canonical_json`, `graph_of_view`) and is held to hand-computed digests and to every record and stored digest of a
+  live ledger, including a record with every field, ids with every character the escaping treats differently, and a
+  genesis record in the default graph.
+- **`AsOfTooLargeError` named the bound plus one, not the size.** The replay stopped at the first entity over the bound,
+  so the "estimate" was always `bound + 1` (a graph of 250,000 entities over a bound of 10 said 11). It now replays to the
+  revision, keeping only entities and no labels, properties or qualifiers once the bound is passed, and names the
+  largest size the replay reached. A graph that grew over the bound and shrank back is still refused, with the size it
+  reached.
+
 - **A ledger enabled over edges that `BulkLoader.load_edges` wrote verifies `equal` when nobody has touched it.**
   Symptom: `enable()` over bulk-loaded edges, then `verify()` straight away, answered `diverges` and listed every
   one of those edges as an unrecorded write. Cause: `load_edges` inserts with `%NOINDEX %NOCHECK`, so a row is in
@@ -426,6 +451,33 @@ seven}` failed with SQLCODE -29 (`Stage1.node_id`).
   them as an adoption, once, and the ledger verifies `equal` after. Rows loaded `%NOINDEX` are still absent from an
   index until `BulkLoader.rebuild_all_indices()` runs, as `load_edges` documents; run it after a bulk load so an
   indexed read (a Cypher `MATCH`, a ledger commit that names one of those edges) sees them too.
+- **A ledger delete or qualifier change by statement id acts on that statement's row when statements share a tuple.**
+  Symptom: with two parallel statements (one source, predicate and target, told apart by `ekey`), deleting statement 2
+  removed the row of statement 1; the ledger recorded statement 1 as live, the table held the 2021 row, and `verify()`
+  said `diverges`. A qualifier set on statement 2 landed on statement 1's row the same way, and a detaching
+  `delete_node` over both rows closed one statement, tried to delete the node and failed on the row left behind.
+  Cause: a statement was found in the table by its tuple, which names the first row. Now the genesis binds each
+  statement to its row (a seventh value of `^IVG.Ledger("stmt", id)`), a statement id resolves to that row, a delete
+  moves the tuple index to a parallel statement that is still live, and a detaching node delete closes each row's own
+  statement. A relationship named by its tuple when the tuple holds several statements is refused
+  (`ambiguous_relationship`, "name one with stmt_id") instead of acting on the first row. The engine's `delete_edge`
+  stays a tuple-level delete (it removes every statement of the tuple), Cypher `DELETE r` removes the row `r` is bound
+  to, and `erase_graph` removes every statement of the graph; a test holds each to the rows the table holds after the
+  call. A ledger enabled before this fix has no row bound to its statements and falls back to the first row of the
+  tuple, as before (`Graph.KG.LedgerApply`, `Graph.KG.LedgerGenesis`: run `initialize_schema()` once in each namespace).
+- **A node that could not be read can hold a property, a label and a relationship, and still be unreadable.** The spec
+  asks for a state that holds both to be representable and to hash deterministically; the commit refused every write on
+  such a node (`node_unreadable`) and the replay dropped one. Now a `set_property`, `add_label` or a relationship that
+  ends at the node is recorded and kept, the node stays unreadable (`unreadable_items()`, an as-of read and the diff
+  still say so), the tables get the row the write needs (a relationship's row goes with its last relationship),
+  `upsert_node` ends the unreadable state and keeps what was recorded (a value it names overwrites), `delete_node` makes
+  it absent, and marking the node again discards what it held. Its state root hashes both: a node that could not be read
+  and holds a label or a property is `interior({"l", "p", "u": unreadable})`; one that holds nothing is the unreadable
+  leaf it always was, so no existing root changes. Test vectors 12 and 13 in `docs/ledger-state-root.md` were worked
+  out by hand and are reproduced by the independent implementation in the tests; the export writes the known labels
+  and properties on a node's `"unreadable":true` line. `verify()` compares the known part with the tables. The rule is
+  `specs/265-graph-version-control/plan-unreadable-with-state.md` (`Graph.KG.LedgerApply`, `Graph.KG.LedgerState`: run
+  `initialize_schema()` once in each namespace).
 
 **Fixed: Cypher functions and expressions**
 
