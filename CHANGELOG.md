@@ -4,6 +4,14 @@
 
 ### Unreleased
 
+**Fixed: `BulkLoader.rebuild_all_indices()` in a schema other than `Graph_KG`**
+
+- **It rebuilt the indexes of `Graph.KG.*` whatever the loader's schema.** In a namespace whose IVG Schema is `RAG` (or
+  any other name) the classes are `RAG.rdfedges`, `RAG.rdflabels`, `RAG.rdfprops` and `RAG.nodes`; `%BuildIndices`
+  answered `<CLASS DOES NOT EXIST>` for each, the result dict said `False` for all four, and rows loaded with
+  `use_noindex=True` stayed out of every index (a `DELETE ... WHERE` or an indexed read never saw them). The class
+  names now follow the loader's schema.
+
 **Changed: the ledger's NDJSON export is byte-stable**
 
 - **`ledger.export_reconstruction` writes the same bytes for the same graph.** The relationship lines carried

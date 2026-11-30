@@ -33,6 +33,7 @@ from iris_vector_graph._write_txn import refuse_in_caller_transaction
 from iris_vector_graph.exceptions import BulkLoadError
 from iris_vector_graph.prop_values import prop_value
 from iris_vector_graph.schema import _call_classmethod
+from iris_vector_graph.schema_name import schema_package
 from iris_vector_graph.utils import execute_decoded, is_list_error
 
 logger = logging.getLogger(__name__)
@@ -492,7 +493,8 @@ class BulkLoader:
         results = {}
         cursor = self.conn.cursor()
         try:
-            for cls in ["Graph.KG.rdfedges", "Graph.KG.rdflabels", "Graph.KG.rdfprops", "Graph.KG.nodes"]:
+            package = schema_package(self.schema)  # `Graph_KG` -> `Graph.KG`, `RAG` -> `RAG`: the classes follow the schema
+            for cls in [f"{package}.rdfedges", f"{package}.rdflabels", f"{package}.rdfprops", f"{package}.nodes"]:
                 t0 = time.time()
                 ok = self._rebuild_indices(cursor, cls)
                 dt = time.time() - t0

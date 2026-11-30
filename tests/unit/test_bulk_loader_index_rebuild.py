@@ -72,6 +72,23 @@ def test_the_rebuild_calls_build_indices_and_not_a_function_iris_does_not_have()
     )
 
 
+@pytest.mark.parametrize(
+    "schema, package",
+    [("RAG", "RAG"), ("Graph_KG", "Graph.KG"), ("My_Graph_Schema", "My.Graph.Schema")],
+)
+def test_the_rebuild_names_the_classes_of_the_loaders_schema(schema, package):
+    """4.8.0 gate: the four class names were `Graph.KG.*` whatever the loader's schema. In a namespace whose IVG Schema is
+    `RAG` the classes are `RAG.rdfedges` and the rest, `%BuildIndices` answered <CLASS DOES NOT EXIST>, and a case that
+    bulk-loaded edges there could not delete them again."""
+    loader = BulkLoader(MagicMock(), schema=schema)
+    want = [f"{package}.{leaf}" for leaf in ("rdfedges", "rdflabels", "rdfprops", "nodes")]
+    with patch("iris_vector_graph.bulk_loader._call_classmethod", return_value=1) as call:
+        results = loader.rebuild_all_indices()
+
+    assert [c.args[1] for c in call.call_args_list] == want
+    assert results == {cls: True for cls in want}
+
+
 def test_a_rebuild_that_raised_is_not_recorded_as_done():
     loader = _loader()
     with patch(
