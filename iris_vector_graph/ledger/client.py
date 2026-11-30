@@ -624,13 +624,15 @@ class GraphLedger:
             present = str(
                 self._iris().classMethodValue("Graph.KG.Meta", "GetNKG", "$meta", "nodeCount")
             )
-        except Exception:
+        except Exception as e:
+            # a skeleton that could not be read is flagged stale, the safe side; the cause is not lost
+            logger.warning("ledger: could not read the ^NKG skeleton (%s: %s); flagging it stale", type(e).__name__, e)
             present = ""
         if present == "":
             try:
                 self._engine._nkg_dirty = True
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning("ledger: could not flag the ^NKG skeleton stale (%s: %s)", type(e).__name__, e)
 
     # -- observability ---------------------------------------------------------
 

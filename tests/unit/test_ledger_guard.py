@@ -90,11 +90,14 @@ class TestGuard:
         assert not any(c[1] == "Meta" for c in fake.calls)
         assert g.state() == "never-enabled"
 
-    def test_probe_failure_fails_open(self):
+    def test_probe_failure_refuses_the_write_it_is_not_an_absent_ledger(self):
+        # spec 265 FR-014 (4.8.0): a read that failed is not "no ledger"; more in test_480_review_guard.py
+        from iris_vector_graph.ledger.errors import LedgerVerificationReadError
+
         fake = FakeIris(raise_on_meta=True)
         g = G.LedgerGuard(_engine(fake))
-        g.check_structural_write("x")
-        assert g.is_strict() is False
+        with pytest.raises(LedgerVerificationReadError, match="Meta"):
+            g.check_structural_write("x")
 
     def test_engine_without_iris_obj_fails_open(self):
         eng = MagicMock()
