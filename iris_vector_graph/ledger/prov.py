@@ -22,6 +22,11 @@ Vocabulary::
     <urn:ivg:rel:S:P:O:G>   rdf:type prov:Entity (parts percent-encoded; G empty for the default graph)
     entity prov:wasGeneratedBy / prov:wasInvalidatedBy / prov:wasInfluencedBy revision
 
+A revision that still holds an observation (spec 265 story 8) also has ``ivg:instance``, ``ivg:readAtTime``
+(xsd:dateTime, UTC, milliseconds), ``ivg:connectionKind`` and ``ivg:connectionEndpoint``: the descriptor's kind and
+endpoint label, nothing else of it (``observation.prov_lines`` withholds what looks like a credential). A cleared
+revision has none.
+
 ``ivg:`` is ``urn:ivg:vocab/``. The connection user is never exported.
 """
 
@@ -33,6 +38,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Dict, FrozenSet, Iterable, List, Optional, Set, Tuple, Union
 from urllib.parse import quote
 
+from .observation import prov_lines
 from .replay import MutationRecord, _parse_tuple
 
 PROV_NS = "http://www.w3.org/ns/prov#"
@@ -351,6 +357,8 @@ def _activity_triples(info, revision: str, cleared: bool) -> List[str]:
         out.append(_triple(revision, IVG_NS + "correlationId", _lit(info.correlation_id)))
     if info.idempotency_key:
         out.append(_triple(revision, IVG_NS + "idempotencyKey", _lit(info.idempotency_key)))
+    # spec 265 story 8: where the state was read from; after the redaction check above, so a cleared one has none
+    out.extend(prov_lines(revision, getattr(info, "observation", None)))
     return out
 
 

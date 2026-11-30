@@ -36,6 +36,12 @@ prov:Activity`, `prov:startedAtTime` and `prov:endedAtTime` both set to the comm
 - **FR-004** `message`, `source` (as the JSON text), `correlation_id` and `idempotency_key` are exported as `ivg:message`,
   `ivg:source`, `ivg:correlationId`, `ivg:idempotencyKey` when present. A revision the redaction cleared carries none of
   them and `ivg:redacted "true"^^xsd:boolean`. A revision with no content cleared never carries the marker.
+- **FR-004a** (added by spec 265 story 8, FR-048) A revision that still holds an observation also carries `ivg:instance`
+  (the label), `ivg:readAtTime` (`xsd:dateTime`, UTC, millisecond precision, the time the caller read the state),
+  `ivg:connectionKind` and `ivg:connectionEndpoint` (the connection descriptor's `kind` and `endpoint`), each when
+  present, and nothing else of the descriptor. A part that looks like a credential is not written, whatever the stored
+  column holds. A revision with no observation, or one a redaction cleared, carries none, and its other triples are
+  unchanged byte for byte.
 - **FR-005** A node a revision created is a `prov:Entity` `urn:ivg:entity/<node_id>` (the same IRI the temporal export uses),
   with `prov:wasGeneratedBy` the revision. A node it deleted gets `prov:wasInvalidatedBy`. A relationship is the entity
   `urn:ivg:rel:<s>:<p>:<o>:<graph>` (each part percent-encoded, graph empty for the default graph; `:` and not `|`, which an N-Triples IRI cannot hold), never the ledger's

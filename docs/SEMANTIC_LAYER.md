@@ -216,6 +216,11 @@ def ingest(engine, bundle, shapes_path, load_bundle):
 The validation runs after the write, so a refusal here does not undo it; roll back or erase what `load_bundle` wrote.
 To read a FHIR repository as a graph without copying it, see [FHIR graph](FHIR_GRAPH.md).
 
+To refuse bad data before it is written instead, register the shapes on the revision ledger
+(`engine.ledger.register_shape(name, shapes)`): a changeset that would leave the graph breaking one is rejected, and
+nothing is recorded. The same IRIs and the same shapes apply; see
+[Shapes: a commit that breaks a shape is rejected](USER_GUIDE.md#shapes-a-commit-that-breaks-a-shape-is-rejected).
+
 ## PROV-O provenance from temporal edges
 
 `prov_export` writes the default graph's temporal edges as PROV-O, one `prov:Activity` per edge:
@@ -277,7 +282,9 @@ what message and source, and which nodes and relationships each revision created
 each node or relationship it created, deleted or changed is linked to it with `prov:wasGeneratedBy`,
 `prov:wasInvalidatedBy` or `prov:wasInfluencedBy`. Nodes get the same IRI as in `prov_export`
 (`urn:ivg:entity/<node_id>`). No property, label or qualifier value is exported, and a revision whose content a
-redaction removed stays in the file marked `ivg:redacted true`.
+redaction removed stays in the file marked `ivg:redacted true`. A revision that still holds an observation (where its
+state was read from, 4.8.0) carries its instance label, read time and connection kind and endpoint label, never the
+rest of the descriptor.
 
 The default output is sorted N-Triples, byte-stable and needing no `rdflib`; `format="turtle"` writes a readable copy.
 `nodes`, `since` and `until` narrow it. The mapping table, the arguments and the guarantees are in the

@@ -158,7 +158,7 @@ counts it nowhere. It raises `ValueError`, before writing anything, for a header
 file with no header, as older IVG wrote, imports as before, and so does a `stmt_id` on a `rel` line (it is ignored).
 
 `ledger.export_prov(path)` writes the ledger's history, not a graph, as sorted N-Triples in W3C PROV-O (one
-`prov:Activity` per revision, with its agent and the nodes and relationships it touched, and no values). It is not read
+`prov:Activity` per revision, with its agent, the nodes and relationships it touched, and where its state was read from when it holds an observation (4.8.0), and no values). It is not read
 back by `import_graph_ndjson`. The mapping is in the [User Guide](../USER_GUIDE.md#10-export-and-snapshots).
 
 The edge's `confidence` is a relationship property, and reads back as the number it was written as:

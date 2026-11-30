@@ -875,7 +875,11 @@ WHERE z.val_key = 'q')"}) SET n.f = 1` answered the node and wrote nothing, and 
   node or a relationship with it as an endpoint; `since` and `until` (revision ids, both inclusive) bound the range. A
   bad range, an empty `nodes` list or an unknown format raises `ValueError` and writes nothing; an empty ledger writes
   an empty file. `prov_export` is unchanged.
-
+- **A revision's observation is in the export.** A revision that holds an observation (4.8.0: where its state was read
+  from) carries `ivg:instance` (the label), `ivg:readAtTime` (`xsd:dateTime`, UTC, milliseconds), `ivg:connectionKind`
+  and `ivg:connectionEndpoint` (the descriptor's `kind` and `endpoint`, nothing else of it). A value that looks like a
+  credential is left out even if it reached the stored column another way. A revision with no observation, or one a
+  redaction cleared, has none of them, and its triples are the same bytes as before.
 
 ### v4.7.1 (2026-11-14)
 
