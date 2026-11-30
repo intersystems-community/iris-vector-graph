@@ -8878,11 +8878,54 @@ def _reads_node_value(expr, context) -> bool:
         and expr.function_name.lower().startswith("__arith_")
         and _numeric_static_type(expr, context) is not None
     ):
-        return any(_is_node_prop_ref(e, context) for e in _walk_expr_nodes(expr))
+        if any(_is_node_prop_ref(e, context) for e in _walk_expr_nodes(expr)):
+            return True
+        if expr.function_name != "__arith_+":
+            return False
     if isinstance(expr, ast.FunctionCall) and expr.function_name == "__arith_+":
         # 4.8.0: a `+` over a stored value or a WITH column of one is a number, a string or a list as the row holds it:
         # CY_TYPED keeps the number's type and the list's JSON reads as the list
-        return any(_is_node_prop_ref(e, context) or _is_node_value_var(e, context) for e in _walk_expr_nodes(expr))
+        return any(
+            _is_node_prop_ref(e, context) or _is_node_value_var(e, context) or _plus_row_kind(e, context)
+            for e in _walk_expr_nodes(expr)
+        )
+    return False
+
+
+#: Functions whose answer is a value of any type: what `+` over one reads at run time (4.8.0)
+_ANY_TYPED_FNS = frozenset({"coalesce", "head", "last", "__prop__", "nullif"})
+
+
+def _plus_row_kind(arg, context) -> bool:
+    """An operand of `+` that no rule types before the query runs and that is not a stored property or a WITH column
+    (`_plus_row_typed` has those): a map element or a subscript (`m.a`, `l[0]`), a CASE, `coalesce` / `head` / `last`
+    of anything, or a `+` of such. Its value is a number, a string, a list or null as the row holds it: a `+` over one
+    asks the value (4.8.0). The numeric default added two strings as numbers ('a' + 'b' answered 0) and `[1, 2] + 3`
+    answered 3."""
+    if isinstance(arg, (ast.PropertyAccessExpression, ast.SubscriptExpression, ast.CaseExpression)):
+        return True
+    if isinstance(arg, ast.FunctionCall):
+        if arg.function_name == "__arith_+":
+            return any(_plus_row_typed(a, context) for a in arg.arguments)
+        return arg.function_name.lower() in _ANY_TYPED_FNS
+    return False
+
+
+def _plus_row_typed(arg, context) -> bool:
+    """`_plus_row_kind`, a stored property, or a variable a WITH, UNWIND or CALL holds (not a parameter)."""
+    return (
+        isinstance(arg, ast.PropertyReference)
+        or (isinstance(arg, ast.Variable) and not arg.is_parameter)
+        or _plus_row_kind(arg, context)
+    )
+
+
+def _plus_static_string(arg, context) -> bool:
+    """A string literal, or a parameter that holds a string: `+` with it joins text, it is no number to add."""
+    if isinstance(arg, ast.Literal):
+        return isinstance(arg.value, str)
+    if isinstance(arg, ast.Variable) and arg.is_parameter:
+        return isinstance((getattr(context, "input_params", None) or {}).get(arg.name), str)
     return False
 
 
@@ -8894,6 +8937,7 @@ def _plus_over_row_values(e, context) -> bool:
         and e.function_name == "__arith_+"
         and any(
             isinstance(n, ast.PropertyReference) or (isinstance(n, ast.Variable) and not n.is_parameter)
+            or _plus_row_kind(n, context)
             for n in _walk_expr_nodes(e)
         )
     )
@@ -12939,6 +12983,15 @@ def _merge_keyed_action(context, ids, item, k_value_sql) -> bool:
 _MERGE_COMPUTED = (ast.FunctionCall, ast.CaseExpression, ast.BooleanExpression, ast.SubscriptExpression)
 
 
+def _is_temporal_constructor(expr) -> bool:
+    """A call of a temporal function (`date`, `datetime`, `localdatetime`, `time`, `localtime`, `duration`, and their
+    namespaced forms `date.truncate`, `duration.between`, `datetime.fromepoch` ...)."""
+    if not isinstance(expr, ast.FunctionCall):
+        return False
+    name = expr.function_name.lower()
+    return name.split(".", 1)[0] in _TEMPORAL_CALLS
+
+
 def _fold_merge_values(merge, context):
     """`merge` with each property value that is a computation over literals and parameters worked out.
 
@@ -12961,6 +13014,10 @@ def _fold_merge_values(merge, context):
         changed = {}
         for k, v in (el.properties or {}).items():
             if not isinstance(v, _MERGE_COMPUTED):
+                continue
+            if _is_temporal_constructor(v):
+                # `duration('P1D')`, `date($s)`, `datetime.fromepoch(...)`: 4.7.2 wrote the temporal function's value, and
+                # the clause keeps doing so; the gate's value matrix writes all of them through MERGE
                 continue
             folded = _fold_or_raise(v, context)
             if folded is not _NOT_CONSTANT:
@@ -16617,6 +16674,7 @@ def _subquery_correlated_lateral(subquery, inner, context, metadata):
             elif isinstance(clause, ast.WhereClause):
                 translate_where_clause(clause, child_ctx_lateral)
     translate_return_clause(inner.return_clause, child_ctx_lateral)
+    typed_cols = _subquery_untyped_columns(child_ctx_lateral)
     if subquery.optional:
         # IRIS fails to compile an EXISTS inside a LEFT JOIN LATERAL (<UNDEFINED>flattenExists in %qaqpre). The
         # structural guards (a property's key exists) are only a plan hint: the property's own join, null when the key
@@ -16670,6 +16728,25 @@ def _subquery_correlated_lateral(subquery, inner, context, metadata):
         if col_alias:
             context.variable_aliases[col_alias] = lat_alias
             context.scalar_variables.add(col_alias)
+            if col_alias in typed_cols:
+                # the column holds the value as the row has it, which the outer query's RETURN reads through CY_TYPED
+                context.prop_text_vars.add(col_alias)
+
+
+def _subquery_untyped_columns(child_ctx) -> set:
+    """The columns of a subquery's RETURN that read through CY_TYPED (a stored value, or a `+` over values only the row
+    types), with the wrapper taken off: the outer query reads the column as it reads a WITH column of a stored value, so
+    the type mark must not be in the column itself (4.8.0: a `+` answered '\\x01N5')."""
+    wrapped = f"{_fn('CY_TYPED')}("
+    names = set()
+    for i, item in enumerate(child_ctx.select_items):
+        m = _SELECT_ALIAS_RE.search(str(item))
+        if m and m.group(2) in child_ctx.typed_value_aliases and str(item).startswith(wrapped):
+            body = str(item)[len(wrapped) : m.start()]
+            if body.endswith(")"):
+                child_ctx.select_items[i] = f"{body[:-1]} AS {m.group(2)}"
+                names.add(m.group(2))
+    return names
 
 
 def _subquery_correlated(subquery, inner, context, metadata):
@@ -16720,6 +16797,7 @@ def _subquery_uncorrelated(subquery, inner, context, metadata):
 
     if inner.return_clause:
         translate_return_clause(inner.return_clause, child_ctx)
+    typed_cols = _subquery_untyped_columns(child_ctx)
 
     inner_sql, inner_params = child_ctx.build_stage_sql(
         inner.return_clause.distinct if inner.return_clause else False
@@ -16752,6 +16830,8 @@ def _subquery_uncorrelated(subquery, inner, context, metadata):
             if alias:
                 context.variable_aliases[alias] = cte_name
                 context.scalar_variables.add(alias)
+                if alias in typed_cols:
+                    context.prop_text_vars.add(alias)
 
 
 def _translate_unit_subquery(subquery: ast.SubqueryCall, context: TranslationContext, metadata) -> bool:
@@ -22354,19 +22434,43 @@ def _expr_arith(expr, context, segment):
             )
         left_str = _is_str(expr.arguments[0])
         right_str = _is_str(expr.arguments[1])
+        if not (left_str or right_str):
+            # 4.8.0: a parameter holding a string beside a literal or another parameter is text to join, the numeric
+            # default added the two as numbers (`$a + $b` of 'a' and 'b' answered 0); beside a value the row types it
+            # stays the run-time form's: the other may be a list
+            a0, a1 = expr.arguments
+            if (_plus_static_string(a0, context) or _plus_static_string(a1, context)) and not (
+                _plus_row_typed(a0, context) or _plus_row_typed(a1, context)
+            ):
+                return f"(CAST({left} AS VARCHAR(3641144)) || CAST({right} AS VARCHAR(3641144)))"
         if left_str or right_str:
             joined = f"(CAST({left} AS VARCHAR(3641144)) || CAST({right} AS VARCHAR(3641144)))"
             other, other_sql = (expr.arguments[1], right) if left_str and not right_str else (expr.arguments[0], left)
+            if not (left_str and right_str) and (
+                _is_comprehension(other)
+                or (
+                    isinstance(other, ast.FunctionCall)
+                    and other.function_name in ("collect", "nodes", "relationships", "labels", "keys", "range", "reverse", "tail")
+                )
+            ):
+                # 4.8.0: a string beside a list a comprehension or a list function builds is its element
+                # (`COLLECT { ... } + 'b'` answered the text '["a"]b')
+                return (
+                    f"{_fn('LIST_CONCAT')}({_string_element(expr.arguments[0], left, context)}, "
+                    f"{_string_element(expr.arguments[1], right, context)})"
+                )
             if (
                 not (left_str and right_str)
-                and (isinstance(other, ast.PropertyReference) or (isinstance(other, ast.Variable) and not other.is_parameter))
+                and _plus_row_typed(other, context)
                 and "?" not in left + right
             ):
                 # 4.8.0: a stored value may be a list, which a string joins as an element (`n.l + 'a'` answered the text
                 # '[1, 2]a'), and a null stays null
+                # One WHEN only, null left to `||`, which answers null for a null operand: a CASE of two WHENs, the first
+                # `x IS NULL`, answered its list branch for a text value read inside a correlated CALL subquery
+                # (IRIS 2026.3, measured: `WITH a.k AS x CALL (x) { RETURN x + 'z' AS y }` was '["a1","z"]')
                 return (
-                    f"CASE WHEN {other_sql} IS NULL THEN NULL"
-                    f" WHEN SUBSTRING(CAST({other_sql} AS VARCHAR(3641144)), 1, 1) = '['"
+                    f"CASE WHEN SUBSTRING(CAST({other_sql} AS VARCHAR(3641144)), 1, 1) = '['"
                     f" THEN {_fn('LIST_CONCAT')}({_string_element(expr.arguments[0], left, context)}, "
                     f"{_string_element(expr.arguments[1], right, context)}) ELSE {joined} END"
                 )
@@ -22450,6 +22554,16 @@ def _expr_arith(expr, context, segment):
             or _is_definitely_numeric(rarg)
             or _is_definitely_string(larg)
             or _is_definitely_string(rarg)
+        ) or (
+            # 4.8.0: an operand only the row types (a map element, a subscript, a CASE, coalesce / head / last of
+            # anything, a `+` of such) beside anything but a string: the value decides, as for a stored property
+            (_plus_row_kind(larg, context) or _plus_row_kind(rarg, context))
+            and not (
+                _is_definitely_numeric(larg)
+                or _is_definitely_numeric(rarg)
+                or _is_definitely_string(larg)
+                or _is_definitely_string(rarg)
+            )
         ):
             # Evaluate left/right once in an __arrc subquery to avoid ? appearing multiple times.
             # Each of left/right may contain ? params; they must appear exactly once in the SQL.
@@ -29591,12 +29705,14 @@ def _statement_now(fn, context):
 def _scalar_numeric_and_datetime(fn, args, args_exprs, context):
     if fn in ("isnan", "isinfinite"):
         # 4.8.0: null in, null out; 1 or 0, which the column reads as the boolean. NaN is the one value that is not equal
-        # to itself, so `x = x` is its test (`x = NaN` was never true). An argument that holds a parameter marker is
-        # named once, in a derived table: written three times it would take three parameters for one.
+        # to itself, so a computed one fails `x = x` (`x = NaN` is false for it). A NaN stored as text ('NAN', which a
+        # relationship weight of NaN is, as `SET r.weight = 0.0 / 0` writes it) is equal to itself and equal to NaN as
+        # IRIS reads the text (4.7.2's test): `x = x` alone answered false for it. An argument that holds a parameter
+        # marker is named once, in a derived table: written three times it would take three parameters for one.
         if not args:
             return "NULL"
         test = (
-            "CASE WHEN {v} IS NULL THEN NULL WHEN {v} = {v} THEN 0 ELSE 1 END"
+            "CASE WHEN {v} IS NULL THEN NULL WHEN {v} = {v} AND NOT {v} = CAST('NaN' AS DOUBLE) THEN 0 ELSE 1 END"
             if fn == "isnan"
             else "CASE WHEN {v} IS NULL THEN NULL WHEN {v} = CAST('Infinity' AS DOUBLE) "
             "OR {v} = CAST('-Infinity' AS DOUBLE) THEN 1 ELSE 0 END"

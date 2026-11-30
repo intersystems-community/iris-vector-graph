@@ -75,6 +75,24 @@ rows
 - **Workaround:** compute the product outside the subquery, or import a value read from the graph or a parameter.
 - **Check:** `RETURN w, y` has a `None` in `y`.
 
+### A `CALL (n) { RETURN n.k }` and a `COLLECT { }` of an expression fail with `SQLCODE -23`
+
+- **Symptom:** `MATCH (n:A) CALL (n) { RETURN n.k AS a } RETURN a` fails with `Label is not listed among the applicable
+tables`; so does `RETURN COLLECT { MATCH (a)-[:R]->(b) RETURN b.n + 1 }` (`COLLECT { ... RETURN b.k }` of a bare
+  property answers). `CALL () { MATCH (m:A) RETURN m.k AS a }` and `CALL (a, b) { RETURN a + b }` over `WITH` columns answer.
+- **Versions:** 4.8.0.
+- **Workaround:** re-match the node inside the subquery without importing it, import `WITH` columns, or collect the bare
+  properties and add them in the outer query.
+- **Check:** the statement raises, so there is no wrong answer to miss.
+
+### A list-valued property read inside a pattern comprehension or `COLLECT { }` is the text of the list
+
+- **Symptom:** `RETURN [(a)-[:R]->(b) | b.l]` where `b.l` is `[1, 2]` answers `[['[1, 2]']]`, a one-element list holding
+  the text, and `COLLECT { MATCH (a)-[:R]->(b) RETURN b.l } + 3` answers `['[1, 2]', 3]`.
+- **Versions:** 4.7.2, 4.8.0.
+- **Workaround:** read the property outside the comprehension (`MATCH (a)-[:R]->(b) RETURN b.l`).
+- **Check:** an element of the answer is a string that starts with `[`.
+
 ### A variable-length hop inside a `CALL { }` is wrong or fails to compile
 
 - **Symptom:** `MATCH (a {id: 'a1'}) CALL { WITH a MATCH (a)-[:R*2]->(t) RETURN t.id AS tid } RETURN tid` fails with

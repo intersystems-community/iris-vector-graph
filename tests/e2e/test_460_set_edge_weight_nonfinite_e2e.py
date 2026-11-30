@@ -9,7 +9,7 @@ Worked by hand: a relationship (:NW70 {node_id: 'nw:a'})-[:R {note: 'keep', w2: 
   'keep' and `r.w2` 2, and `isNaN(r.weight)` is true; infinity and minus infinity as `"INF"` and `"-INF"`;
 * with qualifier text that is not JSON, `set_edge_weight` raises `GraphWriteError` and leaves the text as it was.
 
-Namespace: an IVG460FX* scratch namespace that exists (IVG_NAMESPACE); this file makes and drops none.
+Namespace: an IVG460FX* or IVG470* scratch namespace that exists (IVG_NAMESPACE); this file makes and drops none.
 """
 
 from __future__ import annotations
@@ -24,7 +24,8 @@ NS = os.environ.get("IVG_NAMESPACE", "")
 
 pytestmark = [
     pytest.mark.e2e,
-    pytest.mark.skipif(not NS.startswith("IVG460FX"), reason="IVG_NAMESPACE must name an IVG460FX* scratch namespace"),
+    pytest.mark.skipif(not NS.startswith(("IVG460FX", "IVG470")),
+                       reason="IVG_NAMESPACE must name an IVG460FX* or IVG470* scratch namespace"),
     pytest.mark.skipif(not alt.container_running(), reason=f"{alt.CONTAINER} is not running"),
 ]
 

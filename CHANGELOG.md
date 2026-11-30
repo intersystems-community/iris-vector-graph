@@ -12,6 +12,35 @@
   `use_noindex=True` stayed out of every index (a `DELETE ... WHERE` or an indexed read never saw them). The class
   names now follow the loader's schema.
 
+**Fixed: `isNaN` of a stored NaN (4.8.0 gate)**
+
+- **`isNaN(r.weight)` is true for a relationship whose weight is NaN.** `set_edge_weight(a, 'R', b, nan)` (and `SET
+r.weight = 0.0 / 0`) stores the weight as the text `NAN`. The 4.8.0 test was `x = x`, which is true for text, so the
+  stored NaN answered false; 4.7.2 compared with NaN as IRIS reads the text. A value is NaN now when it equals NaN that
+  way or is not equal to itself (a computed NaN); null is still null.
+
+**Fixed: MERGE of a temporal value (4.8.0 gate)**
+
+- **`MERGE (n {p: duration('P1D')})` and `MERGE (a)-[:R {p: date('2020-01-01')}]->(b)` write the value again.** The 4.8.0
+  rule that a MERGE property IVG cannot work out is refused by name also refused the temporal constructors (`date`,
+  `datetime`, `localdatetime`, `time`, `localtime`, `duration`, and `date.truncate`, `duration.between` and the other
+  namespaced forms), which 4.7.2 wrote. They are left to the temporal function, as before; a computation the translation
+  cannot work out (`size('abc')`) is still refused.
+
+**Fixed: `+` over a value only the row types (4.8.0 gate)**
+
+- **`WITH a.k AS x CALL (x) { RETURN x + 'z' AS y }` answers `'a1z'`, not the list `["a1","z"]`.** The run-time `+` of a
+  text value and a string tested the value with a `CASE` whose first branch was `x IS NULL`; IRIS (2026.3) answered the
+  list branch for that `CASE` when it ran inside a correlated `CALL` subquery. The test is one branch now, and a null
+  stays null through `||`.
+- **`+` decides on the value for every operand the translation cannot type.** A map element (`m.a + m.b`), a list element
+  (`l[0] + l[1]`), a `CASE`, `coalesce`, `head` and `last` answered SQL's numeric sum: two strings added to `0`, `'a' + 1`
+  to `1`, `[1, 2] + 3` to `3`, and `1.5 + 2` through a map to `4`. `$a + $b` of two text parameters answered `0`. A
+  `COLLECT { }` list beside a string was the text `'["a"]b'`. Each now answers as the row's values say: text joins text,
+  numbers add (a float keeps its type), a list takes the other value as an element, null is null. A `CALL` column read
+  through `CY_TYPED` inside the subquery put the type mark in the column (`2 + 3` answered `'\x01N2\x01N3'`); the
+  column is plain and the outer query reads it as it reads a `WITH` column of a stored value.
+
 **Changed: the ledger's NDJSON export is byte-stable**
 
 - **`ledger.export_reconstruction` writes the same bytes for the same graph.** The relationship lines carried
