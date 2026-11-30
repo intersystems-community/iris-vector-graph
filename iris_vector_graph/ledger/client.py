@@ -23,6 +23,7 @@ from .errors import (
     LedgerTransactionOpenError,
     LedgerVerificationReadError,
     RedactionInProgressError,
+    ShapesRegisteredError,
     UnknownRevisionError,
     from_commit_error,
 )
@@ -380,11 +381,18 @@ class GraphLedger:
 
     # -- commit ----------------------------------------------------------------
 
-    def _send_changeset(self, changeset: Changeset, *, kind: str = "changeset", via=None) -> "_CommitWireResult":
+    def _send_changeset(
+        self, changeset: Changeset, *, kind: str = "changeset", via=None, unshaped: bool = False
+    ) -> "_CommitWireResult":
         """Transport layer: chunk, call ObjectScript, parse JSON → _CommitWireResult.
 
         Never raises. All errors are encoded in the result's ``ok=False`` path.
         Has no side effects on the engine or store — purely I/O. ``via``: as :meth:`_call`'s.
+
+        ``kind="adoption"`` goes to ``Graph.KG.Ledger.CommitAdoption``, the one entry point that writes it; ``Commit``
+        writes a changeset and refuses every other kind. ``unshaped=True`` says the caller found no shape registered:
+        the server, holding the head lock, refuses with ``shapes_registered`` when one has been registered since
+        (spec 265 FR-030).
         """
         payload = changeset.canonical_json()
         meta = {
@@ -395,9 +403,12 @@ class GraphLedger:
             "schema": self._schema(),
             "staged": False,
         }
+        if unshaped:
+            meta["unshaped"] = True
+        entry = "CommitAdoption" if kind == "adoption" else "Commit"
         try:
             if len(payload) <= CHUNK_CHARS:
-                raw = self._call("Commit", payload, json.dumps(meta), via=via)
+                raw = self._call(entry, payload, json.dumps(meta), via=via)
             else:
                 token = uuid.uuid4().hex
                 # the stage is process-private (^||IVG.LedgerStage): on the process that commits
@@ -409,7 +420,7 @@ class GraphLedger:
                         iris_obj, LEDGER_CLASS, "StageChunk", token, idx, payload[start : start + CHUNK_CHARS]
                     )
                 meta["staged"] = True
-                raw = self._call("Commit", token, json.dumps(meta), via=via)
+                raw = self._call(entry, token, json.dumps(meta), via=via)
         except Exception as exc:
             return _CommitWireResult(
                 ok=False, revision_id=None, replayed=False, stmt_ids={},
@@ -453,9 +464,19 @@ class GraphLedger:
         """
         changeset.validate()
         if kind != "changeset":
-            # genesis, adoption, seal and redaction are the system's own revisions: never rejected by shapes (FR-032)
-            return self._commit_plain(changeset, kind)
+            # genesis, adoption, seal and redaction are the system's own revisions (FR-032 exempts them from the
+            # shapes, not a caller's changeset that names one of them): the system paths write them, not this call
+            raise LedgerError(
+                f"commit() writes a changeset: kind={kind!r} is not a kind a caller can ask for "
+                "(genesis, adoption, seal and redaction are written by the ledger itself)"
+            )
         return self._commit_checked(changeset)
+
+    def _commit_adoption(self, changeset: Changeset) -> CommitResult:
+        """The system's own adoption revision (``verify(adopt=True)``): never rejected by shapes (FR-032), and the one
+        kind besides a changeset the server writes, through its own entry point."""
+        changeset.validate()
+        return self._commit_plain(changeset, "adoption")
 
     def _commit_checked(self, changeset: Changeset) -> CommitResult:
         """:meth:`commit` for a caller's changeset: with no shape registered it is sent as built, after one indexed
@@ -471,7 +492,12 @@ class GraphLedger:
                 reason="read_failed",
             ) from e
         if not shaped:
-            return self._commit_plain(changeset, "changeset")
+            # the probe is not the check: a shape registered since it answered is caught by the server, which holds the
+            # head lock and refuses the unchecked commit (FR-030); the changeset is then checked like any other
+            try:
+                return self._commit_plain(changeset, "changeset", unshaped=True)
+            except ShapesRegisteredError:
+                pass
         from .shape_gate import commit_checked
 
         return commit_checked(self, changeset)
@@ -488,21 +514,22 @@ class GraphLedger:
         out = _class_value(self._iris(), SHAPELOG_CLASS, "Get", str(revision_id))
         return str(out) if out else None
 
-    def _commit_plain(self, changeset: Changeset, kind: str) -> CommitResult:
+    def _commit_plain(self, changeset: Changeset, kind: str, *, unshaped: bool = False) -> CommitResult:
         """:meth:`commit` without the shape gate: the transport, in the caller's transaction when it has one."""
         from iris_vector_graph._write_txn import caller_transaction_level, write_txn
 
         if caller_transaction_level(self._engine.conn) is None:
-            return self._commit(changeset, kind, None)
+            return self._commit(changeset, kind, None, unshaped=unshaped)
         # IVG's own level: its commit goes back to the caller's level and its rollback takes back IVG's level alone,
         # so the caller's commit or rollback decides
         with write_txn(self._engine.conn, self._schema()) as txn:
-            return self._commit(changeset, kind, txn)
+            return self._commit(changeset, kind, txn, unshaped=unshaped)
 
-    def _commit(self, changeset: Changeset, kind: str, txn) -> CommitResult:
+    def _commit(self, changeset: Changeset, kind: str, txn, *, unshaped: bool = False) -> CommitResult:
         via = txn.native() if txn is not None else None
         t0 = time.perf_counter()
-        wire = self._send_changeset(changeset, kind=kind, via=via)
+        extra = {"unshaped": True} if unshaped else {}
+        wire = self._send_changeset(changeset, kind=kind, via=via, **extra)
         duration_ms = (time.perf_counter() - t0) * 1000.0
 
         if not wire.ok:
@@ -597,13 +624,15 @@ class GraphLedger:
             present = str(
                 self._iris().classMethodValue("Graph.KG.Meta", "GetNKG", "$meta", "nodeCount")
             )
-        except Exception:
+        except Exception as e:
+            # a skeleton that could not be read is flagged stale, the safe side; the cause is not lost
+            logger.warning("ledger: could not read the ^NKG skeleton (%s: %s); flagging it stale", type(e).__name__, e)
             present = ""
         if present == "":
             try:
                 self._engine._nkg_dirty = True
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning("ledger: could not flag the ^NKG skeleton stale (%s: %s)", type(e).__name__, e)
 
     # -- observability ---------------------------------------------------------
 
@@ -1172,11 +1201,17 @@ class GraphLedger:
             )
         return Anchor(seq=int(resp["seq"]), hash=str(resp["hash"]))
 
-    def verify_chain(self, *, anchor=None):
-        """Only the chain half of :meth:`verify`: a :class:`~iris_vector_graph.ledger.chain.ChainReport`."""
+    def verify_chain(self, *, anchor=None, through: Optional[int] = None):
+        """Only the chain half of :meth:`verify`: a :class:`~iris_vector_graph.ledger.chain.ChainReport`.
+
+        ``through``: judge the chain as it stood at that seq, the head the caller read. A commit that lands while the
+        chain is being read (its revision row, chain entry and recorded root exist before the head pointer moves, or
+        after the caller read the head) is then not a revision beyond the head, and is not read."""
         from .chain import check_chain
 
         summary = self._chain_call("Summary")
+        if through is not None:
+            summary = self._summary_through(summary, int(through))
 
         def revisions():
             start = 1
@@ -1186,10 +1221,26 @@ class GraphLedger:
                 nxt = resp.get("next")
                 if nxt is not None and (not page or int(nxt) <= start):
                     raise LedgerVerificationReadError(f"the chain read did not advance past revision {start}")
-                yield from page
+                for entry in page:
+                    if through is not None and int(entry["seq"]) > through:
+                        return
+                    yield entry
                 start = int(nxt) if nxt is not None else 0
 
         return check_chain(summary, revisions(), anchor=anchor)
+
+    def _summary_through(self, summary: Dict[str, Any], through: int) -> Dict[str, Any]:
+        """``summary`` as of the head ``through``, which the caller read before the summary was: a head that has moved
+        on is ``through`` and nothing is beyond it; a revision row stored past ``through`` while the head is still
+        there is an extra revision only if the head stays where it is (a commit in flight has written its row before it
+        moves the pointer; a row nothing names is there when the pointer never moves)."""
+        head = int(summary.get("head") or 0)
+        summary = dict(summary)
+        if head > through:
+            summary["head"], summary["extra"] = through, None
+        elif head == through and summary.get("extra") and self.head().seq > through:
+            summary["extra"] = None
+        return summary
 
     def state_root(self, revision_id: str) -> str:
         """The state root (docs/ledger-state-root.md) of the graph as it stood after ``revision_id``, computed from its

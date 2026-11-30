@@ -62,5 +62,5 @@ def test_the_adoption_commit_itself_is_sent_whatever_the_shapes_say():
         cs = Changeset(actor="system:ledger-verify", actor_type="system")
         cs.ops = [{"op": "create_node", "entity_kind": "node", "entity_id": "old", "attr": "", "prior": None,
                    "new": "", "graph": None}]
-        r.ledger.commit(cs, kind="adoption")
+        r.ledger._commit_adoption(cs)
     assert len(r.sent) == 1 and r.sent[0][1] == "adoption"

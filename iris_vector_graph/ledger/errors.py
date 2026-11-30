@@ -77,7 +77,8 @@ class ReconstructionTooLargeError(LedgerError):
 
 class ObservationError(LedgerError, ValueError):
     """An observation (instance label, connection descriptor, read time) is malformed (spec 265 story 8). Raised
-    before anything is sent: a ValueError too, as the other client-side checks of a changeset are."""
+    before anything is sent: a ValueError too, as the other client-side checks of a changeset are. The server holds the
+    same rule (``invalid_observation``) for a commit that did not come through the library."""
 
 
 class ObservationCredentialError(ObservationError):
@@ -276,6 +277,12 @@ class UnknownShapeError(LedgerError):
     """The ledger holds no shape of that name."""
 
 
+class ShapesRegisteredError(LedgerError):
+    """A commit sent as made with no shape registered reached a ledger where one has been registered since (spec 265
+    FR-030). Nothing was recorded; ``commit()`` checks the changeset against the shapes and sends it again, so a caller
+    of ``commit()`` does not see this."""
+
+
 # How Graph.KG.LedgerApply spells "the relationship pointed at a node that is not there".
 _MISSING_NODE_PREFIX = "node_not_found: '"
 
@@ -295,6 +302,9 @@ _WIRE_MAP = {
     "target_live": RedactionTargetLiveError,
     "redaction_in_progress": RedactionInProgressError,
     "invalid_target": InvalidRedactionTargetError,
+    "shapes_registered": ShapesRegisteredError,
+    "observation_credential": ObservationCredentialError,
+    "invalid_observation": ObservationError,
 }
 
 
@@ -360,5 +370,6 @@ __all__ = [
     "ValidatorNotInstalledError",
     "ShapeMalformedError",
     "UnknownShapeError",
+    "ShapesRegisteredError",
     "from_commit_error",
 ]

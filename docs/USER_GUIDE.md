@@ -1296,7 +1296,7 @@ the ledger head stays locked, so another connection's `commit` waits and then ra
 observation={"instance": "plant-a", "connection": {"kind": "native-api", "endpoint": "plant-a-primary", "namespace":
 "PROD"}, "read_ms": 1764000000000})` (or an `iris_vector_graph.ledger.Observation`). Each part is optional. `instance`
   is a label of up to 256 characters; `connection` is a flat object of at most 16 names, each value text or a number,
-  at most 1,024 characters in all; `read_ms` is the time the caller read the state, in epoch milliseconds. They come
+  whose JSON text (the compact form the ledger stores, quotes and separators counted) is at most 1,024 characters; `read_ms` is the time the caller read the state, in epoch milliseconds. They come
   back as `revision.observation` from `commit`, `head`, `get_revision` and `history`, and are `None` for a revision
   without one: nothing is taken from the committing connection (`conn_user` says that). `history(instance="plant-a")`
   returns the revisions that name it, in sequence order, filtered in the query. The read time orders nothing: history
@@ -1307,7 +1307,9 @@ observation={"instance": "plant-a", "connection": {"kind": "native-api", "endpoi
   `api_key` or `authorization`, or a value that has the shape of one (`user:password@host`, `pwd=...`, a bearer header,
   a JSON web token, a cloud key id, a private key block, a long opaque key), raises `ObservationCredentialError` from
   `commit` before anything is sent, and the full rule is the docstring of `iris_vector_graph.ledger.observation`. The
-  instance label is held to the same rule. `iris_vector_graph.ledger.observation.prov_lines(revision_iri, obs)` gives
+  instance label is held to the same rule. The server holds the same rule and the same limits (`Graph.KG.Ledger`), so
+  a commit sent to `Graph.KG.Ledger.Commit` without the library is refused whole, with `observation_credential` or
+  `invalid_observation`, and nothing is written; a descriptor that is too long is refused, never cut. `iris_vector_graph.ledger.observation.prov_lines(revision_iri, obs)` gives
   the triples the PROV-O export of revisions adds for an observation: `ivg:instance`, `ivg:readAtTime`,
   `ivg:connectionKind` and `ivg:connectionEndpoint`, never the rest of the descriptor. Needs the 4.8.0 classes: run
   `initialize_schema()` once in each namespace (the revision table gains three columns and one index).
