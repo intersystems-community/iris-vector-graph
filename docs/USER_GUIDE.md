@@ -395,9 +395,17 @@ BY`, `SKIP` and `LIMIT` inside the braces are refused by name.
 - **`exists((a)-[:R]->())`** is the pattern predicate `(a)-[:R]->()`; `exists(n.prop)` is unchanged.
 - **A `FOREACH` variable in a `SET` value**: `FOREACH (x IN [1, 2, 3] | SET n.v = x)` and `SET n.v = x + 1` run the body
   once per element, of a list known when the query is translated.
-- **Refused by name**: `OPTIONAL CALL name(...)` of a procedure (`OPTIONAL CALL { ... }` is taken), and a function
-  named with three or more parts (`a.b.c(1)`), because IRIS has no SQL function with such a name; `schema.name(1)` is
-  passed to SQL as it was.
+- **`OPTIONAL CALL`**: a row the call gives nothing for stays, with the call's columns null, as `OPTIONAL MATCH` keeps
+  its row. `MATCH (a:Person) OPTIONAL CALL (a) { MATCH (a)-[:KNOWS]->(b) RETURN b.name AS friend } RETURN a.name,
+friend` answers one row per friend and one row with a null `friend` for a person with none; a call that gives two
+  rows gives two. It takes the scoped form `OPTIONAL CALL (a) { ... }`, `OPTIONAL CALL { WITH a ... }` and a body with
+  no import, and `OPTIONAL CALL ivg.neighbors('x') YIELD neighbor` of an IVG procedure. A `WHERE` inside the braces
+  filters the call, not the outer row. Refused by name: `OPTIONAL CALL` of a `db.`, `dbms.`, `apoc.` or `gds.`
+  procedure (the engine answers those, with no row to keep), `OPTIONAL CALL proc() YIELD x WHERE ...` (filter in a
+  `WITH` after the call), and an `OPTIONAL CALL proc()` that opens the query and is followed by anything but `RETURN`
+  (it answers one row of nulls when the call is empty).
+- **Refused by name**: a function named with three or more parts (`a.b.c(1)`), because IRIS has no SQL function with
+  such a name; `schema.name(1)` is passed to SQL as it was.
 
 ```cypher
 MATCH (a:Person&!Retired WHERE a.born > 1990)-[:KNOWS]->{1,2}(b:(Person|Company))

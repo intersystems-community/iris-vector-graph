@@ -294,6 +294,18 @@ class Parser:
             yield_where=yield_where,
         )
 
+    def _check_optional_call(self, proc: ast.CypherProcedureCall) -> None:
+        """`OPTIONAL CALL proc() YIELD x WHERE c`: the WHERE filters the call's rows before the left join, which a
+        filter after the join cannot say (it would drop the row the call gave nothing passing for), so it is refused."""
+        if proc.optional and proc.yield_where is not None:
+            tok = self.peek()
+            raise CypherParseError(
+                "UnsupportedFeature: OPTIONAL CALL ... YIELD ... WHERE: filter the yielded rows in a WITH or WHERE "
+                "after the call, or call the procedure without OPTIONAL",
+                tok.line,
+                tok.column,
+            )
+
     def parse(self) -> ast.CypherQuery:
         graph_context = None
         if (
@@ -316,11 +328,21 @@ class Parser:
 
         query_parts = []
 
+        optional_head = (
+            self.peek().kind == TokenType.IDENTIFIER
+            and (self.peek().value or "").upper() == "OPTIONAL"
+            and self.lexer.peek_ahead(1).kind == TokenType.CALL
+            and self.lexer.peek_ahead(2).kind not in (TokenType.LBRACE, TokenType.LPAREN)
+        )
+        if optional_head:
+            self.eat()  # OPTIONAL: `OPTIONAL CALL proc(...)` opening the query
         if self.peek().kind == TokenType.CALL:
             if self.lexer.peek_ahead(1).kind in (TokenType.LBRACE, TokenType.LPAREN):
                 pass  # fall through to normal query_part parsing below
             else:
                 proc = self.parse_procedure_call()
+                proc.optional = optional_head
+                self._check_optional_call(proc)
 
                 while self.peek().kind in _CLAUSE_AFTER_CALL_HEAD or (
                     self.peek().kind == TokenType.IDENTIFIER
@@ -349,6 +371,14 @@ class Parser:
                     else:
                         query_parts.append(self.parse_query_part())
 
+                if optional_head and query_parts:
+                    tok = self.peek()
+                    raise CypherParseError(
+                        "UnsupportedFeature: OPTIONAL CALL proc(...) opening a query takes a RETURN straight after "
+                        "its YIELD: put the call after a MATCH, UNWIND or WITH to follow it with more clauses",
+                        tok.line,
+                        tok.column,
+                    )
                 return_clause = None
                 if self.peek().kind == TokenType.RETURN:
                     return_clause = self.parse_return_clause()
@@ -547,15 +577,13 @@ class Parser:
                     self.peek().kind == TokenType.CALL
                     and self.lexer.peek_ahead(1).kind in (TokenType.LBRACE, TokenType.LPAREN)
                 ):
-                    clauses.append(self.parse_subquery_call())
+                    clauses.append(self.parse_subquery_call(optional=True))
                 elif self.peek().kind == TokenType.CALL:
-                    tok = self.peek()
-                    raise CypherParseError(
-                        "UnsupportedFeature: OPTIONAL CALL of a procedure: IVG runs a procedure call as CALL name(...) "
-                        "YIELD ..., and takes OPTIONAL before MATCH and before a CALL { } subquery only",
-                        tok.line,
-                        tok.column,
-                    )
+                    part = ast.QueryPart(clauses=clauses)
+                    part.procedure_call = self.parse_procedure_call()
+                    part.procedure_call.optional = True
+                    self._check_optional_call(part.procedure_call)
+                    return part
                 else:
                     self.expect(TokenType.MATCH)
                     clauses.extend(self._match_clauses(optional=True))
@@ -1046,7 +1074,7 @@ class Parser:
             )
         return ast.UnwindClause(expression=expr, alias=alias)
 
-    def parse_subquery_call(self) -> ast.SubqueryCall:
+    def parse_subquery_call(self, optional: bool = False) -> ast.SubqueryCall:
         self.expect(TokenType.CALL)
         scoped, import_all = False, False
         import_variables: list = []
@@ -1144,6 +1172,7 @@ class Parser:
             transactions_batch_size=batch_size,
             scoped=scoped,
             import_all=import_all,
+            optional=optional,
         )
 
     def parse_case_expression(self) -> ast.CaseExpression:

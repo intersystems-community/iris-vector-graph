@@ -221,8 +221,8 @@
   undirected forms; a parenthesised quantified path pattern is refused by name.
 - **`exists((a)-[:R]->())`** is the pattern predicate, and **a `FOREACH` variable can be the value of a `SET`**
   (`FOREACH (x IN [1, 2] | SET n.v = x + 1)`).
-- **Refused by name instead of failing in IRIS or the parser**: `OPTIONAL CALL` of a procedure, and a function named
-  with three or more parts (`a.b.c(1)`), which IRIS cannot run.
+- **Refused by name instead of failing in IRIS or the parser**: a function named with three or more parts
+  (`a.b.c(1)`), which IRIS cannot run.
 
 **Fixed: Cypher**
 
@@ -668,6 +668,14 @@ MATCH (a)-[:R]->(q) RETURN count(q) AS deg } RETURN a.id, deg` answered the colu
   a `WHERE` and an `ORDER BY` (a `WITH a, deg WHERE deg > 1` was invalid SQL).
 - **A value imported into a `CALL { WITH x ... }` or `CALL (x) { ... }` is a value.** `UNWIND [1, 2] AS x CALL { WITH x
 RETURN x * 10 AS y } RETURN x, y` failed with SQLCODE -29, because an `UNWIND` variable read as a node's `node_id`.
+
+**Added: Cypher OPTIONAL CALL, parenthesised path patterns and names from a row**
+
+- **`OPTIONAL CALL`** keeps a row the call gives nothing for, its columns null: `MATCH (a:Person) OPTIONAL CALL (a)
+{ MATCH (a)-[:KNOWS]->(b) RETURN b.name AS friend } RETURN a.name, friend`. A person with no friend answers `null`;
+  4.7.2 dropped the row, as a plain `CALL` does. `OPTIONAL CALL ivg.neighbors('x') YIELD neighbor` keeps the row
+  when the procedure yields nothing, and opening a query it answers one row of nulls. A `WHERE` inside the braces
+  filters the call, not the outer row.
 
 ### v4.7.2 (2026-11-29)
 

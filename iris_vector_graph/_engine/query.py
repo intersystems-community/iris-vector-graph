@@ -1456,6 +1456,8 @@ def _handler_may_answer(parsed) -> bool:
     from iris_vector_graph.cypher import ast as _ast
 
     name = parsed.procedure_call.procedure_name.lower()
+    if parsed.procedure_call.optional:
+        return False  # `OPTIONAL CALL`: a handler has no null row to answer with; the translator reads the call
     if name in _TRANSLATED_PROCEDURES and parsed.procedure_call.yield_where is not None:
         # `YIELD ... WHERE`: the translator's WITH filters the rows (4.7.0 row 33); another handler's rows go through
         # cypher.row_where (_execute_parsed)
@@ -2079,7 +2081,7 @@ class QueryMixin:
                     if names is not None:
                         result = _project_onto_names(result, parsed.procedure_call, names)
                     return _apply_handler_tail(result, parsed, parameters)
-            elif parsed.procedure_call.procedure_name.lower() in GDS_ANSWERED:
+            elif parsed.procedure_call.procedure_name.lower() in GDS_ANSWERED and not parsed.procedure_call.optional:
                 # nothing else answers a gds.* call: the translator would answer it with no rows (R174)
                 name = parsed.procedure_call.procedure_name
                 raise ValueError(

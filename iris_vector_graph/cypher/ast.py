@@ -413,6 +413,8 @@ class SubqueryCall:
     # (`_lower_scoped_calls`) checks them against the variables in scope and turns the call into the unscoped form.
     scoped: bool = False
     import_all: bool = False
+    # `OPTIONAL CALL { ... }` (4.8.0): an outer row the subquery gives no row for stays, the subquery's columns null
+    optional: bool = False
 
 
 @dataclass(slots=True)
@@ -461,6 +463,8 @@ class CypherProcedureCall:
     # `YIELD a, b WHERE <cond>` (4.7.0 row 33): the filter on the yielded rows. The translator reads it as a WITH of the
     # yielded names (translator.yield_where_as_with), an engine handler's rows go through cypher.row_where.
     yield_where: Optional["WhereClause"] = None
+    # `OPTIONAL CALL proc(...)` (4.8.0): a row the call gives nothing for stays, the yielded columns null
+    optional: bool = False
 
 
 @dataclass(slots=True)

@@ -2415,6 +2415,11 @@ def translate_procedure_call(proc: ast.CypherProcedureCall, context: Translation
     """
     _SYSTEM_PROC_PREFIXES = ("db.", "dbms.", "apoc.", "gds.")
     name = proc.procedure_name
+    if proc.optional and any(name.lower().startswith(p) for p in _SYSTEM_PROC_PREFIXES):
+        raise SyntaxError(
+            f"UnsupportedFeature: OPTIONAL CALL {name}(...): a db., dbms., apoc. or gds. procedure is answered by the "
+            "engine, not joined into the statement, so there is no row to keep; call it without OPTIONAL"
+        )
     if any(name.lower().startswith(p) for p in _SYSTEM_PROC_PREFIXES):
         context.system_procedure_call = proc
         return
@@ -2518,7 +2523,9 @@ def _isolate_call(proc, context, before: dict, renames: dict, joined: bool) -> N
         cte = getattr(context, "result_stage", None) or names[0]
         if cte not in context.from_clauses and f"CROSS JOIN {cte}" not in context.join_clauses:
             if context.from_clauses:
-                context.join_clauses.append(f"CROSS JOIN {cte}")
+                # `OPTIONAL CALL`: a row the call gives nothing for stays, the yielded columns null
+                kind = "LEFT OUTER JOIN" if proc.optional else "CROSS JOIN"
+                context.join_clauses.append(f"{kind} {cte}" + (" ON 1 = 1" if proc.optional else ""))
             else:
                 context.from_clauses.append(cte)
 
@@ -5463,7 +5470,13 @@ def _tts_process_parts(cypher_query, context, metadata):
                 cte_name = getattr(context, "result_stage", None) or (
                     context.stages[0].split(" AS ")[0].strip() if context.stages else "VecSearch"
                 )
-                context.from_clauses.append(cte_name)
+                if cypher_query.procedure_call.optional:
+                    # `OPTIONAL CALL proc() ...` opening the query: one row, the yielded columns null when the call
+                    # is empty
+                    context.from_clauses.append("(SELECT 1 AS _ivg_one) _ivg_opt")
+                    context.join_clauses.append(f"LEFT OUTER JOIN {cte_name} ON 1 = 1")
+                else:
+                    context.from_clauses.append(cte_name)
 
     # A part consumed by an earlier part's UNWIND chain (see
     # _part_chains_from_unwind_var) has already run once per row of that
@@ -7801,7 +7814,8 @@ def _inline_plain_subqueries(cypher_query):
         if not plain:
             out.extend(part.clauses[i:])
             break
-        out.extend(body)
+        # `OPTIONAL CALL { ... }` of the same body is OPTIONAL MATCH: an outer row it matches nothing from stays
+        out.extend([_dc.replace(b, optional=True) if c.optional and isinstance(b, ast.MatchClause) else b for b in body])
         bound |= inner_vars
         changed = True
     if not changed:
@@ -16000,6 +16014,14 @@ def _subquery_correlated_lateral(subquery, inner, context, metadata):
             elif isinstance(clause, ast.WhereClause):
                 translate_where_clause(clause, child_ctx_lateral)
     translate_return_clause(inner.return_clause, child_ctx_lateral)
+    if subquery.optional:
+        # IRIS fails to compile an EXISTS inside a LEFT JOIN LATERAL (<UNDEFINED>flattenExists in %qaqpre). The
+        # structural guards (a property's key exists) are only a plan hint: the property's own join, null when the key
+        # is missing, makes the same rows fail the predicate that reads it.
+        guard = f"EXISTS (SELECT 1 FROM {_table('rdf_props')} _sg"
+        child_ctx_lateral.where_conditions = [
+            c for c in child_ctx_lateral.where_conditions if not c.startswith(guard)
+        ]
     if not child_ctx_lateral.from_clauses and child_ctx_lateral.join_clauses:
         first_jc = child_ctx_lateral.join_clauses[0]
         for prefix in ("CROSS JOIN ", "LEFT OUTER JOIN ", "JOIN "):
@@ -16028,7 +16050,11 @@ def _subquery_correlated_lateral(subquery, inner, context, metadata):
         inner_sql_parts_lat.append(f"WHERE {' AND '.join(child_ctx_lateral.where_conditions)}")
     inner_sql = "\n".join(inner_sql_parts_lat)
     lat_alias = context.next_alias("lat")
-    context.join_clauses.append(f"CROSS JOIN LATERAL (\n{inner_sql}\n) {lat_alias}")
+    if subquery.optional:
+        # `OPTIONAL CALL { ... }`: an outer row the subquery gives no row for stays, its columns null
+        context.join_clauses.append(f"LEFT OUTER JOIN LATERAL (\n{inner_sql}\n) {lat_alias} ON 1 = 1")
+    else:
+        context.join_clauses.append(f"CROSS JOIN LATERAL (\n{inner_sql}\n) {lat_alias}")
     for item in inner.return_clause.items:
         col_alias = item.alias
         if col_alias is None:
@@ -16100,7 +16126,12 @@ def _subquery_uncorrelated(subquery, inner, context, metadata):
     context.all_stage_params.extend(inner_params)
     context.stages.append(f"{cte_name} AS (\n{inner_sql}\n)")
 
-    if not context.from_clauses:
+    if subquery.optional:
+        # `OPTIONAL CALL { ... }`: an outer row (or the one row of a query that has none) stays when it gives nothing
+        if not context.from_clauses:
+            context.from_clauses.append("(SELECT 1 AS _ivg_one) _ivg_opt")
+        context.join_clauses.append(f"LEFT OUTER JOIN {cte_name} ON 1 = 1")
+    elif not context.from_clauses:
         context.from_clauses.append(cte_name)
     else:
         context.join_clauses.append(f"CROSS JOIN {cte_name}")
@@ -16162,6 +16193,12 @@ def translate_subquery_call(subquery: ast.SubqueryCall, context: TranslationCont
     is_correlated = len(subquery.import_variables) > 0
     if is_correlated:
         _subquery_correlated(subquery, inner, context, metadata)
+    elif subquery.optional and inner.return_clause and not any(
+        isinstance(c, ast.UnwindClause) for part in inner.query_parts for c in part.clauses
+    ):
+        # `OPTIONAL CALL { MATCH ... RETURN ... }` with no import: a LEFT JOIN of a CTE beside the outer rows' EXISTS
+        # guards fails to compile in IRIS (<UNDEFINED>flattenExists in %qaqpre), so it is the lateral form
+        _subquery_correlated_lateral(subquery, inner, context, metadata)
     else:
         _subquery_uncorrelated(subquery, inner, context, metadata)
 

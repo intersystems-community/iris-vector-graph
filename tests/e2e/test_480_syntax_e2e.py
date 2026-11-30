@@ -316,7 +316,7 @@ def test_a_foreach_variable_is_each_element_in_a_set_value(engs, route):
 @pytest.mark.parametrize("route", ns463.ROUTES)
 @pytest.mark.parametrize("q, message", [
     ("RETURN a.b.c(1) AS v", "UnsupportedFunction: a.b.c"),
-    ("OPTIONAL CALL db.labels() YIELD label RETURN label", "UnsupportedFeature: OPTIONAL CALL of a procedure"),
+    ("OPTIONAL CALL db.labels() YIELD label RETURN label", "UnsupportedFeature: OPTIONAL CALL db.labels"),
 ])
 def test_a_form_ivg_cannot_answer_is_refused_by_name(engs, route, q, message):
     with pytest.raises(Exception, match=message):

@@ -634,9 +634,10 @@ def test_a_foreach_variable_is_still_undefined_outside_its_body():
     "OPTIONAL CALL db.labels() YIELD label RETURN label",
     "MATCH (a) OPTIONAL CALL db.labels() YIELD label RETURN label",
 ])
-def test_optional_call_of_a_procedure_is_a_named_refusal(q):
-    with pytest.raises(CypherParseError, match="UnsupportedFeature: OPTIONAL CALL of a procedure"):
-        parse_query(q)
+def test_optional_call_of_an_engine_procedure_is_a_named_refusal(q):
+    # an IVG procedure's OPTIONAL CALL is taken (tests/unit/test_480_cypher_paths.py); the engine's db.* is not joined
+    with pytest.raises(SyntaxError, match="UnsupportedFeature: OPTIONAL CALL db.labels"):
+        _translate(q)
 
 
 def test_optional_before_a_call_subquery_is_still_taken():
