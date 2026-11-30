@@ -112,20 +112,6 @@
   "note": ""
  },
  {
-  "id": "pattern-comprehension-two-hops-after-with",
-  "kind": "root-cause",
-  "classification": "unknown-variable-or-type-conflict",
-  "rank": 15,
-  "stage": "TRANS",
-  "message": "Undefined variable: \\w+",
-  "query": "\\[\\(\\w*\\)[^\\]|]*\\)\\s*-.*\\|",
-  "tier": null,
-  "ext": false,
-  "title": "A two-hop pattern comprehension after a WITH cannot see the second-hop variable: `WITH n RETURN [(n)-->(k)-->(j) | j.a]`",
-  "witness": "MATCH (n) WITH n RETURN [(n)-->(k)-->(j) | j.a]",
-  "note": ""
- },
- {
   "id": "pattern-comprehension-bound-to-path",
   "kind": "root-cause",
   "classification": "unknown-variable-or-type-conflict",
@@ -221,20 +207,6 @@
   "ext": false,
   "title": "WITH c ORDER BY $p: the parameter read as a variable name",
   "witness": "MATCH (c:L) WITH c ORDER BY $pint RETURN c",
-  "note": ""
- },
- {
-  "id": "pattern-comprehension-free-start",
-  "kind": "root-cause",
-  "classification": "unknown-variable-or-type-conflict",
-  "rank": 35,
-  "stage": "TRANS",
-  "message": "Undefined variable: \\w+",
-  "query": "\\[\\((\\w+|`[^`]+`)\\)-[^\\]|]*WHERE",
-  "tier": null,
-  "ext": false,
-  "title": "A pattern comprehension that starts at a name bound nowhere and filters on an outer variable",
-  "witness": "MATCH (n) RETURN [(a)-->(m) WHERE a = n | m.a]",
   "note": ""
  },
  {
@@ -429,7 +401,7 @@
   "query": "\\[\\w+ = \\(|\\[\\(\\w+\\)-[^\\]|]*WHERE",
   "tier": null,
   "ext": true,
-  "title": "A reserved word as the path variable or the free start of a pattern comprehension (the same cause as pattern-comprehension-bound-to-path and pattern-comprehension-free-start)",
+  "title": "A reserved word as the path variable or the free start of a pattern comprehension (the same cause as pattern-comprehension-bound-to-path)",
   "witness": "MATCH (n) RETURN [any = (n)-->(m) | length(any)]",
   "note": ""
  },

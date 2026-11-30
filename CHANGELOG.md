@@ -669,6 +669,38 @@ MATCH (a)-[:R]->(q) RETURN count(q) AS deg } RETURN a.id, deg` answered the colu
 - **A value imported into a `CALL { WITH x ... }` or `CALL (x) { ... }` is a value.** `UNWIND [1, 2] AS x CALL { WITH x
 RETURN x * 10 AS y } RETURN x, y` failed with SQLCODE -29, because an `UNWIND` variable read as a node's `node_id`.
 
+**Fixed: Cypher MERGE actions, `UNWIND ... MERGE` and pattern comprehensions**
+
+- **A pattern comprehension reads a variable bound outside it.** `MATCH (a:L) WITH a RETURN a.id, [(a)-[:R]->(b) WHERE
+b.x > a.x | b.id]` failed with SQLCODE -29 (`Stage1.node_id`), as did `WITH a, a.x AS ax RETURN [(a)-[:R]->(b) WHERE
+b.x > ax | b.id]` and a node an `UNWIND` of a collected list held; `UNWIND [1, 5] AS t MATCH (a:L {id: 'a'}) RETURN
+[(a)-[:R]->(b) WHERE b.x > t | b.id]` and `MATCH (a:L), (z:L {id: 'f'}) RETURN [(a)-[:R]->(b) WHERE b.x > z.x - 3 |
+b.id]` raised `Undefined variable: t` and `z`. The comprehension's own `MATCH` now sees the variables of the statement
+  around it (a WITH column, an UNWIND variable, another matched node) and nothing leaks out: a variable only the
+  comprehension binds (`b` after `[(a)-->(b) | b.id]`) is still `Undefined variable` in a later RETURN, WITH, WHERE or
+  ORDER BY.
+- **Two pattern comprehensions added concatenate.** `RETURN [(a)-[:R]->(b) | b.id] + [(a)<-[:R]-(b) | b.id]` answered
+  the number 0 (the sum of two JSON texts), and `['y'] + [(a)<--(b) | b.id]` the same; `size()` of it raised SQLCODE
+  -149. They answer the joined list.
+- **`MERGE ... ON MATCH SET` / `ON CREATE SET` read the merged node through a function.** `MERGE (n:L {k: $k}) ON MATCH
+SET n.c = coalesce(n.c, 0) + 1` failed with SQLCODE -23 and wrote nothing. So did `n.x = coalesce(n.x, n.y)`, a
+  `CASE WHEN n.y > 3 THEN 'big' ELSE 'small' END`, `size(toString(n.c))`, a node matched by label only (`MERGE (n:L) ON
+MATCH SET n.x = coalesce(n.c, 0) + 100`, which now updates every match) and `ON CREATE SET n.c = 3, n.x =
+coalesce(n.c, 0) + 1`, which reads the property just created. The value is read from the node's own row in the
+  write, as `MATCH ... SET` reads it. A relationship's own value works the same way: `MERGE (a)-[r:R]->(b) ON MATCH SET
+r.count = coalesce(r.count, 0) + 1` failed with SQLCODE -23. `SET r.k = <value that is null>` removes the key, as it
+  does on a node. `ON CREATE SET` on a relationship still also writes an edge the MERGE matched (see known issues).
+- **`UNWIND ... MERGE ... WITH m, row` writes what a loop of single rows writes.** `UNWIND $rows AS row MERGE (m:L
+{id: row.id}) WITH m, row SET m.q = row.t` failed with SQLCODE -23 ("Label 'U3' is not listed among the applicable
+  tables") and wrote nothing, as did a MATCH or CREATE after the WITH and `... WITH m RETURN count(*)`. A list the
+  statement holds (a literal, a parameter or a `range()` of literals) now runs one row at a time inside the
+  statement's one transaction, each row seeing what the rows before it wrote, and a failing row rolls the whole
+  statement back.
+- **A comprehension listed by a comprehension holds lists.** `[(a)-[:R]->(b) | [(b)-[:R]->(c) | c.id]]` answered
+  `['["f"]', '[]']`, JSON text as strings; it answers `[['f'], []]`.
+- **`reduce()` over a comprehension that lists nothing answers its start.** `reduce(s = 0, v IN [(a)-[:R]->(b) | b.x] |
+s + v)` of a node with no neighbours answered null (the sum of no rows); it answers 0.
+
 ### v4.7.2 (2026-11-29)
 
 Fixes wrong answers, failed writes and setup refusals in 4.7.1, and makes Bolt transactions, the ledger's `verify()`,

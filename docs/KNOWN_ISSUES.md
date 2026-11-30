@@ -97,16 +97,19 @@ s * 2` raise `UndefinedVariable: Variable 's' not defined` and write nothing. Th
 - **Workaround:** write the value itself, or a parameter: `MATCH (c)-[q:T]->(d) SET q.v = c.k` or `SET q.v = $s * 2`.
 - **Check:** `MATCH ()-[q:T]->() RETURN q.v`.
 
-### `UNWIND ... MERGE ... WITH m, row` fails with SQLCODE -23
+### `UNWIND ... MERGE ... WITH m, i` of a list the statement does not hold
 
-- **Symptom:** `UNWIND $rows AS row MERGE (m:L {id: row.id}) WITH m, row SET m.q = row.t` fails with "Label 'U3' is
-  not listed among the applicable tables" and writes nothing: the stage the WITH builds names the UNWIND's alias but
-  does not select from it. `WITH m` alone, and `UNWIND ... MATCH ... WITH m, row`, work.
-- **Cause:** the MERGE's pattern replaces the FROM the UNWIND added.
+- **Symptom:** `UNWIND $rows AS row MERGE (m:L {id: row.id}) WITH m, row SET m.q = row.t` (a parameter or a literal
+  list) and `UNWIND range(1, 3) AS i MERGE (m:L {k: i}) WITH m, i SET m.q = i * 2` work from 4.8.0. A list computed
+  from the graph or the parameters does not: `UNWIND range(1, $n) AS i MERGE ... WITH m, i SET ...` fails with SQLCODE
+  -23, and `MATCH (s:S) WITH collect(s.k) AS ks UNWIND ks AS i MERGE (m:L {k: i}) WITH m, i SET m.q = i * 2` writes the
+  node but leaves `q` null.
+- **Cause:** only a list held in the statement is run one row at a time; the static statements still lose the unwound
+  value at the WITH after a MERGE.
 - **Versions:** all.
-- **Workaround:** do not carry the unwound value past a MERGE: `UNWIND $rows AS row MERGE (m:L {id: row.id})`, then a
-  second statement `UNWIND $rows AS row MATCH (m:L {id: row.id}) WITH m, row SET m.q = row.t`.
-- **Check:** `MATCH (m:L) RETURN m.q`.
+- **Workaround:** compute the list first and pass it as a parameter: `UNWIND $ids AS i MERGE (m:L {k: i}) WITH m, i SET
+m.q = i * 2`.
+- **Check:** `MATCH (m:L) RETURN m.k, m.q`.
 
 ### A procedure's argument cannot read a variable, and a system procedure cannot follow another clause
 
@@ -171,16 +174,24 @@ RETURN reduce(s = 0, x IN l | s + x)` answers the integer `1` (the float is `1.0
 
 ### Some `MERGE ... ON CREATE SET` / `ON MATCH SET` values are refused
 
-- **Symptom:** a value `MATCH ... SET` cannot compute from the merged node, such as `ON MATCH SET n.s = size(n.id)`,
-  fails with SQLCODE -23 ("Label 'N0' is not listed among the applicable tables") and writes nothing. In a pattern
-  MERGE, `MATCH (a) MERGE (a)-[:R]->(b {id: 'e'}) ON CREATE SET a.c = a.count + 1` answers
+- **Symptom:** in a pattern MERGE, `MATCH (a) MERGE (a)-[:R]->(b {id: 'e'}) ON CREATE SET a.c = a.count + 1` answers
   `<ARGUMENT ERROR> Unsupported argument type`. A relationship's value read from another variable
   (`ON MATCH SET r.w = a.count + 1`) raises `SyntaxError`. `ON MATCH SET n.v = 1 / 0` raises -149 on a node the MERGE
-  creates, though ON MATCH does not fire there.
-- **Versions:** 4.6.5 and 4.7.0 (4.7.0 fixed arithmetic of the merged node's own properties, literals and parameters,
-  and values read from another node; the rest is planned for 4.7.1).
+  creates, though ON MATCH does not fire there. A value that reads the merged node itself (`ON MATCH SET n.c =
+coalesce(n.c, 0) + 1`, `CASE`, `size(n.id)`), or the merged relationship's own property, works from 4.8.0.
+- **Versions:** 4.6.5 to 4.7.2.
 - **Workaround:** a `SET` after the `MERGE`, which computes the value on every path:
   `MERGE (n:L {id: $id}) SET n.s = size(n.id)`; for the matched case only, a second `MATCH ... SET`.
+
+### `MERGE (a)-[r:R]->(b) ON CREATE SET r.p = v` also writes a relationship the MERGE matched
+
+- **Symptom:** `MERGE (a)-[r:R]->(b) ON CREATE SET r.count = 1` on a pair already joined by `R {count: 5}` leaves
+  `count` at 1; ON CREATE must change only an edge the MERGE made. With `ON MATCH SET r.count = r.count + 1` beside it,
+  every run writes 1 and the count never grows.
+- **Versions:** all.
+- **Workaround:** create the edge only where none exists, with its property: `MATCH (a), (b) WHERE NOT (a)-[:R]->(b)
+CREATE (a)-[:R {count: 1}]->(b)`, and count up with a separate `MERGE ... ON MATCH SET`.
+- **Check:** `MATCH ()-[r:R]->() RETURN r.count`.
 
 ### `SET n.p = null` leaves `p` in `keys(n)`, and `properties(n)` answers `''` for it
 

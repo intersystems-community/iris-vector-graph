@@ -13868,6 +13868,65 @@ def _is_computed_list_literal(expr, context) -> bool:
     return _constant_value(_extract_literal_value(expr), context) is _NOT_CONSTANT
 
 
+def _own_relationship_of(e, context) -> Optional[str]:
+    """The one relationship variable whose properties `e` reads, when it reads those and literals or parameters only."""
+    names = {n.variable for n in _walk_expr_nodes(e) if isinstance(n, ast.PropertyReference)}
+    if len(names) != 1 or not names <= context.rel_variables:
+        return None
+    (name,) = names
+    return name if _reads_only_properties(e, context, lambda v: v == name) else None
+
+
+def _own_edge_value_sql(e, context, rel_var) -> tuple:
+    """`(sql, params)` of value `e`, which reads only properties of relationship `rel_var`, as a scalar subquery over the
+    edge's own row, for the UPDATE of rdf_edges that writes it. The RETURN translation names the MATCH's alias for the
+    edge (`e6.qualifiers`), which that UPDATE does not have (SQLCODE -23)."""
+    alias = "e_oe"
+    kept = (context.variable_aliases.get(rel_var), len(context.select_params), len(context.where_params))
+    context.variable_aliases[rel_var] = alias
+    try:
+        value_sql = translate_expression(e, context, segment="select")
+    finally:
+        context.variable_aliases[rel_var] = kept[0]
+    params = context.select_params[kept[1]:] + context.where_params[kept[2]:]
+    del context.select_params[kept[1]:], context.where_params[kept[2]:]
+    return f"(SELECT {value_sql} FROM {_table('rdf_edges')} {alias} WHERE {alias}.%ID = {_table('rdf_edges')}.%ID)", params
+
+
+def _own_row_value_sql(e, context, var) -> tuple:
+    """`(sql, params)` of ON CREATE / ON MATCH value `e`, which reads only properties of the merged node `var`, as a
+    scalar subquery over that node's `nodes` row: the UPDATE and INSERT of rdf_props write `_SET_ROW` for the row's id.
+
+    The value is the RETURN translation's (a function, CASE, coalesce, a comparison), which names the MATCH's alias for
+    the node; a MERGE has none, and the write failed with SQLCODE -23 (`ON MATCH SET n.c = coalesce(n.c, 0) + 1`). The
+    node is read through an alias of the subquery's own, so a property read can be told from the row being written."""
+    alias = "_ov"
+    kept = (context.variable_aliases.get(var), len(context.join_clauses), len(context.join_params),
+            len(context.select_params), len(context.where_params))
+    context.variable_aliases[var] = alias
+    try:
+        value_sql = translate_expression(e, context, segment="select")
+    finally:
+        if kept[0] is None:
+            context.variable_aliases.pop(var, None)
+        else:
+            context.variable_aliases[var] = kept[0]
+    joins, join_params = context.join_clauses[kept[1]:], context.join_params[kept[2]:]
+    params = context.select_params[kept[3]:] + context.where_params[kept[4]:]
+    del context.join_clauses[kept[1]:], context.join_params[kept[2]:]
+    del context.select_params[kept[3]:], context.where_params[kept[4]:]
+    # a bare `SELECT val FROM rdf_props` is rewritten by the INSERT branch of _set_node_prop_dml (it reads ` val ` as the
+    # written row's own value): give the table an alias of its own
+    value_sql = re.sub(
+        r'\(SELECT val FROM (\S*rdf_props) WHERE s = ', r'(SELECT _pv.val FROM \1 _pv WHERE _pv.s = ', value_sql
+    )
+    sql = (
+        f"(SELECT {value_sql} FROM {_table('nodes')} {alias}" + "".join(f" {j}" for j in joins)
+        + f" WHERE {alias}.node_id = {_SET_ROW} AND {alias}.graph_id = {_SET_GRAPH})"
+    )
+    return sql, params + join_params
+
+
 def _translate_set_value(expr, context, target_prop: str) -> tuple:
     """Translate a SET clause value expression for use in an UPDATE SET clause.
 
@@ -14197,6 +14256,14 @@ def _translate_set_value(expr, context, target_prop: str) -> tuple:
             return store(convert(arg_sql)), arg_params * convert("\0").count("\0")
 
         target = getattr(context, "_set_target", None)
+        if target is None:
+            own_rel = _own_relationship_of(e, context)
+            if own_rel is not None:
+                # `SET r.c = coalesce(r.c, 0) + 1`, `CASE WHEN r.c > 1 ...`: the edge's own value, read in the write
+                return _own_edge_value_sql(e, context, own_rel)
+        if target is not None and not target[1] and _reads_only_own_node(e, target[0], context):
+            # a MERGE action's value that reads the merged node through a function, CASE or coalesce
+            return _own_row_value_sql(e, context, target[0])
         if target is not None and target[1]:
             # a node's value the UPDATE cannot compute (a function, CASE, reduce, labels(n), ...): each node's own row's
             # value, read ahead of the writes (4.7.0 row 35b; the regular translation below named the MATCH's alias)
@@ -14793,8 +14860,16 @@ def _qualifier_write_sql(json_sql, k, translated, expr_json_sql=None, as_json=Fa
     adapted_sql = val_sql.replace("CAST(val AS NUMERIC)", f"CAST({edge_val} AS DOUBLE)").replace(
         "CAST(val AS VARCHAR(3641144))", edge_val
     )
+    base = expr_json_sql or json_sql
+    if "?" not in base and "?" not in json_sql:
+        # a value that is null removes the key, as SET r.k = null does: IVGJSONSET stored '' for it
+        return (
+            f"CASE WHEN ({adapted_sql}) IS NULL THEN {_fn('CypherFn_IVGJSONREMOVE')}({json_sql}, ?) "
+            f"ELSE {_fn('CypherFn_IVGJSONSET')}({base}, ?, CAST(({adapted_sql}) AS VARCHAR(256))) END",
+            list(val_params) + [k, k] + list(val_params),
+        )
     return (
-        f"{_fn('CypherFn_IVGJSONSET')}({expr_json_sql or json_sql}, ?, CAST(({adapted_sql}) AS VARCHAR(256)))",
+        f"{_fn('CypherFn_IVGJSONSET')}({base}, ?, CAST(({adapted_sql}) AS VARCHAR(256)))",
         [k] + list(val_params),
     )
 
@@ -20958,6 +21033,12 @@ def _sql_arg(v) -> str:
 _MPT_JSON_NULL_MARK = '"\\u0001"'
 
 
+def _is_comprehension(expr) -> bool:
+    """A list comprehension or a pattern comprehension: its value is a list, so a list it is an element of holds it as
+    JSON, not as a quoted string (`[(a)-->(b) | [(b)-->(c) | c.id]]` listed '["f"]')."""
+    return isinstance(expr, (ast.PatternComprehension, ast.ListComprehension))
+
+
 def _pattern_comprehension_needs_match(expr, context) -> bool:
     """Whether `[pattern WHERE .. | ..]` says more than the single-hop reader below translates (types, direction, the
     far node's labels, bound nodes): a WHERE, a property map, a variable-length or second hop, a labelled or unbound
@@ -20979,7 +21060,11 @@ def _pattern_comprehension_match(expr, context) -> Optional[str]:
     reader keeps it. Everything is inlined (no bind), so the subquery sits in any segment."""
     pat = expr.pattern
     names = {n.variable for n in pat.nodes if n.variable} | {r.variable for r in pat.relationships if r.variable}
-    child = TranslationContext()
+    # The subquery sees the variables bound outside it (a WITH column, an UNWIND variable, another MATCH's node), as the
+    # statement around it does: it was given only the pattern's own bound names, so `WHERE b.x > t` of an UNWIND
+    # variable `t` or `z.x` of another node raised "Undefined variable", and a node a WITH stage carried (`WITH a RETURN
+    # [(a)-->(b) WHERE ... | b.id]`) named `Stage1.node_id` (SQLCODE -29). The pattern's own new names stay inside.
+    child = TranslationContext(parent=context)
     child.input_params = context.input_params
     child._alias_counter = context._alias_counter
     child._engine = getattr(context, "_engine", None)
@@ -20987,9 +21072,10 @@ def _pattern_comprehension_match(expr, context) -> Optional[str]:
     child.add_join_param = child.add_where_param = child.add_select_param = _subquery_lateral_inline_param
     for name in names & set(context.variable_aliases):
         alias = context.variable_aliases[name]
-        if not re.fullmatch(r"n\d+", alias or "") or name in context.scalar_variables:
+        if name in context.scalar_variables and name not in getattr(context, "collected_node_variables", set()):
+            return None  # a pattern node that is a plain value (an UNWIND of numbers), not a node: the single-hop reader
+        if not alias:
             return None
-        child.variable_aliases[name] = alias
     path_var = getattr(expr, "path_variable", None)
     named = [ast.NamedPath(variable=path_var, pattern=pat)] if path_var else []
     translate_match_clause(ast.MatchClause(patterns=[pat], named_paths=named), child, QueryMetadata())
@@ -21009,7 +21095,7 @@ def _pattern_comprehension_match(expr, context) -> Optional[str]:
     if _is_property_read(projection):
         # a missing property is a null element, which JSON_ARRAYAGG drops: a $Char(1) marker turned into null
         agg = f"REPLACE(JSON_ARRAYAGG(COALESCE({proj_sql}, CHAR(1))), '{_MPT_JSON_NULL_MARK}', 'null')"
-    elem_text = _list_element_text(projection, proj_sql)
+    elem_text = _list_element_text(projection, proj_sql, child if _is_comprehension(projection) else None)
     if elem_text is not None:
         agg = f"('[' || LIST({elem_text}) || ']')"
     froms, joins, wheres = list(child.from_clauses), list(child.join_clauses), list(child.where_conditions)
@@ -21058,6 +21144,8 @@ def _expr_pattern_comprehension(expr, context, segment):
         n_alias = context.variable_aliases[var]
         if var in context.scalar_variables and var not in context.collected_node_variables:
             return f"{n_alias}.{_safe_alias(var)}"
+        if n_alias in {st.split(" AS ")[0].strip() for st in getattr(context, "stages", [])}:
+            return f"{n_alias}.{_safe_alias(var)}"  # a node a WITH carried is its stage's column, not a `node_id`
         return f"{n_alias}.node_id"
 
     src_id = None
@@ -21175,7 +21263,7 @@ def _expr_pattern_comprehension(expr, context, segment):
             f"REPLACE(JSON_ARRAYAGG(COALESCE({proj_sql}, CHAR(1))), "
             f"'{_MPT_JSON_NULL_MARK}', 'null')"
         )
-    _elem_text = _list_element_text(expr.projection, proj_sql)
+    _elem_text = _list_element_text(expr.projection, proj_sql, context if _is_comprehension(expr.projection) else None)
     if _elem_text is not None:
         agg_sql = f"('[' || LIST({_elem_text}) || ']')"  # a relationship's property typed, as in a list (R253)
 
@@ -21623,6 +21711,8 @@ def _expr_arith(expr, context, segment):
                 )
             ):
                 return True
+            if _is_comprehension(arg):
+                return True  # `[(a)-->(b) | b.id] + [(a)<--(b) | b.id]` was the sum of two JSON texts, 0
             # __arith_+ that returns a list (recursively check)
             if isinstance(arg, ast.FunctionCall) and arg.function_name == "__arith_+":
                 if any(_is_list(a) for a in arg.arguments):
@@ -23530,10 +23620,12 @@ def _expr_reduce(expr, context, segment):
     _unshadow(context, expr.variable, _shadowed)
     _unshadow(context, acc, _shadowed_acc)
     init_sql = translate_expression(expr.init, context, segment=segment)
-    return (
-        f"({init_sql} + (SELECT SUM({body_sql}) FROM "
-        f"JSON_TABLE({source_sql}, '$[*]' COLUMNS({var} VARCHAR(32767) PATH '$')) {alias}))"
-    )
+    total = f"(SELECT SUM({body_sql}) FROM JSON_TABLE({source_sql}, '$[*]' COLUMNS({var} VARCHAR(32767) PATH '$')) {alias})"
+    if _is_comprehension(expr.source):
+        # a comprehension is a list, empty or not, never null: SUM of no rows is NULL, which made the sum of nothing null
+        # (`reduce(s = 0, v IN [(a)-->(b) | b.x] | s + v)` of a node with no neighbours) where openCypher answers its start
+        total = f"COALESCE({total}, 0)"
+    return f"({init_sql} + {total})"
 
 
 def _static_value_kind(e) -> Optional[str]:
