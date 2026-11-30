@@ -35,15 +35,16 @@ def test_isnan_no_args():
 
 
 def test_isnan_with_arg():
-    """isnan(x) returns a CASE WHEN NaN check."""
+    """isnan(x) is null for null, 0 where x equals itself and 1 where it does not (NaN: the one value that is not equal to
+    itself; 4.8.0: `x = NaN` was never true)."""
     sql = tr("MATCH (n) RETURN isNaN(n.val) AS r")
-    assert "NaN" in sql or "nan" in sql.lower()
+    assert "IS NULL THEN NULL" in sql and "THEN 0 ELSE 1" in sql
 
 
 def test_isinfinite_no_args():
-    """isInfinite() with no args returns 0."""
-    sql = tr("RETURN isInfinite() AS r")
-    assert "0" in sql
+    """4.8.0: isInfinite() takes one argument; with none it answered 0."""
+    with pytest.raises(Exception, match="InvalidNumberOfArguments: isInfinite\\(\\) takes 1 argument, got 0"):
+        tr("RETURN isInfinite() AS r")
 
 
 def test_isinfinite_with_arg():

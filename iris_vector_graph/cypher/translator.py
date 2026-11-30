@@ -30,6 +30,7 @@ from iris_vector_graph.schema import guard_from
 from iris_vector_graph.schema_name import DEFAULT_SCHEMA as _DEFAULT_SCHEMA
 
 from . import ast
+from .function_catalog import REFUSED as _FN_REFUSED, refusal_message as _fn_refusal_message
 from .parser import CypherParseError
 
 logger = logging.getLogger(__name__)
@@ -22045,6 +22046,8 @@ def _null_for_null_list(sql, source_sql, source) -> str:
 
 
 def _expr_list_predicate(expr, context, segment):
+    if isinstance(expr.source, ast.Literal) and expr.source.value is None:
+        return "NULL"  # all/any/none/single over null is null, as the manual says (4.8.0: true or false)
     sources = context.__dict__.setdefault("_list_sources", [])
     depth = len(sources)
     sql = _list_predicate_sql(expr, context, segment)
@@ -23738,7 +23741,10 @@ def _is_value_parameter(e, context) -> bool:
 
 #: Functions whose value is a list whatever their arguments (`tail` of a list only, anything else is a TypeError;
 #: `reverse` only of a list, below).
-_LIST_VALUED_FNS = frozenset({"keys", "labels", "nodes", "relationships", "range", "split", "tail"})
+_LIST_VALUED_FNS = frozenset(
+    {"keys", "labels", "nodes", "relationships", "range", "split", "tail"}
+    | {"tointegerlist", "tofloatlist", "tobooleanlist", "tostringlist"}
+)
 
 
 def _container_kind(e, context) -> Optional[str]:
@@ -23797,7 +23803,9 @@ def _container_kind(e, context) -> Optional[str]:
     return None
 
 
-_BOOL_VALUED_FUNCS = frozenset({"exists", "toboolean", "tobooleanornull", "isempty", "__is_typed__"})
+_BOOL_VALUED_FUNCS = frozenset(
+    {"exists", "toboolean", "tobooleanornull", "isempty", "isnan", "isinfinite", "__is_typed__"}
+)
 
 
 def _is_map_access_valued(e, context) -> bool:
@@ -28860,14 +28868,21 @@ def _statement_now(fn, context):
 
 
 def _scalar_numeric_and_datetime(fn, args, args_exprs, context):
-    if fn == "isnan":
+    if fn in ("isnan", "isinfinite"):
+        # 4.8.0: null in, null out; 1 or 0, which the column reads as the boolean. NaN is the one value that is not equal
+        # to itself, so `x = x` is its test (`x = NaN` was never true). An argument that holds a parameter marker is
+        # named once, in a derived table: written three times it would take three parameters for one.
         if not args:
-            return "0"
-        return f"CASE WHEN {args[0]} = CAST('NaN' AS DOUBLE) THEN 1 ELSE 0 END"
-    if fn == "isinfinite":
-        if not args:
-            return "0"
-        return f"CASE WHEN {args[0]} = CAST('Infinity' AS DOUBLE) OR {args[0]} = CAST('-Infinity' AS DOUBLE) THEN 1 ELSE 0 END"
+            return "NULL"
+        test = (
+            "CASE WHEN {v} IS NULL THEN NULL WHEN {v} = {v} THEN 0 ELSE 1 END"
+            if fn == "isnan"
+            else "CASE WHEN {v} IS NULL THEN NULL WHEN {v} = CAST('Infinity' AS DOUBLE) "
+            "OR {v} = CAST('-Infinity' AS DOUBLE) THEN 1 ELSE 0 END"
+        )
+        if "?" in args[0]:
+            return f"(SELECT {test.format(v='v')} FROM (SELECT {args[0]} AS v))"
+        return test.format(v=f"({args[0]})")
     if fn == "haversin":
         return f"(1 - COS({args[0]})) / 2" if args else "NULL"
     if fn == "e":
@@ -30528,10 +30543,12 @@ def _eval_truncate(fn, args_exprs):
 
 
 def _scalar_statistical(fn, args, args_exprs, context):
+    # a float, as the manual says (4.8.0: IRIS's STDDEV answers a DECIMAL, which reads back as decimal.Decimal, and 0 for
+    # one value, where openCypher answers 0.0)
     if fn in ("stdev", "stdevs"):
-        return f"STDDEV({args[0]})" if args else "NULL"
+        return f"CAST(STDDEV({args[0]}) AS DOUBLE)" if args else "NULL"
     if fn in ("stdevp",):
-        return f"STDDEV_POP({args[0]})" if args else "NULL"
+        return f"CAST(STDDEV_POP({args[0]}) AS DOUBLE)" if args else "NULL"
     if fn in ("percentiledisc", "percentilecont"):
         if not args:
             return "NULL"
@@ -30918,6 +30935,11 @@ def _expr_fn_vector_ops(fn, args_exprs, args, context):
         return None
     if len(args_exprs) < 2:
         raise ValueError(f"{fn}() requires 2 arguments: (node_variable, query_vector)")
+    if len(args_exprs) != 2 or isinstance(args_exprs[0], (ast.Literal, ast.MapLiteral)):
+        raise SyntaxError(
+            f"InvalidArgumentType: {fn}() takes a node and a query vector, `{fn}(n, [1.0, 0.0])`; the forms that "
+            "compare two vectors, or take a metric, are not supported"
+        )
     node_arg = args_exprs[0]
     vec_arg = args_exprs[1]
     alias = (
@@ -31269,7 +31291,10 @@ def _expr_fn_list_ops(fn, args, args_exprs):
     if fn == "tail":
         if not args:
             return "JSON_ARRAY()"
-        return f"{_fn('LIST_TAIL')}({args[0]})"
+        if "?" in args[0]:
+            return f"{_fn('LIST_TAIL')}({args[0]})"
+        # LIST_TAIL(NULL) fails the statement: tail(null) is null (4.8.0)
+        return f"CASE WHEN {args[0]} IS NULL THEN NULL ELSE {_fn('LIST_TAIL')}({args[0]}) END"
     if fn == "last":
         if not args:
             return "NULL"
@@ -31281,7 +31306,8 @@ def _expr_fn_list_ops(fn, args, args_exprs):
     if fn == "isempty":
         if not args:
             return "1"
-        return f"CASE WHEN {args[0]} IS NULL OR {args[0]} = '' OR {args[0]} = '[]' OR {args[0]} = '{{}}' THEN 1 ELSE 0 END"
+        # null in, null out (4.8.0: isEmpty(null) was true)
+        return f"CASE WHEN {args[0]} IS NULL THEN NULL WHEN {args[0]} = '' OR {args[0]} = '[]' OR {args[0]} = '{{}}' THEN 1 ELSE 0 END"
     if fn == "round":
         return _round_sql(args, args_exprs)
     if fn in ("ceil", "floor") and len(args) == 1:
@@ -31308,15 +31334,114 @@ def _expr_function_call(expr, context, segment):
     return sql
 
 
+_BARE_TEXT_LITERAL = re.compile(r"'(?:[^']|'')*'")
+
+
+def _return_text_constant(item, sql):
+    """A RETURN item that is a function folded to its answer (`date('2020-05-17')`) is a bare text literal in the select
+    list, which IRIS caches as `SELECT ? AS r` typed by the first value that statement text saw: after `SELECT 5 AS r`
+    the text came back as 2020, or as 0 (4.8.0). A text CAST is not a parameter. Only the final RETURN: a WITH's stage
+    keeps the literal, which the stages after it read.
+    """
+    if isinstance(item.expression, ast.FunctionCall) and isinstance(sql, str) and _BARE_TEXT_LITERAL.fullmatch(sql):
+        return f"CAST({sql} AS VARCHAR({max(256, len(sql))}))"
+    return sql
+
+
 #: Names the translator accepts (`_PASSTHROUGH_FUNCTION_NAMES`) that no SQL function of IRIS or of IVG is behind: they
-#: were emitted as `TOINTEGERLIST(...)` and failed in IRIS with SQLCODE -359 (4.8.0: a named error at translation).
-_UNIMPLEMENTED_FUNCTIONS = frozenset(
-    {
-        "tobooleanlist", "tointegerlist", "tofloatlist", "tostringlist", "tolist", "valuetype", "point", "distance",
-        "normalize",
-    }
+#: were emitted as `TOINTEGERLIST(...)` and failed in IRIS with SQLCODE -359 (4.8.0: a named error at translation, with
+#: the reason, in `function_catalog.REFUSED`).
+_UNIMPLEMENTED_FUNCTIONS = frozenset(_FN_REFUSED)
+
+#: The list conversions: each is the scalar conversion (null where the value does not convert, as `...OrNull` answers) of
+#: every element of a list the query holds (4.8.0).
+_LIST_CONVERSIONS = {
+    "tointegerlist": "tointeger",
+    "tofloatlist": "tofloat",
+    "tobooleanlist": "toboolean",
+    "tostringlist": "tostring",
+}
+_LIST_CONVERSION_NAMES = {
+    "tointegerlist": "toIntegerList",
+    "tofloatlist": "toFloatList",
+    "tobooleanlist": "toBooleanList",
+    "tostringlist": "toStringList",
+}
+
+#: One argument, null in and null out: a null written as the argument is the answer (4.8.0: `toBoolean(null)` was false,
+#: `isEmpty(null)` true, `labels(null)` the empty list, `tail(null)` an SQL error).
+_NULL_IN_NULL_OUT = frozenset({"isnan", "isinfinite", "toboolean", "tobooleanornull", "isempty", "labels", "tail"}) | frozenset(
+    _LIST_CONVERSIONS
 )
 
+
+def _literal_kind_name(value) -> str:
+    return {"boolean": "a boolean", "integer": "an integer", "float": "a float", "list": "a list", "map": "a map"}.get(
+        _value_kind(value), "that value"
+    )
+
+
+def _expr_fn_trim_character(fn, expr, context, segment):
+    """`lTrim(s, c)`, `rTrim(s, c)`, `bTrim(s, c)`: `s` without the character `c` at its start, its end or both
+    (`TRIM(LEADING 'c' FROM s)`). The character is one written in the query: IRIS's TRIM takes one character, and a
+    column's or a parameter's would be named in the SQL text (4.8.0: the second argument reached SQL as a
+    second argument of LTRIM, SQLCODE -1)."""
+    text, chars = expr.arguments
+    if isinstance(text, ast.Literal) and text.value is None or isinstance(chars, ast.Literal) and chars.value is None:
+        return "NULL"
+    if not (isinstance(chars, ast.Literal) and isinstance(chars.value, str) and len(chars.value) == 1):
+        raise SyntaxError(
+            f"InvalidArgumentValue: {expr.function_name}() takes the character to trim as one character written in the "
+            f"query, `{expr.function_name}(s, 'x')`"
+        )
+    outer = getattr(context, "_inline_param_segment", None)
+    if segment != "inline":
+        context._inline_param_segment = segment
+    try:
+        subject = translate_expression(text, context, segment="inline")
+    finally:
+        context._inline_param_segment = outer
+    where = {"ltrim": "LEADING", "rtrim": "TRAILING", "btrim": "BOTH"}[fn]
+    return f"TRIM({where} '{chars.value.replace(chr(39), chr(39) * 2)}' FROM {subject})"
+
+
+def _expr_fn_list_conversion(fn, expr, context, segment):
+    """`toIntegerList(l)` and its three kinds: `[toIntegerOrNull(e) for e in l]`, for a list written in the query
+    (`[a, n.b, 3]`) or a parameter's list. A list read from a row (a property, `collect(...)`, a column) is a named
+    error: IVG has no SQL function that maps a conversion over a stored list, and calling one that is not there would
+    answer wrongly or fail late."""
+    scalar = _LIST_CONVERSIONS.get(fn)
+    if scalar is None or len(expr.arguments) != 1:
+        return None
+    shown = _LIST_CONVERSION_NAMES[fn]
+    arg = expr.arguments[0]
+    elements = None
+    if isinstance(arg, ast.Literal) and arg.value is None:
+        return "NULL"
+    if isinstance(arg, ast.Literal) and isinstance(arg.value, list):
+        elements = arg.value
+    elif isinstance(arg, ast.Variable) and getattr(arg, "is_parameter", False) and arg.name in context.input_params:
+        held = context.input_params[arg.name]
+        if held is None:
+            return "NULL"
+        if isinstance(held, (list, tuple)):
+            elements = [ast.Literal(v) for v in held]
+    elif isinstance(arg, (ast.Literal, ast.MapLiteral)) and not isinstance(getattr(arg, 'value', None), ast.GraphPattern):
+        pass  # a number, a string, a boolean, a map: the type error below
+    else:
+        raise SyntaxError(
+            f"UnsupportedFunction: {shown}() is not supported for a list read from a row (a property, collect(...), a "
+            f"column): it converts a list written in the query or a parameter's list"
+        )
+    if elements is None:
+        raise SyntaxError(f"InvalidArgumentType: {shown}() takes a list or null")
+    converted = []
+    for e in elements:
+        nested = isinstance(e, (list, tuple, dict, ast.MapLiteral)) or (
+            isinstance(e, ast.Literal) and isinstance(e.value, (list, dict))
+        )
+        converted.append(ast.Literal(None) if nested else ast.FunctionCall(scalar, [e]))
+    return translate_expression(ast.Literal(converted), context, segment=segment)
 
 
 # --- the type predicate `x IS [NOT] :: <type>` (4.8.0) -----------------------------------------------------------------
@@ -31471,7 +31596,7 @@ def _expr_function_body(expr, context, segment):
                 f"(a unit and a date(...), datetime(...) ... of literal text); a property, a column or a parameter is not "
                 f"truncated by IVG yet"
             )
-        if base in _UNDEFINED_NAMESPACES or base in ("date", "datetime", "localdatetime", "time", "localtime"):
+        if base in _UNDEFINED_NAMESPACES or base in ("date", "datetime", "localdatetime", "time", "localtime", "duration"):
             # a namespace the Cypher manuals define and IVG does not; any other qualified name (a schema's SQL
             # function, `ivg.*`) goes on to the SQL pass-through below, as at 4.7.2
             raise SyntaxError(f"UnknownFunction: Unknown function '{expr.function_name}'")
@@ -31482,11 +31607,30 @@ def _expr_function_body(expr, context, segment):
             "`schema.name`; IRIS has no SQL function with a name of three or more parts"
         )
 
-    if fn in _UNIMPLEMENTED_FUNCTIONS or (fn == "btrim" and len(expr.arguments) != 1):
-        raise SyntaxError(
-            f"UnsupportedFunction: {expr.function_name}() is a Cypher function IVG does not implement"
-            + (" (btrim takes no character set)" if fn == "btrim" else "")
-        )
+    if fn in _UNIMPLEMENTED_FUNCTIONS:
+        raise SyntaxError(_fn_refusal_message(fn))
+    if fn in ("ltrim", "rtrim", "btrim") and len(expr.arguments) == 2:
+        return _expr_fn_trim_character(fn, expr, context, segment)
+
+    if (
+        fn in _NULL_IN_NULL_OUT
+        and len(expr.arguments) == 1
+        and isinstance(expr.arguments[0], ast.Literal)
+        and expr.arguments[0].value is None
+    ):
+        return "NULL"
+    if (
+        fn in ("date", "datetime", "localdatetime", "time", "localtime", "duration")
+        and len(expr.arguments) == 1
+        and isinstance(expr.arguments[0], ast.Literal)
+        and expr.arguments[0].value is not None
+        and not isinstance(expr.arguments[0].value, str)
+    ):
+        # 4.8.0: `date(1)` answered the text '1'
+        raise SyntaxError(f"InvalidArgumentType: {fn}() takes a string or a map, not {_literal_kind_name(expr.arguments[0].value)}")
+    result = _expr_fn_list_conversion(fn, expr, context, segment)
+    if result is not None:
+        return result
 
     result = _expr_fn_shortestpath(fn, expr, context)
     if result is not None:
@@ -31824,6 +31968,9 @@ def _expr_function_body(expr, context, segment):
         return scalar_result
     if "." not in fn and fn not in _CYPHER_FN_MAP and fn not in _PASSTHROUGH_FUNCTION_NAMES:
         raise SyntaxError(f"UnknownFunction: Unknown function '{expr.function_name}'")
+    if fn in ("nodes", "relationships"):
+        # the path forms are translated above; any other argument was the bare SQL call NODES(..), SQLCODE -359
+        raise SyntaxError(f"InvalidArgumentType: {fn}() takes a path")
     if sql_fn == "CHAR_LENGTH":
         sql_fn = _fn("CY_STR_SIZE")  # 4.6.0 R307: characters, not UTF-16 code units
     if sql_fn == "EXISTS" and segment == "select" and len(args) == 1:
@@ -32935,6 +33082,7 @@ def translate_return_clause(ret, context):
         }
         try:
             sql = translate_expression(item.expression, context, segment="select")
+            sql = _return_text_constant(item, sql)
             # 4.7.0 row 19: a list of relationships a WITH collected answers them, not the types its column holds
             _rel_json = _with_rel_list_json(item.expression, context) if isinstance(item.expression, ast.Variable) else None
             if _rel_json is not None:
