@@ -60,7 +60,7 @@ ClassMethod Capture(pSeq As %Integer, pSchema As %String, ByRef pRecords, ByRef 
         Do ##class(Graph.KG.LedgerApply).Rec(.pRecords, "set_prop", "node", $ListGet(tRow, 1), tKey, "N", "S" _ $ListGet(tRow, 3), ..GraphOf($ListGet(tRow, 4)), "genesis")
     }
     // relationships: ordered by s, p, o_id, graph_id
-    Set tErr = ..Scan("SELECT s, p, o_id, graph_id, qualifiers, %ID FROM " _ pSchema _ ".rdf_edges", $ListBuild(1, 2, 3, 4), "edge")
+    Set tErr = ..Scan("SELECT s, p, o_id, graph_id, qualifiers FROM " _ pSchema _ ".rdf_edges", $ListBuild(1, 2, 3, 4), "edge")
     If tErr '= "" {
         Kill ^||IVG.GenesisScan
         Return tErr
@@ -75,7 +75,9 @@ ClassMethod Capture(pSeq As %Integer, pSchema As %String, ByRef pRecords, ByRef 
         If ..TemporalMarked($ListGet(tRow, 5)) Continue
         Set tS = $ListGet(tRow, 1), tP = $ListGet(tRow, 2), tO = $ListGet(tRow, 3), tG = $ListGet(tRow, 4)
         Set tQuals = ##class(Graph.KG.LedgerApply).ParseQuals($ListGet(tRow, 5))
-        Set tStmt = ##class(Graph.KG.LedgerApply).AllocStmt(pSeq, tS, tP, tO, tG, .pFirst, .pLast, $ListGet(tRow, 6))
+        Set tStmt = ##class(Graph.KG.LedgerApply).AllocStmt(pSeq, tS, tP, tO, tG, .pFirst, .pLast)
+        // parallel statements (a tuple held by several rows) are told apart by their rows, bound below
+        Set tM("x" _ tS, "x" _ tP, "x" _ tO, "x" _ tG, $Increment(tM)) = $ListBuild(tStmt, $ListGet(tRow, 5))
         Do ##class(Graph.KG.LedgerApply).Rec(.pRecords, "create_rel", "rel", tStmt, "", "N", "S" _ ##class(Graph.KG.LedgerApply).TupleJson(tS, tP, tO, tG), tG, "genesis")
         Kill tKeys
         Set tIter = tQuals.%GetIterator()
@@ -88,7 +90,62 @@ ClassMethod Capture(pSeq As %Integer, pSchema As %String, ByRef pRecords, ByRef 
         }
     }
     Kill ^||IVG.GenesisScan
+    Do ..BindParallel(pSchema, .tM)
     Return ""
+}
+
+/// A tuple that several rows hold has several statements, and the tuple does not say which row is which: bind each
+/// statement to its row (slot 7 of its ("stmt") row, Graph.KG.LedgerApply.RowOfStmt) by the qualifiers it was
+/// recorded with. Two rows with the same qualifiers are interchangeable, so either binding is right. A row an index
+/// does not hold (%NOINDEX) is not found here and its statement keeps no row: it falls back to the tuple's first row.
+/// pM(s, p, o, graph, n) = $LB(stmtId, raw qualifiers), keys prefixed "x".
+ClassMethod BindParallel(pSchema As %String, ByRef pM) [ Private ]
+{
+    Set tA = ""
+    For {
+        Set tA = $Order(pM(tA))
+        Quit:tA=""
+        Set tB = ""
+        For {
+            Set tB = $Order(pM(tA, tB))
+            Quit:tB=""
+            Set tC = ""
+            For {
+                Set tC = $Order(pM(tA, tB, tC))
+                Quit:tC=""
+                Set tD = ""
+                For {
+                    Set tD = $Order(pM(tA, tB, tC, tD))
+                    Quit:tD=""
+                    Set tFirst = $Order(pM(tA, tB, tC, tD, ""))
+                    If $Order(pM(tA, tB, tC, tD, tFirst)) = "" Continue
+                    Set tS = $Extract(tA, 2, *), tP = $Extract(tB, 2, *), tO = $Extract(tC, 2, *)
+                    Set tG = ..GraphOf($Extract(tD, 2, *))
+                    If tG = "" {
+                        Set tRS = ##class(Graph.KG.LedgerApply).Run("SELECT %ID, qualifiers FROM " _ pSchema _ ".rdf_edges WHERE s = ? AND p = ? AND o_id = ? AND COALESCE(graph_id, '') = ''", tS, tP, tO)
+                    } Else {
+                        Set tRS = ##class(Graph.KG.LedgerApply).Run("SELECT %ID, qualifiers FROM " _ pSchema _ ".rdf_edges WHERE s = ? AND p = ? AND o_id = ? AND graph_id = ?", tS, tP, tO, tG)
+                    }
+                    If tRS.%SQLCODE < 0 Continue
+                    Kill tUsed
+                    While tRS.%Next() {
+                        Set tRowId = tRS.%GetData(1), tQ = tRS.%GetData(2)
+                        Set tN = ""
+                        For {
+                            Set tN = $Order(pM(tA, tB, tC, tD, tN), 1, tEntry)
+                            Quit:tN=""
+                            If $Data(tUsed(tN)) || ($ListGet(tEntry, 2) '= tQ) Continue
+                            Set tUsed(tN) = 1
+                            Set tStmtRow = ^IVG.Ledger("stmt", $ListGet(tEntry, 1))
+                            Set $List(tStmtRow, 7) = tRowId
+                            Set ^IVG.Ledger("stmt", $ListGet(tEntry, 1)) = tStmtRow
+                            Quit
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Read every row of pSql into ^||IVG.GenesisScan, ordered by the columns pKeys names (column numbers in the select
