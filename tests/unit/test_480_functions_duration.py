@@ -33,21 +33,21 @@ def test_480_m08_a_with_bound_date_folds_as_the_literal_does(fn, lhs, rhs, answe
     literal = _sql(f"RETURN duration.{fn}(date('{lhs}'), date('{rhs}')) AS r")
     assert f"'{answer}'" in literal, literal
     bound = _sql(f"WITH date('{lhs}') AS d RETURN duration.{fn}(d, date('{rhs}')) AS r")
-    assert f"SELECT '{answer}' AS r" in bound, bound
+    assert f"SELECT CAST('{answer}' AS VARCHAR(256)) AS r" in bound, bound
 
 
 def test_480_m08_either_side_and_a_chain_of_withs():
     sql = _sql("WITH date('2020-02-01') AS e, date('2020-01-01') AS d WITH d AS d2, e AS e2 "
                "RETURN duration.inDays(d2, e2) AS r")
-    assert "SELECT 'P31D' AS r" in sql, sql
+    assert "SELECT CAST('P31D' AS VARCHAR(256)) AS r" in sql, sql
     # reversed: negative, as the literal form is
     sql = _sql("WITH date('2020-02-01') AS e, date('2020-01-01') AS d RETURN duration.inDays(e, d) AS r")
-    assert "SELECT 'P-31D' AS r" in sql, sql
+    assert "SELECT CAST('P-31D' AS VARCHAR(256)) AS r" in sql, sql
 
 
 def test_480_m08_a_with_bound_datetime():
     sql = _sql("WITH localdatetime('2018-01-01T12:00') AS a RETURN duration.between(a, localdatetime('2018-01-02T10:00')) AS r")
-    assert "SELECT 'PT22H' AS r" in sql, sql
+    assert "SELECT CAST('PT22H' AS VARCHAR(256)) AS r" in sql, sql
 
 
 @pytest.mark.parametrize("fn", ["between", "inMonths", "inDays", "inSeconds"])

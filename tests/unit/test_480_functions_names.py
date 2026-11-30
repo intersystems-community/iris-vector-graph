@@ -61,7 +61,7 @@ def test_480_m09_truncate_of_a_property_is_a_named_error_not_a_bare_call():
 
 def test_480_m09_truncate_of_a_with_bound_constant_folds():
     sql = _sql("WITH date('2020-05-17') AS d RETURN date.truncate('month', d) AS r")
-    assert "SELECT '2020-05-01' AS r" in sql, sql
+    assert "SELECT CAST('2020-05-01' AS VARCHAR(256)) AS r" in sql, sql
     sql = _sql("WITH datetime('2020-05-17T12:34:56Z') AS d RETURN datetime.truncate('hour', d) AS r")
     assert "2020-05-17T12:00" in sql, sql
 
@@ -74,7 +74,7 @@ def test_480_m09_truncate_of_a_with_bound_constant_folds():
 def test_480_m11_a_clock_variant_is_the_statement_clock(base, variant):
     """IVG has one clock, the statement's; `date.realtime()` is `date()` (it was the bare call DATE.REALTIME())."""
     sql = _sql(f"RETURN {base}.{variant}() AS r")
-    assert re.fullmatch(r"SELECT '[^']*' AS r\n?", sql), sql  # a constant of the statement, as `{base}()` is
+    assert re.fullmatch(r"SELECT CAST\('[^']*' AS VARCHAR\(\d+\)\) AS r\n?", sql), sql  # a constant, as `{base}()` is
     assert f"{base}.{variant}".upper() not in sql.upper()
 
 
@@ -102,15 +102,10 @@ def test_480_m11_the_or_null_conversions_and_btrim_are_the_plain_functions(q, ba
 @pytest.mark.parametrize(
     "q,name",
     [
-        ("RETURN toIntegerList(['1', 'x']) AS r", "tointegerlist"),
-        ("RETURN toFloatList(['1']) AS r", "tofloatlist"),
-        ("RETURN toBooleanList(['true']) AS r", "tobooleanlist"),
-        ("RETURN toStringList([1]) AS r", "tostringlist"),
         ("RETURN toList(1) AS r", "tolist"),
         ("RETURN valueType(1) AS r", "valuetype"),
         ("RETURN point({x: 1, y: 2}) AS r", "point"),
         ("RETURN normalize('a') AS r", "normalize"),
-        ("RETURN btrim('xax', 'x') AS r", "btrim"),
     ],
 )
 def test_480_m11_a_function_ivg_does_not_have_is_a_named_error(q, name):
@@ -135,3 +130,23 @@ def test_480_m21_star_is_no_argument_of_any_other_function(fn):
 def test_480_m21_count_star_and_a_star_text_are_unchanged():
     assert "COUNT(*) AS c" in _sql("MATCH (n) RETURN count(*) AS c")
     assert "COUNT(DISTINCT" in _sql("MATCH (n) RETURN count(DISTINCT n.a) AS c")
+
+
+def test_480_m11_btrim_ltrim_rtrim_of_a_character_trim_that_character():
+    assert "TRIM(BOTH 'x' FROM CAST('xax' AS VARCHAR(256)))" in _sql("RETURN btrim('xax', 'x') AS r")
+    assert "TRIM(LEADING 'x' FROM CAST('xax' AS VARCHAR(256)))" in _sql("RETURN ltrim('xax', 'x') AS r")
+    assert "TRIM(TRAILING 'x' FROM CAST('xax' AS VARCHAR(256)))" in _sql("RETURN rtrim('xax', 'x') AS r")
+    assert _sql("RETURN btrim(null, 'x') AS r").strip() == "SELECT NULL AS r"
+
+
+@pytest.mark.parametrize("q", ["RETURN btrim('xax', 'xy') AS r", "RETURN ltrim('a', '') AS r", "MATCH (n:P) RETURN rtrim('a', n.c) AS r"])
+def test_480_m11_a_trim_character_that_is_not_one_written_character_is_a_named_error(q):
+    with pytest.raises(SyntaxError, match="InvalidArgumentValue: \\w+\\(\\) takes the character to trim as one character"):
+        _sql(q)
+
+
+@pytest.mark.parametrize("fn", ["date", "datetime", "localdatetime", "time", "localtime", "duration"])
+@pytest.mark.parametrize("arg", ["1", "1.5", "true", "[1]"])
+def test_480_m11_a_temporal_constructor_of_a_number_boolean_or_list_is_a_type_error(fn, arg):
+    with pytest.raises(SyntaxError, match=f"InvalidArgumentType: {fn}\\(\\) takes a string or a map"):
+        _sql(f"RETURN {fn}({arg}) AS r")

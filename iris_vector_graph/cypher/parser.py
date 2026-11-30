@@ -52,13 +52,14 @@ _OR_NULL_FUNCTIONS = {
 _FUNCTION_ARITY = {
     **{n: (1, 1) for n in (
         "abs", "ceil", "floor", "sign", "sqrt", "exp", "log", "log10", "sin", "cos", "tan", "cot", "asin", "acos", "atan",
-        "degrees", "radians", "haversin", "isnan", "tolower", "toupper", "lower", "upper", "reverse", "tostring",
+        "degrees", "radians", "haversin", "isnan", "isinfinite", "tolower", "toupper", "lower", "upper", "reverse", "tostring",
         "tointeger", "tofloat", "toboolean", "size", "length", "head", "last", "tail", "keys", "labels", "type", "id",
         "elementid", "startnode", "endnode", "nodes", "relationships", "properties", "isempty",
     )},
     "atan2": (2, 2), "left": (2, 2), "right": (2, 2), "split": (2, 2), "replace": (3, 3), "substring": (2, 3),
-    "range": (2, 3), "coalesce": (1, None), "trim": (1, 2), "ltrim": (1, 2), "rtrim": (1, 2),
+    "range": (2, 3), "coalesce": (1, None), "trim": (1, 1), "ltrim": (1, 2), "rtrim": (1, 2), "btrim": (1, 2),
     "e": (0, 0), "pi": (0, 0), "rand": (0, 0), "timestamp": (0, 0), "randomuuid": (0, 0),
+    "tointegerlist": (1, 1), "tofloatlist": (1, 1), "tobooleanlist": (1, 1), "tostringlist": (1, 1),
 }
 
 

@@ -481,6 +481,24 @@ seven}` failed with SQLCODE -29 (`Stage1.node_id`).
 
 **Fixed: Cypher functions and expressions**
 
+- **Implemented: `toIntegerList`, `toFloatList`, `toBooleanList`, `toStringList`, and `lTrim`, `rTrim` and `bTrim` with a
+  character.** 4.7.2 accepted these names and sent SQL no function backed (SQLCODE -359, or -1 for a second argument).
+  Each list conversion converts each element as `toInteger`, `toFloat`, `toBoolean` or `toString` does (null for an
+  element that does not convert) and is null for a null list; a value that is not a list is `InvalidArgumentType`.
+  `lTrim(s, c)`, `rTrim(s, c)` and `bTrim(s, c)` remove one character written in the query. The functions reference,
+  [docs/CYPHER_FUNCTIONS.md](docs/CYPHER_FUNCTIONS.md), documents every function the translator accepts with one example
+  and its exact answer, and a test fails when the translator, the catalog and the file differ.
+- **Refused by name: `toList`, `valueType`, `point`, `distance`, `normalize`, `values`; `vector_distance` and
+  `vector_similarity` of two vectors or with a metric; `nodes` and `relationships` of what is not a path;
+  `duration.realtime`, `duration.statement`, `duration.transaction`, `duration.truncate`, `duration.fromEpoch` and
+  `duration.fromEpochMillis`.** Each reached IRIS as a call to a function that does not exist. Each now raises
+  `UnsupportedFunction: <name>() is not supported by IVG: <reason>` (or `InvalidArgumentType`, or `UnknownFunction` for
+  the `duration.*` names) when the query is translated. The reasons are in the functions reference.
+- **Wrong answers corrected.** `isNaN` and `isInfinite` answer a boolean (not 1 or 0) and null for null; `toBoolean(null)`,
+  `isEmpty(null)`, `labels(null)` and `tail(null)` answer null; `all`, `any`, `none` and `single` over a null list
+  answer null; `date(1)` and the other temporal constructors of a number, boolean or list are an `InvalidArgumentType`
+  error; `stDev` and `stDevP` answer floats; `RETURN date('2020-05-17')` and every function of constants that folds to
+  text answer the text after an earlier `RETURN 5` in the session (IRIS had read it back as 2020).
 - **`+` of two string-function results concatenates.** `RETURN left(n.first, 1) + left(n.last, 1)`,
   `toString(a) + toString(b)`, `trim(a) + trim(b)` and the same with `right`, `ltrim`, `rtrim`, `toUpper`, `toLower`,
   `upper`, `lower`, `substring` and `replace` answered `0` or a number: the translation was SQL `+`, which IRIS reads

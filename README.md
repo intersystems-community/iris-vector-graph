@@ -177,7 +177,7 @@ Methods and more numbers: [Benchmarks](docs/BENCHMARKS.md).
 2. [User Guide](docs/USER_GUIDE.md): each task in turn, from connecting to exporting, with examples.
 3. [API Reference](docs/API_REFERENCE.md): every public method's signature and summary.
 
-Also: [Data formats](docs/setup/DATA_FORMATS.md), [Known issues](docs/KNOWN_ISSUES.md),
+Also: [Cypher functions](docs/CYPHER_FUNCTIONS.md), [Data formats](docs/setup/DATA_FORMATS.md), [Known issues](docs/KNOWN_ISSUES.md),
 [Semantic layer](docs/SEMANTIC_LAYER.md), [FHIR graph](docs/FHIR_GRAPH.md), [Communities](docs/COMMUNITIES.md).
 
 **If you run the IRIS instance IVG lives in**, read the [Admin Guide](docs/ADMIN_GUIDE.md): what IVG installs and

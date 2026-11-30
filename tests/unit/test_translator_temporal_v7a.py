@@ -12,6 +12,8 @@ _build_date_from_map, and _scalar_numeric_and_datetime for:
   - duration() construction
 """
 
+import re
+
 import pytest
 
 
@@ -26,8 +28,10 @@ def tr(q, params=None):
 
 
 def _final_select(sql):
-    """The outer SELECT, after the WITH ... AS (...) stage CTEs."""
-    return sql[sql.rindex("\n)\nSELECT") + 3 :]
+    """The outer SELECT, after the WITH ... AS (...) stage CTEs. A text constant in it is read without the CAST that
+    keeps IRIS from caching it as a number (4.8.0): the tests below are about which constant it is."""
+    final = sql[sql.rindex("\n)\nSELECT") + 3 :]
+    return re.sub(r"CAST\(('(?:[^']|'')*') AS VARCHAR\(\d+\)\)", r"\1", final)
 
 
 # ---------------------------------------------------------------------------
