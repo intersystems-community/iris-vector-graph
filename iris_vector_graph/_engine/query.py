@@ -19,7 +19,13 @@ from iris_vector_graph.cypher.translator import (
     translate_to_sql,
     unwind_by_index,
 )
-from iris_vector_graph.cypher.merge_rows import plan_row_create, plan_row_merge, plan_unwind_loop
+from iris_vector_graph.cypher.merge_rows import (
+    UNWIND_LOOP_MAX,
+    plan_row_create,
+    plan_row_merge,
+    plan_unwind_loop,
+    plan_unwind_source,
+)
 from iris_vector_graph.cypher.count_create import plan_count_create
 from iris_vector_graph.result import IVGResult
 from iris_vector_graph.prop_values import (
@@ -1949,6 +1955,12 @@ class QueryMixin:
                             current_params[col] = val
             return result
 
+        unwound = plan_unwind_source(parsed, parameters)
+        if unwound is not None:
+            values = self._read_unwind_source(unwound, parameters, procedures)
+            if values is not None:
+                parameters = {**(parameters or {}), unwound.param: values}
+                parsed = unwound.rest()
         unwind_loop = plan_unwind_loop(parsed, parameters)
         if unwind_loop is not None:
             result = self._execute_unwind_loop(unwind_loop, parameters, procedures)
@@ -2023,6 +2035,26 @@ class QueryMixin:
                     _raise_if_step_failed(self._execute_parsed(q, parameters, procedures), wrote)
                     wrote = True
         return IVGResult(columns=[], rows=[])
+
+    def _read_unwind_source(self, plan, parameters, procedures=None):
+        """The list `plan.prefix` returns (see cypher.merge_rows.plan_unwind_source), or None when it is not a list of
+        scalars the single-row loop can bind: the statement then runs as written. A list longer than UNWIND_LOOP_MAX
+        raises, having written nothing."""
+        res = self._execute_parsed(plan.prefix, parameters, procedures)
+        _raise_if_step_failed(res)
+        value = res.rows[0][0] if res.rows and res.rows[0] else None
+        if value is None:
+            return []  # UNWIND null runs no rows
+        if not isinstance(value, (list, tuple)) or not all(
+            isinstance(v, (str, int, float, bool, type(None))) for v in value
+        ):
+            return None
+        if len(value) > UNWIND_LOOP_MAX:
+            raise ValueError(
+                f"UNWIND {plan.name} would run the clauses after it for {len(value)} rows, and the limit is "
+                f"{UNWIND_LOOP_MAX}: write the rows in batches, or pass them as a $parameter list"
+            )
+        return list(value)
 
     def _execute_unwind_loop(self, plan, parameters, procedures=None):
         """Run an `UNWIND ... MERGE ... WITH m, row ...` query once per element (see cypher.merge_rows.plan_unwind_loop):

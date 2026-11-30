@@ -121,19 +121,56 @@ s * 2` raise `UndefinedVariable: Variable 's' not defined` and write nothing. Th
 - **Workaround:** write the value itself, or a parameter: `MATCH (c)-[q:T]->(d) SET q.v = c.k` or `SET q.v = $s * 2`.
 - **Check:** `MATCH ()-[q:T]->() RETURN q.v`.
 
-### `UNWIND ... MERGE ... WITH m, i` of a list the statement does not hold
+### `MERGE (a:L {k: 1})-[r:R]->(b:M {k: 2})` of a whole pattern of unbound nodes makes the pattern again on every run
 
-- **Symptom:** `UNWIND $rows AS row MERGE (m:L {id: row.id}) WITH m, row SET m.q = row.t` (a parameter or a literal
-  list) and `UNWIND range(1, 3) AS i MERGE (m:L {k: i}) WITH m, i SET m.q = i * 2` work from 4.8.0. A list computed
-  from the graph or the parameters does not: `UNWIND range(1, $n) AS i MERGE ... WITH m, i SET ...` fails with SQLCODE
-  -23, and `MATCH (s:S) WITH collect(s.k) AS ks UNWIND ks AS i MERGE (m:L {k: i}) WITH m, i SET m.q = i * 2` writes the
-  node but leaves `q` null.
-- **Cause:** only a list held in the statement is run one row at a time; the static statements still lose the unwound
-  value at the WITH after a MERGE.
+- **Symptom:** run twice with nothing a MATCH or an earlier MERGE bound, the pattern exists twice: `MATCH (a:L)
+RETURN count(a)`, the same for `b` and for `R`, answer 2. With `ON CREATE SET r.p = 'c'` or `ON MATCH SET r.p = 'm'`
+  it fails with SQLCODE -1 and writes nothing. A MERGE of one node, and of a relationship between nodes a MATCH or
+  another MERGE bound, is idempotent.
+- **Cause:** the nodes of a whole pattern are looked up by their properties only when something bound them first; as
+  one pattern they are made with it.
 - **Versions:** all.
-- **Workaround:** compute the list first and pass it as a parameter: `UNWIND $ids AS i MERGE (m:L {k: i}) WITH m, i SET
-m.q = i * 2`.
-- **Check:** `MATCH (m:L) RETURN m.k, m.q`.
+- **Workaround:** MERGE the nodes, then the relationship: `MERGE (a:L {k: 1}) MERGE (b:M {k: 2}) MERGE (a)-[r:R]->(b)
+ON CREATE SET r.p = 'c'`.
+- **Check:** `MATCH (a:L {k: 1}) RETURN count(a)` answers 1 after any number of runs.
+
+### A `MERGE` key IVG cannot work out before it writes is refused
+
+- **Symptom:** `MERGE (m:L {k: size('abc')})`, `MERGE (m:L {k: sqrt(4)})` and `MERGE (m:L {k: [1, 2] + 3})` raise
+  `MERGE cannot work out the value of property 'k' before it writes` and write nothing. A key of literals, parameters,
+  arithmetic, `CASE`, `coalesce`, `toString`, `toUpper`, `abs`, `ceil`, `floor`, `toInteger` and a subscript of a list
+  or map known before the query runs is worked out, and a key read from the rows (`n.k + 1`) runs one row at a time.
+  Before 4.8.0 these stored the key under the expression's own text, and made the node again on every run.
+- **Versions:** 4.8.0.
+- **Workaround:** compute the value in a `WITH`: `WITH size('abc') AS k MERGE (m:L {k: k}) SET m.q = 2`.
+- **Check:** `RETURN size('abc')`.
+
+### `UNWIND range(...)` or a collected list of more than 10,000 rows is refused before a `MERGE ... WITH m, i SET ...`
+
+- **Symptom:** `UNWIND range(1, $n) AS i MERGE (m:L {k: i}) WITH m, i SET m.q = i` with `$n` = 20000, and `MATCH (s:S)
+WITH collect(s.k) AS ks UNWIND ks AS i MERGE (m:L {k: i}) WITH m, i SET m.q = i` over more than 10,000 `S`, raise
+  `ValueError` naming the limit and write nothing. Below it the statement runs one row at a time in one transaction, each
+  row seeing what the rows before it wrote.
+- **Cause:** a list the statement does not hold until it runs is run row by row, which costs about a statement per row;
+  a limit stops a statement that would run for minutes.
+- **Versions:** 4.8.0.
+- **Workaround:** write the rows in batches, or pass them as a `$parameter` list: `UNWIND $ids AS i MERGE (m:L {k: i})
+WITH m, i SET m.q = i`.
+- **Check:** `MATCH (m:L) RETURN count(m)`.
+
+### `+` of a number-looking string and a list read from a stored property, and the `*`, `-`, `/` of two relationship properties in a `SET`
+
+- **Symptom:** `RETURN n.l + n.s` of `[1, 2]` and a stored string `'5'` answers `[1, 2, 5]`, not `[1, 2, '5']`: a stored
+  value cannot tell a number from a string that spells it (see the entry below). A string written in the query
+  (`n.l + '5'`, `$list + $s`, `n.l + toString(n.m)`) keeps its type. `SET r.total = r.a * r.b`, `r.a - 1` and `r.a / 2`
+  on a relationship raise `SyntaxError` ("a relationship's value can read only its own ..."); `r.a + r.b` works.
+  `WITH n.l + n.m AS x RETURN size(x)` raises `TypeError` ("size() takes a list or a string"); `size(n.l + n.m)` and
+  `WITH n.l + n.m AS x RETURN x` work.
+- **Versions:** 4.8.0.
+- **Workaround:** write the string in the query; for a relationship's product or difference, read it with `MATCH
+()-[r:T]->() RETURN r.a * r.b` and write it back as `SET r.total = $t`; take `size()` of the `+` itself, not of a
+  `WITH` column of it.
+- **Check:** `MATCH (n) RETURN n.l + n.s`.
 
 ### A procedure's argument cannot read a variable, and a system procedure cannot follow another clause
 
@@ -206,16 +243,6 @@ coalesce(n.c, 0) + 1`, `CASE`, `size(n.id)`), or the merged relationship's own p
 - **Versions:** 4.6.5 to 4.7.2.
 - **Workaround:** a `SET` after the `MERGE`, which computes the value on every path:
   `MERGE (n:L {id: $id}) SET n.s = size(n.id)`; for the matched case only, a second `MATCH ... SET`.
-
-### `MERGE (a)-[r:R]->(b) ON CREATE SET r.p = v` also writes a relationship the MERGE matched
-
-- **Symptom:** `MERGE (a)-[r:R]->(b) ON CREATE SET r.count = 1` on a pair already joined by `R {count: 5}` leaves
-  `count` at 1; ON CREATE must change only an edge the MERGE made. With `ON MATCH SET r.count = r.count + 1` beside it,
-  every run writes 1 and the count never grows.
-- **Versions:** all.
-- **Workaround:** create the edge only where none exists, with its property: `MATCH (a), (b) WHERE NOT (a)-[:R]->(b)
-CREATE (a)-[:R {count: 1}]->(b)`, and count up with a separate `MERGE ... ON MATCH SET`.
-- **Check:** `MATCH ()-[r:R]->() RETURN r.count`.
 
 ### `SET n.p = null` leaves `p` in `keys(n)`, and `properties(n)` answers `''` for it
 

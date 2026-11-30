@@ -113,11 +113,12 @@ def test_on_match_of_a_node_matched_by_label_only_updates_every_match(engs, rout
 def test_on_create_reads_the_properties_just_created_and_on_match_does_not_fire(engs, route):
     e = engs[route]
     _run(e, "CREATE (:CMA {k: 1, c: 5})")
+    # one SET action: `n.x` reads `n.c` as it was before the action (none; 4.8.0, tests/e2e/test_480_cs_set_snapshot_e2e.py)
     q = "MERGE (n:CMA {k: $k}) ON CREATE SET n.c = 3, n.x = coalesce(n.c, 0) + 1 ON MATCH SET n.y = n.c * 2"
     _run(e, q, {"k": 9})
-    assert _nodes(e) == [[1, 5, None, None, None], [9, 3, 4, None, None]]
+    assert _nodes(e) == [[1, 5, None, None, None], [9, 3, 1, None, None]]
     _run(e, q, {"k": 1})
-    assert _nodes(e) == [[1, 5, None, 10, None], [9, 3, 4, None, None]]
+    assert _nodes(e) == [[1, 5, None, 10, None], [9, 3, 1, None, None]]
 
 
 @pytest.mark.parametrize("route", ns463.ROUTES)
@@ -149,7 +150,6 @@ def test_on_create_sets_a_new_relationship_and_on_match_counts_the_next_runs_up(
         assert _run(e, "MATCH (:CMA)-[r:R]->(:CMB) RETURN r.count") == [[expected]]
 
 
-@pytest.mark.xfail(strict=True, reason="ON CREATE SET on a relationship also writes the edges the MERGE matched")
 @pytest.mark.parametrize("route", ns463.ROUTES)
 def test_on_create_does_not_write_a_matched_relationship(engs, route):
     e = engs[route]

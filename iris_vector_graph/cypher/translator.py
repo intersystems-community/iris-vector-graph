@@ -8740,6 +8740,9 @@ def _rel_prop_text_columns(cypher_query, context) -> List[int]:
             out.append(i)
         elif isinstance(e, ast.PropertyAccessExpression):
             out.append(i)
+        elif _plus_over_row_values(e, context) and any(_is_rel_prop_ref(n, context) for n in _walk_expr_nodes(e)):
+            # 4.8.0: `r.l + r.m` is JSON text of a list, a number or a string, read as `r.l` is
+            out.append(i)
         elif isinstance(e, ast.Variable) and e.name in rel_prop_vars:
             # A WITH item projected a relationship's bare property under this alias
             # (`WITH r.num AS num`) — the RETURN item is a bare re-projection of
@@ -8876,7 +8879,24 @@ def _reads_node_value(expr, context) -> bool:
         and _numeric_static_type(expr, context) is not None
     ):
         return any(_is_node_prop_ref(e, context) for e in _walk_expr_nodes(expr))
+    if isinstance(expr, ast.FunctionCall) and expr.function_name == "__arith_+":
+        # 4.8.0: a `+` over a stored value or a WITH column of one is a number, a string or a list as the row holds it:
+        # CY_TYPED keeps the number's type and the list's JSON reads as the list
+        return any(_is_node_prop_ref(e, context) or _is_node_value_var(e, context) for e in _walk_expr_nodes(expr))
     return False
+
+
+def _plus_over_row_values(e, context) -> bool:
+    """A `+` over a stored value or a WITH column the row holds (not a parameter): a number, a string or a list as the
+    row has it, so a list's reader (size, head, last) must read it at run time (4.8.0)."""
+    return (
+        isinstance(e, ast.FunctionCall)
+        and e.function_name == "__arith_+"
+        and any(
+            isinstance(n, ast.PropertyReference) or (isinstance(n, ast.Variable) and not n.is_parameter)
+            for n in _walk_expr_nodes(e)
+        )
+    )
 
 
 def _is_row_list_elem(expr, context) -> bool:
@@ -8918,6 +8938,8 @@ def _is_row_list_elem(expr, context) -> bool:
     if isinstance(base, ast.PropertyReference) and base.variable in context.variable_aliases:
         # a stored list property (4.6.0 R307: head(n.p) of [1, 2, 3] answered '1', n.p[0] of [0.5] a Decimal)
         return True
+    if _plus_over_row_values(base, context):
+        return True  # `last(n.l + n.m)`: the element of the list the + built, typed as the row holds it
     if not isinstance(base, ast.Variable):
         return False
     name = base.name
@@ -10697,6 +10719,11 @@ def _fold_constant(expr, context=None):
         return _fold_case(expr, context)
     if isinstance(expr, ast.BooleanExpression):
         return _fold_boolean(expr, context)
+    if isinstance(expr, (ast.SubscriptExpression, ast.PropertyAccessExpression)):
+        element = _fold_element(expr, context)
+        if element is None or isinstance(element, (bool, int, float, str)):
+            return element
+        return _NOT_CONSTANT
     if not isinstance(expr, ast.FunctionCall):
         return _NOT_CONSTANT
     name = expr.function_name.lower()
@@ -10714,7 +10741,10 @@ def _fold_constant(expr, context=None):
         if x is None:
             return None
         return _FOLDED_STRING_FNS[name](x) if isinstance(x, str) else _NOT_CONSTANT
-    if not (name.startswith("__arith_") or name in ("__unary_minus__", "tostring", "tofloat", "tointeger")):
+    if not (
+        name.startswith("__arith_")
+        or name in ("__unary_minus__", "tostring", "tofloat", "tointeger", "abs", "ceil", "floor")
+    ):
         return _NOT_CONSTANT
     args = [_fold_constant(a, context) for a in expr.arguments]
     if any(a is _NOT_CONSTANT for a in args):
@@ -10741,7 +10771,24 @@ def _fold_constant(expr, context=None):
         (x,) = args
         if isinstance(x, float) and math.isfinite(x):
             return int(x)
+        if isinstance(x, str):
+            # a number's text is that number cut to an integer; any other text is null
+            try:
+                return int(x)
+            except ValueError:
+                try:
+                    f = float(x)
+                except ValueError:
+                    return None
+                return int(f) if math.isfinite(f) else None
         return x if number(x) and isinstance(x, int) else _NOT_CONSTANT
+    if name in ("abs", "ceil", "floor"):
+        (x,) = args if len(args) == 1 else (None,)
+        if not number(x):
+            return _NOT_CONSTANT
+        if name == "abs":
+            return abs(x)
+        return float(math.ceil(x) if name == "ceil" else math.floor(x)) if math.isfinite(x) else float(x)
     if len(args) != 2:
         return _NOT_CONSTANT
     a, b = args
@@ -10781,6 +10828,33 @@ def _fold_constant(expr, context=None):
         except (OverflowError, ZeroDivisionError):
             return _NOT_CONSTANT
         return p if isinstance(p, float) else _NOT_CONSTANT  # a negative base to a fraction is complex in Python
+    return _NOT_CONSTANT
+
+
+def _fold_element(expr, context):
+    """The element a subscript or a map access reads from a list or map known before the query runs (a literal, a
+    parameter, or an element of one): the element as it is, or `_NOT_CONSTANT`. A list index out of range, or a map key
+    it lacks, is null (4.8.0)."""
+    if isinstance(expr, ast.SubscriptExpression):
+        base = _fold_element(expr.expression, context)
+        index = _fold_constant(expr.index, context)
+        if base is _NOT_CONSTANT or index is _NOT_CONSTANT:
+            return _NOT_CONSTANT
+        if isinstance(base, list) and isinstance(index, int) and not isinstance(index, bool):
+            return base[index] if -len(base) <= index < len(base) else None
+        if isinstance(base, dict) and isinstance(index, str):
+            return base.get(index)
+        return _NOT_CONSTANT
+    if isinstance(expr, ast.PropertyAccessExpression):
+        base = _fold_element(expr.expression, context)
+        return base.get(expr.property_name) if isinstance(base, dict) else _NOT_CONSTANT
+    if isinstance(expr, ast.Variable) and expr.is_parameter and context is not None:
+        value = (getattr(context, "input_params", None) or {}).get(expr.name, _NOT_CONSTANT)
+        return value if isinstance(value, (list, dict)) else _NOT_CONSTANT
+    if isinstance(expr, ast.Literal) and isinstance(expr.value, (list, dict)):
+        return _constant_value(expr.value, context)
+    if isinstance(expr, ast.MapLiteral):
+        return _constant_value(expr, context)
     return _NOT_CONSTANT
 
 
@@ -12862,8 +12936,60 @@ def _merge_keyed_action(context, ids, item, k_value_sql) -> bool:
     return False
 
 
+_MERGE_COMPUTED = (ast.FunctionCall, ast.CaseExpression, ast.BooleanExpression, ast.SubscriptExpression)
+
+
+def _fold_merge_values(merge, context):
+    """`merge` with each property value that is a computation over literals and parameters worked out.
+
+    The create half worked `MERGE (m:L {id: toString(1)})` out, but the existence guard and the pass that finds the node
+    for a following SET or RETURN compared the value's text (`FunctionCall(function_name='tostring', ...)`): the node
+    was made under '1', a SET matched nothing, and the next run made it again (4.8.0). The values are folded to
+    literals first, so all three read one value. A copy is returned (the parse tree is cached); the clause itself when
+    nothing is computed. A computation of literals and parameters that cannot be worked out here (`abs(-3)`, a list
+    subscript) is refused by name; one that reads a row's values (`n.k + 1`) is the per-row paths' (merge_rows) and is
+    left alone.
+    """
+    import copy
+
+    from iris_vector_graph.cypher.merge_rows import _vars_in
+
+    params = set(getattr(context, "input_params", None) or {})
+    literal_vars = set(getattr(context, "foreach_literals", None) or {})
+
+    def fold(el):
+        changed = {}
+        for k, v in (el.properties or {}).items():
+            if not isinstance(v, _MERGE_COMPUTED):
+                continue
+            folded = _fold_or_raise(v, context)
+            if folded is not _NOT_CONSTANT:
+                changed[k] = ast.Literal(value=folded)
+            elif _vars_in(v) <= params | literal_vars:
+                raise ValueError(
+                    f"MERGE cannot work out the value of property '{k}' before it writes: pass it as a $parameter, "
+                    f"or compute it in a WITH (WITH <expression> AS {k} MERGE (n {{{k}: {k}}}))"
+                )
+        if not changed:
+            return el
+        el = copy.copy(el)
+        el.properties = {**el.properties, **changed}
+        return el
+
+    nodes = [fold(n) for n in merge.pattern.nodes]
+    rels = [fold(r) for r in merge.pattern.relationships]
+    if all(a is b for a, b in zip(nodes, merge.pattern.nodes)) and all(
+        a is b for a, b in zip(rels, merge.pattern.relationships)
+    ):
+        return merge
+    merge = copy.copy(merge)
+    merge.pattern = ast.GraphPattern(nodes=nodes, relationships=rels)
+    return merge
+
+
 def translate_merge_clause(merge, context, metadata):
     _refuse_row_names(merge)
+    merge = _fold_merge_values(merge, context)
     _bound_before = set(context.variable_aliases)
     # Validate that MERGE pattern does not contain null property values.
     # Cypher semantic rule: null cannot be matched in MERGE operations.
@@ -13409,6 +13535,41 @@ def translate_merge_clause(merge, context, metadata):
                 context.dml_statements.append(stmt)
         return f"__IDS_{_merge_caps[sig][0]}__"
 
+    _new_edge_ids: list = []
+
+    def _rel_action_gate(is_create):
+        """SQL (and its params) to add to the WHERE of a relationship action's UPDATE of rdf_edges.
+
+        ON CREATE writes only the edges this MERGE creates: the UPDATE runs after the edge insert, which cannot tell the
+        edge it made from one it matched, so the pairs the insert will create are read first (a capture placed ahead
+        of the insert) and the UPDATE is limited to them (4.8.0: `MERGE (a)-[r:R]->(b) ON CREATE SET r.count = 1`
+        reset the count of an edge it matched). ON MATCH writes are moved ahead of the insert (`_pre_edge_insert`)
+        and need no gate."""
+        if not is_create or not _edge_contexts:
+            return "", []
+        if not _new_edge_ids:
+            src_a, tgt_a, rel_type = _edge_contexts[0]
+            from_parts = context.from_clauses[:_pre_from_len]
+            join_parts = context.join_clauses[:_pre_join_len]
+            where_parts = context.where_conditions[:_pre_where_len]
+            params = context.join_params[:_pre_join_params_len] + context.where_params[:_pre_where_params_len]
+            exists_sql, exists_params = _merge_edge_exists_sql(_edge_rels[0], src_a, tgt_a, rel_type, context)
+            seq = getattr(context, "_merge_capture_seq", 0)
+            context._merge_capture_seq = seq + 1
+            _pre_edge_insert.append(len(context.dml_statements))
+            context.dml_statements.append(
+                (
+                    f"__capture_ids__ m{seq}\nSELECT {src_a}.node_id || CHAR(1) || {tgt_a}.node_id FROM "
+                    + ", ".join(from_parts)
+                    + "".join(" " + j for j in join_parts)
+                    + (" WHERE " + " AND ".join(where_parts) + " AND" if where_parts else " WHERE")
+                    + f" NOT EXISTS ({exists_sql})",
+                    params + exists_params,
+                )
+            )
+            _new_edge_ids.append(f"__IDS_m{seq}__")
+        return f" AND (s || CHAR(1) || o_id) IN ({_new_edge_ids[0]})", []
+
     # A node MERGE names by its id (`MERGE (n:OM {id: 'om'})`) has no generated id to tell the node it made from one
     # it matched: ON CREATE wrote every node lacking the key (its node alias read as the whole table) and ON MATCH
     # wrote nothing (the alias read as an id) (4.6.0 R212 / R214). Both now write the ids read before the inserts.
@@ -13419,7 +13580,7 @@ def translate_merge_clause(merge, context, metadata):
     context._merge_writes_default = context.graph_context is None
     for action, is_create in [(merge.on_create, True), (merge.on_match, False)]:
         if action:
-            for item in _merge_action_items(action.items, context):
+            for item in _snapshot_set_items(_merge_action_items(action.items, context), context):
                 if (
                     _keyed_ids is not None
                     and isinstance(item, ast.SetItem)
@@ -13525,13 +13686,15 @@ def translate_merge_clause(merge, context, metadata):
                         if not isinstance(v, ast.Literal):
                             # an expression (`ON MATCH SET r.w = r.w + 1`), or a parameter: written as `MATCH ...
                             # SET r.w = <v>` writes it; its AST was bound, and its repr stored (4.7.0)
+                            _gate_sql, _ = _rel_action_gate(is_create)
                             if not is_create:
                                 _pre_edge_insert.append(len(context.dml_statements))
                             _q_sql, _q_params = _merge_rel_value_sql(context, var_name, k, v)
                             context.add_dml(
                                 f'UPDATE {_table("rdf_edges")} SET qualifiers = {_q_sql} '
                                 f"WHERE s IN (SELECT {src_a}.node_id FROM {from_sql}{join_sql}{where_sql}) "
-                                f"AND p = ? AND o_id IN (SELECT {tgt_a}.node_id FROM {from_sql}{join_sql}{where_sql})",
+                                f"AND p = ? AND o_id IN (SELECT {tgt_a}.node_id FROM {from_sql}{join_sql}{where_sql})"
+                                f"{_gate_sql}",
                                 _q_params + all_params + [rel_type] + all_params,
                             )
                             continue
@@ -13542,6 +13705,7 @@ def translate_merge_clause(merge, context, metadata):
                             json_val = prop_text(val)
                         else:
                             json_val = str(val)
+                        _gate_sql, _ = _rel_action_gate(is_create)
                         if not is_create:
                             _pre_edge_insert.append(len(context.dml_statements))
                         if json_val is None:
@@ -13549,7 +13713,8 @@ def translate_merge_clause(merge, context, metadata):
                                 f'UPDATE {_table("rdf_edges")} SET qualifiers = '
                                 f"{_fn('CypherFn_IVGJSONREMOVE')}(qualifiers, ?) "
                                 f"WHERE s IN (SELECT {src_a}.node_id FROM {from_sql}{join_sql}{where_sql}) "
-                                f"AND p = ? AND o_id IN (SELECT {tgt_a}.node_id FROM {from_sql}{join_sql}{where_sql})",
+                                f"AND p = ? AND o_id IN (SELECT {tgt_a}.node_id FROM {from_sql}{join_sql}{where_sql})"
+                                f"{_gate_sql}",
                                 [k] + all_params + [rel_type] + all_params,
                             )
                         else:
@@ -13557,7 +13722,8 @@ def translate_merge_clause(merge, context, metadata):
                                 f'UPDATE {_table("rdf_edges")} SET qualifiers = '
                                 f"{_fn('CypherFn_IVGJSONSET')}(COALESCE(qualifiers, CAST('{{}}' AS VARCHAR(256))), ?, ?, ?) "
                                 f"WHERE s IN (SELECT {src_a}.node_id FROM {from_sql}{join_sql}{where_sql}) "
-                                f"AND p = ? AND o_id IN (SELECT {tgt_a}.node_id FROM {from_sql}{join_sql}{where_sql})",
+                                f"AND p = ? AND o_id IN (SELECT {tgt_a}.node_id FROM {from_sql}{join_sql}{where_sql})"
+                                f"{_gate_sql}",
                                 [k, json_val, _json_set_type(val)] + all_params + [rel_type] + all_params,
                             )
                         continue
@@ -13697,8 +13863,11 @@ def translate_merge_clause(merge, context, metadata):
                         join_sql = (" " + " ".join(join_parts)) if join_parts else ""
                         where_sql = (" WHERE " + " AND ".join(where_parts)) if where_parts else ""
                         all_params = join_params_parts + where_params_parts
+                        _gate_sql, _ = _rel_action_gate(is_create)
                         # Build the qualifiers JSON for each key in the map
                         for mk, mv in item.value.entries.items():
+                            if not is_create:
+                                _pre_edge_insert.append(len(context.dml_statements))
                             json_val = (
                                 mv.value
                                 if isinstance(mv, ast.Literal)
@@ -13713,7 +13882,8 @@ def translate_merge_clause(merge, context, metadata):
                                     f'UPDATE {_table("rdf_edges")} SET qualifiers = '
                                     f"{_fn('CypherFn_IVGJSONREMOVE')}(qualifiers, ?) "
                                     f"WHERE s IN (SELECT {src_a}.node_id FROM {from_sql}{join_sql}{where_sql}) "
-                                    f"AND p = ? AND o_id IN (SELECT {tgt_a}.node_id FROM {from_sql}{join_sql}{where_sql})",
+                                    f"AND p = ? AND o_id IN (SELECT {tgt_a}.node_id FROM {from_sql}{join_sql}{where_sql})"
+                                    f"{_gate_sql}",
                                     [mk] + all_params + [rel_type] + all_params,
                                 )
                             else:
@@ -13721,7 +13891,8 @@ def translate_merge_clause(merge, context, metadata):
                                     f'UPDATE {_table("rdf_edges")} SET qualifiers = '
                                     f"{_fn('CypherFn_IVGJSONSET')}(COALESCE(qualifiers, CAST('{{}}' AS VARCHAR(256))), ?, ?, ?) "
                                     f"WHERE s IN (SELECT {src_a}.node_id FROM {from_sql}{join_sql}{where_sql}) "
-                                    f"AND p = ? AND o_id IN (SELECT {tgt_a}.node_id FROM {from_sql}{join_sql}{where_sql})",
+                                    f"AND p = ? AND o_id IN (SELECT {tgt_a}.node_id FROM {from_sql}{join_sql}{where_sql})"
+                                    f"{_gate_sql}",
                                     [mk, str(json_val), _json_set_type(json_val)] + all_params + [rel_type] + all_params,
                                 )
                         continue
@@ -13755,10 +13926,14 @@ def translate_merge_clause(merge, context, metadata):
                         )
                         _new_q = f"COALESCE({_obj}, CAST('{{}}' AS VARCHAR(256)))"
                         if not getattr(item, "merge", False):
+                            _gate_sql, _ = _rel_action_gate(is_create)
+                            if not is_create:
+                                _pre_edge_insert.append(len(context.dml_statements))
                             context.add_dml(
                                 f'UPDATE {_table("rdf_edges")} SET qualifiers = {_new_q} '
                                 f"WHERE s IN (SELECT {src_a}.node_id FROM {from_sql}{join_sql}{where_sql}) "
-                                f"AND p = ? AND o_id IN (SELECT {tgt_a}.node_id FROM {from_sql}{join_sql}{where_sql})",
+                                f"AND p = ? AND o_id IN (SELECT {tgt_a}.node_id FROM {from_sql}{join_sql}{where_sql})"
+                                f"{_gate_sql}",
                                 all_params + all_params + [rel_type] + all_params,
                             )
                         continue
@@ -14247,6 +14422,99 @@ def _translate_set_value(expr, context, target_prop: str) -> tuple:
                 return False
         return True
 
+    def _plus_leaves(e):
+        """The operands of a `+` chain (`a + b + c`), nested `+` flattened."""
+        if isinstance(e, ast.FunctionCall) and e.function_name == "__arith_+" and len(e.arguments) == 2:
+            for a in e.arguments:
+                yield from _plus_leaves(a)
+        else:
+            yield e
+
+    def _plus_cy_arith(e) -> Optional[str]:
+        """CY_ARITH over a `+` chain of stored properties, numbers and scalar parameters (4.8.0): it adds two numbers,
+        joins two strings, and puts a scalar into a list on either side, as RETURN's `+` does; null is null. None when an
+        operand is anything else."""
+        if isinstance(e, ast.FunctionCall) and e.function_name == "__arith_+" and len(e.arguments) == 2:
+            parts = [_plus_cy_arith(a) for a in e.arguments]
+            if None in parts:
+                return None
+            return f"{_fn('CY_ARITH')}({parts[0]}, '+', {parts[1]})"
+        if isinstance(e, ast.PropertyReference):
+            safe = e.property_name.replace("'", "''")
+            return (
+                f"(SELECT _upd.val FROM {_table('rdf_props')} _upd WHERE _upd.s = {_row(e)}{_row_graph(e)} "
+                f"AND _upd.\"key\" = '{safe}')"
+            )
+        value = None
+        if isinstance(e, ast.Literal):
+            value = e.value
+        elif isinstance(e, ast.Variable) and e.is_parameter and e.name in context.input_params:
+            value = context.input_params[e.name]
+        if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+            return None
+        if isinstance(value, float):
+            return f"CAST({value!r} AS DOUBLE)"
+        if isinstance(value, str):
+            return "CAST('" + value.replace("'", "''") + "' AS VARCHAR(3641144))"
+        return str(value)
+
+    def _set_plus_value(e) -> Optional[tuple]:
+        """`(sql, params)` of a `+` SET value that may join lists (4.8.0), or None for the numeric and string forms below.
+
+        `SET n.l = n.l + n.m` stored the CAST of both to NUMERIC added (3 for [1, 2] and 3), and `SET n.l = n.l + [n.m]`
+        raised TypeError. A list on either side (a list literal, with row values or not, a list parameter, a WITH column)
+        is RETURN's value, read once ahead of the write; a stored property, a number or a scalar parameter on each is
+        CY_ARITH's, as RETURN reads them; null on either side is null."""
+        leaves = list(_plus_leaves(e))
+        if any(isinstance(a, ast.Literal) and a.value is None for a in leaves):
+            return "NULL", []
+        has_str = any(
+            (isinstance(a, ast.Literal) and isinstance(a.value, str))
+            or (isinstance(a, ast.Variable) and a.is_parameter and isinstance(context.input_params.get(a.name), str))
+            for a in leaves
+        )
+        has_list = any(
+            (isinstance(a, ast.Literal) and isinstance(a.value, (list, dict)))
+            or (isinstance(a, ast.Variable) and a.is_parameter and isinstance(context.input_params.get(a.name), (list, dict)))
+            or (isinstance(a, ast.Variable) and not a.is_parameter)
+            # a string function's answer (`toString(n.m)`) beside a stored value, which may be a list: RETURN's `+`
+            or (isinstance(a, ast.FunctionCall) and _is_string_valued(a, context))
+            for a in leaves
+        )
+        target = getattr(context, "_set_target", None)
+        if has_list:
+            if target is not None and target[1]:
+                return f"__PAIR_{_set_value_capture_key(context, target, e)}__[{_SET_ROW}]", []
+            if target is not None and _reads_only_own_node(e, target[0], context):
+                return _own_row_value_sql(e, context, target[0])
+            return None
+        if target is None:
+            own_rel = _own_relationship_of(e, context)
+            if own_rel is not None:
+                return _own_edge_value_sql(e, context, own_rel)
+        if has_str:
+            # a string beside a stored value: the string joins a list the value holds as an element, any other value is
+            # joined as text, and a null value stays null
+            if len(leaves) == 2 and sum(isinstance(a, ast.PropertyReference) for a in leaves) == 1:
+                left, right = (_plus_cy_arith(a) for a in e.arguments)
+                prop = left if isinstance(e.arguments[0], ast.PropertyReference) else right
+                if left is not None and right is not None:
+                    return (
+                        f"CASE WHEN {prop} IS NULL THEN NULL"
+                        f" WHEN SUBSTRING(CAST({prop} AS VARCHAR(3641144)), 1, 1) = '['"
+                        f" THEN {_fn('LIST_CONCAT')}({_string_element(e.arguments[0], left, context)}, "
+                        f"{_string_element(e.arguments[1], right, context)})"
+                        f" ELSE (CAST({left} AS VARCHAR(3641144)) || CAST({right} AS VARCHAR(3641144))) END",
+                        [],
+                    )
+            return None
+        if not any(isinstance(a, ast.PropertyReference) for a in leaves):
+            return None
+        call = _plus_cy_arith(e)
+        if call is None:
+            return None
+        return f"NULLIF({call}, '')", []
+
     def _set_number_checked(a, sql: str, op: str) -> str:
         """`sql`, a property's `CAST((SELECT ...) AS NUMERIC)`, raising TypeError for a stored value that is no number
         (4.6.0 R297). The written row's own value (`CAST(val AS NUMERIC)`, which the INSERT branch rewrites) is left
@@ -14309,6 +14577,11 @@ def _translate_set_value(expr, context, target_prop: str) -> tuple:
             # The row's int/float type, as a RETURN reads it (4.6.0 R240): CAST(... AS NUMERIC) stored 2.0 * 2 as
             # the integer 4 and 1.5 * 3 as a decimal
             return _typed_set_arith(e), []
+
+        if isinstance(e, ast.FunctionCall) and e.function_name == "__arith_+":
+            plus = _set_plus_value(e)
+            if plus is not None:
+                return plus
 
         if isinstance(e, ast.FunctionCall) and e.function_name.startswith("__arith_"):
             op = e.function_name[len("__arith_") :]
@@ -15451,13 +15724,94 @@ def _require_bound_write_target(expression, context) -> None:
         raise SyntaxError(f"Undefined variable: {name}")
 
 
+#: The working property a SET item's value is read into before the clause writes anything (`_snapshot_set_items`)
+_SET_SNAPSHOT_KEY = "__ivg_set_{}"
+#: A property no item sets: reading it is null, which removes the working properties (a literal null left the key)
+_SET_SNAPSHOT_NULL = "__ivg_set_null"
+
+
+def _set_item_reads(item) -> set:
+    """The names of the variables the value of a SET item reads (a parameter is no variable)."""
+    from iris_vector_graph.cypher.merge_rows import _walk
+
+    out = set()
+    for n in _walk(getattr(item, "value", None)):
+        if isinstance(n, ast.Variable):
+            if not n.is_parameter:
+                out.add(n.name)
+        elif isinstance(getattr(n, "variable", None), str):
+            out.add(n.variable)  # a property reference, a label predicate
+    return out
+
+
+def _set_item_target(item) -> Optional[str]:
+    e = getattr(item, "expression", None)
+    if isinstance(e, ast.PropertyReference):
+        return e.variable
+    return e.name if isinstance(e, ast.Variable) else None
+
+
+def _snapshot_set_items(items, context) -> list:
+    """The items of one SET clause (or ON CREATE / ON MATCH action), such that each value reads the graph as it was
+    before the clause.
+
+    openCypher's SET is one update of the graph the clause received: every right-hand side is evaluated against it, so
+    `SET n.a = n.b, n.b = n.a` swaps (Green et al., "Updating graph databases with Cypher", PVLDB 2019). The statements
+    are written item after item and each reads the rows as the items before it left them: both properties ended with
+    b's value, and `SET n.a = 5, n.b = n.a` stored 5 (4.8.0). An item whose value reads a variable an earlier item of the
+    clause writes is read first, into a working property of its own target (`__ivg_set_<i>`, which no earlier item has
+    written); the clause then writes every item, those items from the working property, and last removes the working
+    properties. A `+=` with a map known before the query runs is its keys, written one by one (`n += {a: 1, b: n.a}`
+    reads `a` as it was). A clause where no item reads what an earlier one writes comes back as it was.
+    """
+    # a `+=` with a map known before the query runs is its keys, written one by one
+    flat = []
+    for item in items:
+        entries = None
+        if isinstance(item, ast.SetItem) and isinstance(item.expression, ast.Variable) and item.merge:
+            entries = _set_map_entries(item.value, context)
+        if entries is None:
+            flat.append(item)
+        else:
+            flat.extend(
+                ast.SetItem(expression=ast.PropertyReference(item.expression.name, k), value=v) for k, v in entries
+            )
+    if len(flat) < 2:
+        return list(items)
+    written, hazard = set(), set()
+    for i, item in enumerate(flat):
+        if _set_item_reads(item) & written:
+            hazard.add(i)
+        target = _set_item_target(item)
+        if target is not None:
+            written.add(target)
+    if not hazard:
+        return list(items)
+    snap, final, clean = [], [], []
+    for i, item in enumerate(flat):
+        if i not in hazard or not isinstance(item.expression, ast.PropertyReference):
+            # no property of its own to read ahead into (`n += properties(n)`, a `+=` of a map only the row knows, which
+            # translate_set_clause refuses by name): left as it is
+            final.append(item)
+            continue
+        var, key = item.expression.variable, item.expression.property_name
+        tmp = _SET_SNAPSHOT_KEY.format(len(snap))
+        snap.append(ast.SetItem(expression=ast.PropertyReference(var, tmp), value=item.value))
+        final.append(ast.SetItem(expression=ast.PropertyReference(var, key), value=ast.PropertyReference(var, tmp)))
+        # removed by a value that reads as null: a literal null stored an empty value under the key (KNOWN_ISSUES)
+        clean.append(
+            ast.SetItem(expression=ast.PropertyReference(var, tmp), value=ast.PropertyReference(var, _SET_SNAPSHOT_NULL))
+        )
+    return snap + final + clean
+
+
 def translate_set_clause(set_cl, context, metadata):
     _refuse_row_names(set_cl)
     # Track which properties are being SET so we can exclude them from the final SELECT WHERE clause
     if not hasattr(context, "_set_properties"):
         context._set_properties = set()
 
-    for item in set_cl.items:
+    for item in _snapshot_set_items(set_cl.items, context):
         _require_bound_write_target(item.expression, context)
         entries = None
         if isinstance(item.expression, ast.Variable) and not isinstance(item.value, list):
@@ -21823,6 +22177,28 @@ def _row_list_element_arith(expr, op, left, right, context) -> Optional[str]:
     return f"CASE WHEN {cond} THEN {_fn('CY_TEMPORAL_ARITH')}({left}, '{op}', {right}) ELSE {call} END"
 
 
+def _string_element(arg, sql, context) -> str:
+    """Operand `sql` of a `+` as LIST_CONCAT must read it when the other side is a list. A string known before the query
+    runs (a literal, a parameter) is a one-element list of that string: LIST_CONCAT reads text that spells a number as the
+    number, so `n.l + '5'` of [1, 2] answered [1, 2, 5] (4.8.0). Any other operand is as it is."""
+    value = None
+    if isinstance(arg, ast.Literal):
+        value = arg.value
+    elif isinstance(arg, ast.Variable) and arg.is_parameter:
+        value = (getattr(context, "input_params", None) or {}).get(arg.name)
+    if not isinstance(value, str):
+        if _is_string_valued(arg, context) and "?" not in sql:
+            # a string function's answer (`toString(n.m)`): its one-element JSON list, null staying null
+            return f"CASE WHEN {sql} IS NULL THEN NULL ELSE JSON_ARRAY({sql}) END"
+        return sql
+    import json as _json
+
+    literal = "'" + _json.dumps([value]).replace("'", "''") + "'"
+    if "?" in sql or "SELECT" in sql.upper():
+        return f"CASE WHEN {sql} IS NULL THEN NULL ELSE {literal} END"
+    return literal
+
+
 def _expr_arith(expr, context, segment):
     op = expr.function_name[len("__arith_") :]
     if op in ("-", "*", "/", "%", "^"):
@@ -21894,6 +22270,12 @@ def _expr_arith(expr, context, segment):
         # Cypher ^ always returns float (4^3 = 64.0 per spec)
         return f"CAST(POWER({left}, {right}) AS DOUBLE)"
     if op == "+":
+        if any(isinstance(a, ast.Literal) and a.value is None for a in expr.arguments):
+            # 4.8.0: null on either side is null (`n.l + null` answered the text '[1, 2]', `null + [1]` [null, 1]). A
+            # marker the operands hold stays in the statement, once each
+            if "?" in left + right:
+                return f"CASE WHEN {left} IS NULL AND {right} IS NULL THEN NULL ELSE NULL END"
+            return "NULL"
 
         def _is_str(arg):
             # a nested + is a string unless it concatenates lists
@@ -21966,11 +22348,29 @@ def _expr_arith(expr, context, segment):
         if any(_held_list_value(a, context) is not None for a in expr.arguments) and not (
             _is_fully_literal(expr.arguments[0]) and _is_fully_literal(expr.arguments[1])
         ):
-            return f"{_fn('LIST_CONCAT')}({left}, {right})"
+            return (
+                f"{_fn('LIST_CONCAT')}({_string_element(expr.arguments[0], left, context)}, "
+                f"{_string_element(expr.arguments[1], right, context)})"
+            )
         left_str = _is_str(expr.arguments[0])
         right_str = _is_str(expr.arguments[1])
         if left_str or right_str:
-            return f"(CAST({left} AS VARCHAR(3641144)) || CAST({right} AS VARCHAR(3641144)))"
+            joined = f"(CAST({left} AS VARCHAR(3641144)) || CAST({right} AS VARCHAR(3641144)))"
+            other, other_sql = (expr.arguments[1], right) if left_str and not right_str else (expr.arguments[0], left)
+            if (
+                not (left_str and right_str)
+                and (isinstance(other, ast.PropertyReference) or (isinstance(other, ast.Variable) and not other.is_parameter))
+                and "?" not in left + right
+            ):
+                # 4.8.0: a stored value may be a list, which a string joins as an element (`n.l + 'a'` answered the text
+                # '[1, 2]a'), and a null stays null
+                return (
+                    f"CASE WHEN {other_sql} IS NULL THEN NULL"
+                    f" WHEN SUBSTRING(CAST({other_sql} AS VARCHAR(3641144)), 1, 1) = '['"
+                    f" THEN {_fn('LIST_CONCAT')}({_string_element(expr.arguments[0], left, context)}, "
+                    f"{_string_element(expr.arguments[1], right, context)}) ELSE {joined} END"
+                )
+            return joined
         left_list = _is_list(expr.arguments[0])
         right_list = _is_list(expr.arguments[1])
         if (
@@ -22052,15 +22452,10 @@ def _expr_arith(expr, context, segment):
             or _is_definitely_string(rarg)
         ):
             # Evaluate left/right once in an __arrc subquery to avoid ? appearing multiple times.
-            # String-trim array concat: trim ] from left, [ from right, join with comma.
             # Each of left/right may contain ? params; they must appear exactly once in the SQL.
-            def _rt_ensure_array_str(arg_expr, alias):
-                if isinstance(arg_expr, ast.PropertyReference) or _is_list(arg_expr):
-                    return alias
-                return f"('[' || {alias} || ']')"
-
-            la_str = _rt_ensure_array_str(larg, "__la")
-            ra_str = _rt_ensure_array_str(rarg, "__ra")
+            # 4.8.0: a list on either side is LIST_CONCAT's (a list joins the list, a scalar is appended or prepended as
+            # it is, and null on either side is null); a trim of the brackets dropped the scalar and the nulls: `n.l + n.m`
+            # of [1, 2] and 3 answered [1, 2], and `n.l + n.zz` too
             # 4.6.0 R300: two numbers add; a string (or a number beside one) concatenates as openCypher's + does, through
             # CY_ARITH, which reads each operand's own type (a stored $DOUBLE 2.0 spells '2.0'). It read 'a' as 0.
             # The raw operands are columns of their own unless one holds a marker, which must be named once.
@@ -22070,15 +22465,12 @@ def _expr_arith(expr, context, segment):
             concat = _keeps_udf_error(f"{_fn('CY_ARITH')}({lv}, '+', {rv})")
             return (
                 f"(SELECT CASE"
+                f" WHEN __la IS NULL OR __ra IS NULL THEN NULL"
                 f" WHEN SUBSTRING(__la, 1, 1) = '[' OR SUBSTRING(__ra, 1, 1) = '['"
-                f" THEN CASE"
-                f" WHEN CHAR_LENGTH({la_str}) > 2 AND CHAR_LENGTH({ra_str}) > 2"
-                f" THEN SUBSTRING({la_str}, 1, CHAR_LENGTH({la_str})-1) || ',' || SUBSTRING({ra_str}, 2)"
-                f" WHEN CHAR_LENGTH({la_str}) > 2 THEN {la_str}"
-                f" ELSE {ra_str} END"
+                f" THEN {_fn('LIST_CONCAT')}({_string_element(larg, '__la', context)}, "
+                f"{_string_element(rarg, '__ra', context)})"
                 f" WHEN SUBSTRING(__la, 1, 1) = 'P' OR SUBSTRING(__ra, 1, 1) = 'P'"
                 f" THEN {_fn('CY_TEMPORAL_ARITH')}(__la, '+', __ra)"
-                f" WHEN ISNUMERIC(__la) = 1 AND ISNUMERIC(__ra) = 1 THEN (CAST(__la AS DOUBLE) + CAST(__ra AS DOUBLE))"
                 f" ELSE {concat} END"
                 f" FROM (SELECT CAST({left} AS VARCHAR(3641144)) AS __la,"
                 f" CAST({right} AS VARCHAR(3641144)) AS __ra{raw_cols}) __arrc)"
@@ -32219,7 +32611,9 @@ def _expr_function_body(expr, context, segment):
         static = _cmp_static_value(arg0, context)
         known = _operand_kind(arg0, context) if static is _NO_STATIC_VALUE else None
         if (static is not _NO_STATIC_VALUE and static is not None and not isinstance(static, (str, list))) or (
-            static is _NO_STATIC_VALUE and _numeric_static_type(arg0, context) is not None
+            static is _NO_STATIC_VALUE
+            and _numeric_static_type(arg0, context) is not None
+            and not _plus_over_row_values(arg0, context)
         ) or (known is not None and known[1] and known[0] not in ("str", "list")):
             # openCypher's size() takes a list or a string: size(5) and size(true) answered 1, size({k: 1}) 8
             # (4.6.0 R308)
@@ -33631,6 +34025,10 @@ def translate_return_clause(ret, context):
                 # 4.6.0 R311: a mathematical function answers a FLOAT (5.4.0 read sqrt(12.96) as Decimal('3.6')). Only the
                 # column: as an operand it keeps its check (its SQL answers a number for a bad argument, R308)
                 _num_t = "float"
+            if _typed and _plus_over_row_values(item.expression, context):
+                # 4.8.0: CY_TYPED reads the sum's own type (CY_ARITH adds a stored 2 and 1.5 as 3.5); the 'int' default
+                # of a bare property rounded it to 4
+                _num_t = None
             if _is_min_max_of_rel_prop(item.expression, context):
                 _num_t = None  # 4.6.0 R307: typed by the rel-prop decode; 'int' rounded min(r.w) of 0.95 to 1
             if _typed and _is_min_max_of_node_value(item.expression, context):
@@ -33969,7 +34367,8 @@ def translate_with_clause(with_clause, context):
         if isinstance(item.expression, ast.PropertyReference) or (
             isinstance(item.expression, ast.Variable)
             and item.expression.name in context.prop_text_vars
-        ) or _with_list_val:
+        ) or _with_list_val or _plus_over_row_values(item.expression, context):
+            # 4.8.0: a `+` of stored values is a list, a number or a string as the row holds it, as a property is
             context.prop_text_vars.add(alias)
         else:
             context.prop_text_vars.discard(alias)

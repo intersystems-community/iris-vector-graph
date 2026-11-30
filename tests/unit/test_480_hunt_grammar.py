@@ -46,7 +46,7 @@ ROOT_CAUSES = [
     (
         "set-rel-property-computed",
         "unsupported-feature",
-        "MATCH ()-[r:T]->() SET r.total = r.a + r.b",
+        "MATCH ()-[r:T]->() SET r.total = r.a * r.b",
     ),
     (
         "rel-bound-by-write-is-a-node",
