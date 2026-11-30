@@ -113,6 +113,41 @@
 - **New server class `Graph.KG.LedgerShapeLog`** holds the digest log (`^IVG.LedgerShapes`): run `initialize_schema()`
   once in each namespace. `pyshacl` joins the `dev` extra; the validator itself stays optional (`[rdf]`).
 
+**Fixed: the ledger, found in review of the 4.8.0 work**
+
+- **A commit that changed nothing no longer records a shape check on the head.** With shapes registered, committing
+  the state the head already holds answered `unchanged` and then tried to record a validation entry against the old
+  head: either the second entry was refused and the call raised `CouldNotValidateError` ("taken back"), or
+  `validated_against(head)` named a shape set the head was never validated against. An unchanged commit now records
+  nothing and the head's `validated_against` stays what it was.
+- **A caller cannot skip the shapes by naming a kind.** `ledger.commit(cs, kind="adoption")` (or `"seal"`) went
+  around the shape gate, and `Graph.KG.Ledger.Commit` accepted any kind. `commit()` now writes a changeset and raises
+  `LedgerError` for any other kind; `Commit` refuses it with `invalid_kind`. The adoption `verify(adopt=True)` makes
+  has its own entry point, `Graph.KG.Ledger.CommitAdoption`. A caller that passed `kind=` to `commit()` must drop it.
+- **A shape registered between the probe and the commit is checked.** `commit()` probed for shapes and, finding none,
+  sent the changeset unpinned, so a shape registered a moment later was never applied to it. The server now refuses
+  such a commit (`shapes_registered`) under the head lock, and `commit()` checks the changeset against the shapes and
+  sends it again. A commit with no shape registered costs what it did.
+- **`verify()` no longer fails an honest ledger because a commit landed while it ran.** It read the head, then the
+  chain up to whatever the head was by then; the commit's recorded root (or its revision row, written before the head
+  pointer moves) was then a `state_root_beyond_head`, a `state_root_mismatch` or an `extra_revision`, and the failure
+  was recorded in the statistics. `verify()` now judges the chain at the head it read first. A revision row beyond
+  the head still fails as an `extra_revision` when the head stays where it is. Not changed: the comparison of the
+  tables with the replay still reads the tables once, so a commit landing during that read can show as a difference.
+- **A failed read of the ledger's state is not "no ledger".** The strict-mode guard answered any error from the
+  dictionary read or `Meta` as a ledger that was never enabled, for five seconds, so a refused read let structural
+  writes through a strict ledger. A read that fails now raises `LedgerVerificationReadError` naming `Meta` and refuses
+  the write, and is not cached. An engine with no Native API connection has nothing to read the ledger with and is
+  unchanged (the cause is logged at debug). Two swallows now log their cause: a rejection that could not be counted
+  (warning) and the `^NKG` skeleton probe after a commit (warning; a failed read still flags the skeleton stale).
+- **A credential in a connection descriptor is refused by the server too.** The rule lived in `Observation.__post_init__`,
+  so a payload sent straight to `Graph.KG.Ledger.Commit` stored a descriptor with a password in `obs_connection`. The
+  same names, value shapes and limits are now checked in ObjectScript before the commit takes its lock
+  (`observation_credential`, `invalid_observation`); a test holds the two copies of the lists to each other. The
+  1,024-character bound now measures the JSON text the column holds (16 short names with 58-character values passed
+  the old count and overran the column), and the server refuses an over-long descriptor instead of truncating it.
+  `Graph.KG.Ledger` changed: run `initialize_schema()` once in each namespace.
+
 **Added: reading the graph as of a revision or a time**
 
 - **`engine.execute_cypher(query, as_of=...)` reads the graph as it stood at a revision.** `as_of` is a revision id, a
