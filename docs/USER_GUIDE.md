@@ -401,9 +401,16 @@ BY`, `SKIP` and `LIMIT` inside the braces are refused by name.
   named with three or more parts (`a.b.c(1)`), because IRIS has no SQL function with such a name; `schema.name(1)` is
   passed to SQL as it was.
 
-```cypher
-MATCH (a:Person&!Retired WHERE a.born > 1990)-[:KNOWS]->{1,2}(b:(Person|Company))
-RETURN a.name || ' knows ' || b.name AS line, COUNT { (b)-[:KNOWS]->() } AS fans
+On the graph of section 2 (no one has a `Retired` label, and `name` stands in for `born`):
+
+```python
+rows = engine.execute_cypher(
+    "MATCH (a:Person&!Retired WHERE a.name = 'Alice')-[:KNOWS]->{1,2}(b:(Person|Company)) "
+    "RETURN a.name || ' knows ' || b.name AS line, COUNT { (b)-[:KNOWS]->() } AS fans "
+    "ORDER BY line"
+).rows
+rows
+# → [['Alice knows Bob', 1], ['Alice knows Carol', 1], ['Alice knows Carol', 1], ['Alice knows Dave', 1]]
 ```
 
 ### Where a query runs
@@ -1353,14 +1360,17 @@ observation={"instance": "plant-a", "connection": {"kind": "native-api", "endpoi
 ```python
 from iris_vector_graph.ledger import AsOf
 
-staff = "MATCH (p:Person)-[:WORKS_AT]->(:Company) RETURN count(p) AS staff"
-then = engine.execute_cypher(staff, as_of=genesis.revision_id)
-now = engine.execute_cypher(staff, as_of=AsOf.seq(result.revision.seq))
+people = "MATCH (p:Person) RETURN count(p) AS people"
+then = engine.execute_cypher(people, as_of=genesis.revision_id)
+now = engine.execute_cypher(people, as_of=AsOf.seq(result.revision.seq))
 then.rows, now.rows
-# → ([[3]], [[4]])
+# → ([[5]], [[6]])
 now.as_of.revision_id == result.revision.revision_id, now.as_of.selector
 # → (True, 'seq')
 ```
+
+The query reads nodes only on purpose: an earlier section of this guide made temporal edges in this namespace, and a
+statement that reads relationships is refused while the namespace holds one (see "Temporal edges" below).
 
 - **What an as-of read answers from.** The revision's reconstruction, never the live graph. It is loaded into four SQL
   global temporary tables (`IVGASOF1.nodes`, `rdf_labels`, `rdf_props` and `rdf_edges`), whose rows only the reading
@@ -1528,7 +1538,7 @@ loads the archive; `merge=True` adds to what is there instead. `save_snapshot` r
 login that cannot read one of them gets an error naming it, and no archive.
 
 ```python
-saved = engine.save_snapshot("people.zip")
+saved = engine.save_snapshot("people.zip", layers=["sql"])
 saved["tables"]["Graph_KG.nodes"]
 # → 9
 engine.restore_snapshot("people.zip")["failed_rows"]
@@ -1540,6 +1550,11 @@ engine.node_count(), engine.node_count(graph="contractors")
 The nine nodes are the six from section 2, Frank from the ledger, and Gina and Hank. `node_count()` and
 `edge_count()` count one graph, the default graph unless you pass `graph=`, so Gina and Hank count in
 `"contractors"`.
+This namespace has a ledger with revisions (section 9), so the archive is taken with `layers=["sql"]`: the graph
+tables and no globals, so no ledger. An archive with the ledger (the default, both layers) is refused by
+`restore_snapshot` with `LedgerHistoryExistsError` when the database's ledger already holds revisions, because
+restoring it would rewrite that history; nothing is erased or written. Restore it into a namespace whose ledger is
+empty, or take the archive without its ledger as here.
 `IRISGraphEngine.snapshot_info(path)` reads an archive's contents without a connection.
 
 `export_graph_ndjson` writes the default graph as NDJSON, its nodes and then its edges, in the format
