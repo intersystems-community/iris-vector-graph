@@ -87,6 +87,8 @@ def test_a_range_of_literals_is_a_list_the_query_holds():
     assert plan is not None and len(plan.queries) == 3
     q = "UNWIND range(0, 10, 5) AS i MERGE (m:L {k: i}) WITH m, i SET m.q = i"
     assert len(plan_unwind_loop(parse_query(q), {}).queries) == 3
-    # a range with a value the query does not hold stays on the static statements
+    # a range with a parameter bound runs per row too (4.8.0, tests/unit/test_480_cs_unwind_loop.py); one whose value
+    # the query does not hold stays on the static statements
     q = "UNWIND range(1, $n) AS i MERGE (m:L {k: i}) WITH m, i SET m.q = i"
-    assert plan_unwind_loop(parse_query(q), {"n": 3}) is None
+    assert len(plan_unwind_loop(parse_query(q), {"n": 3}).queries) == 3
+    assert plan_unwind_loop(parse_query(q), {}) is None

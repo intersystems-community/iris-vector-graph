@@ -835,6 +835,37 @@ def plan_unwind_loop(q: ast.CypherQuery, params: Optional[Dict[str, Any]]) -> Op
     return UnwindLoopPlan(queries=queries, count_only=count_only, return_clause=ret)
 
 
+#: The most rows an UNWIND of a computed list (`range(1, $n)`, a list a read returns) runs the clauses after it for, one
+#: statement set per row. Longer lists raise rather than run for minutes: pass them in as a `$parameter` list of rows
+#: (no limit) or write them in batches.
+UNWIND_LOOP_MAX = 10_000
+
+
+def _int_arg(expr, params):
+    """The integer an argument of `range` works out to from literals and parameters, or None."""
+    from types import SimpleNamespace
+
+    from iris_vector_graph.cypher.translator import _NOT_CONSTANT, _fold_constant
+
+    def sized(obj):
+        # size($list) of a list parameter is its length
+        if isinstance(obj, ast.FunctionCall) and obj.function_name.lower() == "size" and len(obj.arguments) == 1:
+            a = obj.arguments[0]
+            if isinstance(a, ast.Variable) and a.is_parameter and isinstance(params.get(a.name), (list, tuple, str)):
+                return ast.Literal(value=len(params[a.name]))
+        if isinstance(obj, list):
+            return [sized(x) for x in obj]
+        if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
+            obj = copy.copy(obj)
+            for f in dataclasses.fields(obj):
+                setattr(obj, f.name, sized(getattr(obj, f.name)))
+        return obj
+
+    ctx = SimpleNamespace(input_params=params, foreach_literals={}, variable_aliases={})
+    v = _fold_constant(sized(expr), ctx)
+    return v if v is not _NOT_CONSTANT and isinstance(v, int) and not isinstance(v, bool) else None
+
+
 def _unwind_items(expr, params) -> Optional[list]:
     """The elements of a list the query holds, as Python values, or None."""
     from iris_vector_graph.cypher.translator import _is_fully_literal, _literal_to_python
@@ -845,12 +876,87 @@ def _unwind_items(expr, params) -> Optional[list]:
     if isinstance(expr, ast.Literal) and isinstance(expr.value, list) and _is_fully_literal(expr):
         return list(_literal_to_python(expr))
     if isinstance(expr, ast.FunctionCall) and expr.function_name.lower() == "range" and len(expr.arguments) in (2, 3):
-        ints = [a.value for a in expr.arguments
-                if isinstance(a, ast.Literal) and isinstance(a.value, int) and not isinstance(a.value, bool)]
-        if len(ints) == len(expr.arguments) and (len(ints) == 2 or ints[2] != 0):
-            step = ints[2] if len(ints) == 3 else 1
-            return list(range(ints[0], ints[1] + (1 if step > 0 else -1), step))
+        ints = [_int_arg(a, params) for a in expr.arguments]
+        if None in ints or (len(ints) == 3 and ints[2] == 0):
+            return None
+        step = ints[2] if len(ints) == 3 else 1
+        count = max(0, (ints[1] - ints[0]) // step + 1)
+        if count > UNWIND_LOOP_MAX:
+            raise ValueError(
+                f"UNWIND range({', '.join(str(i) for i in ints)}) would run the clauses after it for {count} rows, "
+                f"and the limit is {UNWIND_LOOP_MAX}: write the rows in batches, or pass them as a $parameter list"
+            )
+        return list(range(ints[0], ints[1] + (1 if step > 0 else -1), step))
     return None
+
+
+@dataclass
+class UnwindSourcePlan:
+    """`MATCH (s:S) WITH collect(s.k) AS ks UNWIND ks AS i MERGE ... WITH m, i SET ...`, split in two: `prefix` returns
+    the list (one read-only query), `rest()` is the query from the UNWIND on with the list as the parameter `param`,
+    which `plan_unwind_loop` runs one element at a time."""
+
+    prefix: ast.CypherQuery
+    name: str
+    param: str
+    _query: ast.CypherQuery
+    _from: int
+
+    def rest(self) -> ast.CypherQuery:
+        parts = copy.deepcopy(self._query.query_parts[self._from:])
+        parts[0].clauses[0].expression = ast.Variable(name=self.param, is_parameter=True)
+        out = copy.copy(self._query)
+        out.query_parts = parts
+        return out
+
+
+def plan_unwind_source(q: ast.CypherQuery, params: Optional[Dict[str, Any]]) -> Optional[UnwindSourcePlan]:
+    """A WITH that names a list, then `UNWIND <that name> AS i`, then what `plan_unwind_loop` runs row by row.
+
+    The list is something the statement does not hold until it runs (`collect(s.k)` over a MATCH), so the static
+    statements lost the unwound value at the WITH after the MERGE (4.8.0: the node was written under a stringified key
+    and no `q`, or the statement failed with SQLCODE -23 / -119 by how many rows were collected). The prefix is run
+    first (it only reads), and what it returns is passed to the rest as a parameter.
+
+    Declined (None): a prefix that writes, calls a procedure, or whose last WITH has a second column, a DISTINCT, a
+    WHERE, an ORDER BY, a SKIP or a LIMIT; a list name the clauses after the UNWIND read again; a query whose rest
+    `plan_unwind_loop` does not run per row.
+    """
+    if q.pattern_param_maps or q.creates_named_path or q.union_queries or q.subsequent_queries:
+        return None
+    if q.procedure_call is not None:
+        return None
+    parts = q.query_parts
+    for k in range(1, len(parts)):
+        c0 = parts[k].clauses[0] if parts[k].clauses else None
+        if isinstance(c0, ast.UnwindClause) and isinstance(c0.expression, ast.Variable) and not c0.expression.is_parameter:
+            break
+    else:
+        return None
+    unwind = parts[k].clauses[0]
+    name = unwind.expression.name
+    w = parts[k - 1].with_clause
+    if w is None or w.star or w.distinct or w.where_clause or w.order_by_clause or w.skip is not None or w.limit is not None:
+        return None
+    if len(w.items) != 1 or w.items[0].alias != name or _has_updates(parts[:k]):
+        return None
+    if any(p.procedure_call is not None for p in parts[:k]) or not all(
+        isinstance(c, _READING) for c in parts[k - 1].clauses
+    ):
+        return None
+    after = [parts[k].clauses[1:], parts[k].with_clause] + list(parts[k + 1:]) + [q.return_clause]
+    if name in _vars_in(after):
+        return None
+    prefix_parts = list(parts[: k - 1]) + [ast.QueryPart(clauses=list(parts[k - 1].clauses), with_clause=None)]
+    prefix = ast.CypherQuery(
+        query_parts=prefix_parts,
+        return_clause=ast.ReturnClause(items=[ast.ReturnItem(expression=w.items[0].expression, alias=name)]),
+    )
+    prefix.graph_context = q.graph_context
+    plan = UnwindSourcePlan(prefix=prefix, name=name, param=f"__unwind_{name}", _query=q, _from=k)
+    if plan_unwind_loop(plan.rest(), {**(params or {}), plan.param: []}) is None:
+        return None
+    return plan
 
 
 def _bind_unwound(q, unwind, names, item) -> Optional[ast.CypherQuery]:
