@@ -86,8 +86,7 @@ def test_2_the_server_refuses_a_commit_that_names_a_kind_the_system_alone_writes
     led.enable()
     led.register_shape("names", NAME_SHAPE)
     before = _revisions(w)
-    op = {"op": "create_node", "entity_kind": "node", "entity_id": f"{P}x", "attr": "", "prior": None,
-          "new": "", "graph": None}
+    op = {"op": "upsert_node", "id": f"{P}x", "labels": ["Person"]}
     resp = _raw_commit(w, "Commit", [op], kind=kind)
     assert resp["ok"] is False and resp["error"] == "invalid_kind", resp
     assert _revisions(w) == before and w.tables()["nodes"] == []
@@ -129,3 +128,135 @@ def test_3_a_shape_registered_after_the_probe_is_checked_and_the_violation_refus
     assert state["armed"] is False, "the registration did land between the probe and the commit"
     assert w.tables()["nodes"] == [] or all(not n[0].startswith(P) for n in w.tables()["nodes"])
     assert [r[2] for r in _revisions(w)] == ["genesis", "changeset"], "only the shape's registration was recorded"
+
+
+# --------------------------------------------------------------------------- #
+# defect 5: the credential rule and the descriptor bound hold at the server
+# --------------------------------------------------------------------------- #
+
+from tests.unit.test_480_observation import CREDENTIALS, LABELS  # noqa: E402
+from tests.unit.test_480_review_observation import _connection_of_json_length  # noqa: E402
+
+OP = {"op": "upsert_node", "id": f"{P}obs", "labels": ["T"]}
+
+
+def _ledger_globals(w):
+    """What a commit that was refused must leave as it was: the head, the history rows, the idempotency bindings, the
+    records and chain entries after the head."""
+    nat = w.native
+    head = int(nat.get("^IVG.Ledger", "head") or 0)
+    return {
+        "head": head,
+        "rows": _revisions(w),
+        "after_rec": nat.nextSubscript(False, "^IVG.Ledger", "rec", head),
+        "after_chain": nat.nextSubscript(False, "^IVG.Ledger", "chain", head),
+        "idem": nat.nextSubscript(False, "^IVG.Ledger", "idem", ""),
+        "nodes": w.tables()["nodes"],
+    }
+
+
+def _direct(w, observation, key=None, **meta):
+    """The class method, called as any caller of the class could call it, with an observation of the caller's making."""
+    key = key or uuid.uuid4().hex
+    return json.loads(w.native.classMethodValue(
+        "Graph.KG.Ledger", "Commit",
+        json.dumps({"actor": "mallory", "actor_type": "human", "ops": [OP], "observation": observation}),
+        json.dumps({"schema": w.schema, "idempotency_key": key, "fingerprint": uuid.uuid4().hex, **meta})))
+
+
+def test_4_a_commit_sent_straight_to_the_class_with_a_credential_in_its_descriptor_is_refused_and_nothing_is_written(w):
+    w.engine.ledger.enable()
+    before = _ledger_globals(w)
+    key = uuid.uuid4().hex
+    resp = _direct(
+        w, {"instance": "x", "connection": {"kind": "native-api", "endpoint": "h", "password": "hunter2"}}, key=key
+    )
+    assert resp["ok"] is False and resp["error"] == "observation_credential", resp
+    assert "hunter2" not in json.dumps(resp), "the refusal never repeats the value"
+    assert _ledger_globals(w) == before
+    assert w.sql(f"SELECT COUNT(*) FROM {w.schema}.ledger_revisions WHERE obs_connection LIKE '%hunter2%'") == [(0,)]
+    assert w.native.isDefined("^IVG.Ledger", "idem", key) == 0
+
+
+@pytest.mark.parametrize("name, connection", CREDENTIALS, ids=[c[0] for c in CREDENTIALS])
+def test_5_every_credential_shape_the_library_refuses_the_server_refuses_with_nothing_written(w, name, connection):
+    w.engine.ledger.enable()
+    before = _ledger_globals(w)
+    resp = _direct(w, {"instance": "plant-a", "connection": connection})
+    assert resp["ok"] is False and resp["error"] == "observation_credential", resp
+    assert _ledger_globals(w) == before
+
+
+@pytest.mark.parametrize("connection", LABELS)
+def test_6_an_ordinary_descriptor_the_library_accepts_the_server_stores_whole(w, connection):
+    w.engine.ledger.enable()
+    resp = _direct(w, {"instance": "plant-a", "connection": connection, "read_ms": 1700000000000})
+    assert resp["ok"] is True, resp
+    rows = w.sql(f"SELECT obs_instance, obs_connection, obs_read_ms FROM {w.schema}.ledger_revisions WHERE seq = ?",
+                 [resp["revision"]["seq"]])
+    assert json.loads(rows[0][1]) == connection and rows[0][0] == "plant-a" and int(rows[0][2]) == 1700000000000
+
+
+def test_7_the_server_judges_text_and_names_as_the_library_does(w):
+    """The lists and shapes of both copies, probed one value at a time through the class methods themselves."""
+    from iris_vector_graph.ledger import observation as O
+
+    values = [v for _, c in CREDENTIALS for v in c.values()] + [v for c in LABELS for v in c.values() if isinstance(v, str)]
+    values += ["", "plain", "a=b", "token", "pass word", "x" * 31 + "1", "x" * 32, "x" * 31 + "1" + "=", "Password : x", "eyJ.a.b"]
+    for v in values:
+        if isinstance(v, str):
+            got = str(w.native.classMethodValue("Graph.KG.Ledger", "CredentialOfText", v) or "") or None
+            assert got == O._credential_kind_of_text(v), v
+    names = [n for _, c in CREDENTIALS for n in c] + [n for c in LABELS for n in c]
+    names += ["Key", "KEY", "a_p.w-d", "Client-Secret", "keyspace", "monkey", "passenger", "tokens", "sig", "signing", "SAS", "Cred"]
+    for n in names:
+        got = str(w.native.classMethodValue("Graph.KG.Ledger", "CredentialOfName", n) or "") or None
+        assert got == O._credential_kind_of_name(n), n
+
+
+@pytest.mark.parametrize(
+    "observation",
+    [
+        {"instance": ""}, {"instance": "x" * 257}, {"instance": 7}, {"instance": "a\nb"},
+        {"read_ms": -1}, {"read_ms": 1.5}, {"read_ms": "1700"}, {"read_ms": True},
+        {"connection": {}}, {"connection": "jdbc"}, {"connection": {"kind": {"n": "x"}}},
+        {"connection": {"bad key": "x"}}, {"connection": {"kind": "x" * 257}},
+        {"connection": {f"k{i}": "v" for i in range(17)}},
+    ],
+)
+def test_8_an_observation_the_column_cannot_hold_is_refused_not_cut(w, observation):
+    w.engine.ledger.enable()
+    before = _ledger_globals(w)
+    resp = _direct(w, observation)
+    assert resp["ok"] is False and resp["error"] == "invalid_observation", resp
+    assert _ledger_globals(w) == before
+
+
+def test_9_the_bound_is_the_json_text_exactly_1024_is_stored_whole_and_1025_is_refused(w):
+    from iris_vector_graph.ledger import observation as O
+    from iris_vector_graph.ledger.errors import ObservationError
+
+    w.engine.ledger.enable()
+    fits = _connection_of_json_length(1024)
+    resp = _direct(w, {"connection": fits})
+    assert resp["ok"] is True, resp
+    stored = w.sql(f"SELECT obs_connection FROM {w.schema}.ledger_revisions WHERE seq = ?", [resp["revision"]["seq"]])[0][0]
+    assert stored == O.connection_json(fits) and len(stored) == 1024
+    before = _ledger_globals(w)
+    resp = _direct(w, {"connection": _connection_of_json_length(1025)})
+    assert resp["ok"] is False and resp["error"] == "invalid_observation" and "1024" in resp["reason"], resp
+    assert _ledger_globals(w) == before
+    with pytest.raises(ObservationError, match="1024"):  # the library says so before sending
+        O.Observation(connection=_connection_of_json_length(1025))
+
+
+def test_10_a_credential_through_the_library_is_still_refused_before_it_is_sent(w):
+    from iris_vector_graph.ledger.errors import ObservationCredentialError
+
+    w.engine.ledger.enable()
+    before = _ledger_globals(w)
+    with pytest.raises(ObservationCredentialError):
+        cs = Changeset(actor="a", actor_type="human", observation={"connection": {"kind": "x", "password": "hunter2"}})
+        cs.create_node(f"{P}o", ["T"])
+        w.engine.ledger.commit(cs)
+    assert _ledger_globals(w) == before

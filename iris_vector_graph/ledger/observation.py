@@ -29,6 +29,7 @@ names the field and the kind of credential, never the value.
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional
@@ -64,6 +65,16 @@ _VALUE_SHAPES = (
     ("a service token", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{20,})")),
 )
 _OPAQUE = re.compile(r"^[A-Za-z0-9+/=]{32,}$")
+
+
+def connection_json(connection: Mapping[str, Any]) -> str:
+    """The text of the descriptor as the ledger stores it (``obs_connection``): compact JSON, names in order."""
+    return json.dumps(dict(sorted(connection.items())), separators=(",", ":"), ensure_ascii=False)
+
+
+def connection_json_length(connection: Mapping[str, Any]) -> int:
+    """Its length as the column counts it: UTF-16 code units (a character outside the BMP is two)."""
+    return len(connection_json(connection).encode("utf-16-le")) // 2
 
 
 def _credential_kind_of_text(text: str) -> Optional[str]:
@@ -119,14 +130,12 @@ def _check_shape(connection: Any) -> None:
         raise ObservationError("connection must be a non-empty object of names and values")
     if len(connection) > CONNECTION_KEYS_MAX:
         raise ObservationError(f"connection has more than {CONNECTION_KEYS_MAX} names")
-    total = 0
     for name, value in connection.items():
         if not isinstance(name, str) or not _NAME_OK.match(name) or len(name) > CONNECTION_NAME_MAX:
             raise ObservationError(
                 f"connection name {name!r} is not 1 to {CONNECTION_NAME_MAX} letters, digits, underscore, dot or dash"
             )
         if isinstance(value, bool) or isinstance(value, (int, float)):
-            total += len(str(value))
             continue
         if not isinstance(value, str):
             raise ObservationError(f"connection must be flat: {name!r} is a {type(value).__name__}, not text or a number")
@@ -134,9 +143,12 @@ def _check_shape(connection: Any) -> None:
             raise ObservationError(f"connection value {name!r} is longer than {CONNECTION_VALUE_MAX} characters (256)")
         if _CONTROL.search(value):
             raise ObservationError(f"connection value {name!r} holds a control character")
-        total += len(value) + len(name)
-    if total > CONNECTION_TOTAL_MAX:
-        raise ObservationError(f"connection is longer than {CONNECTION_TOTAL_MAX} characters in all (1024)")
+    # the bound is the text the column holds (obs_connection, %String(MAXLEN=1024)), quotes and separators included
+    if connection_json_length(connection) > CONNECTION_TOTAL_MAX:
+        raise ObservationError(
+            f"connection is longer than {CONNECTION_TOTAL_MAX} characters as JSON text (1024): "
+            "fewer or shorter names and values"
+        )
 
 
 @dataclass(frozen=True)

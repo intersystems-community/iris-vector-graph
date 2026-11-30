@@ -77,7 +77,8 @@ class ReconstructionTooLargeError(LedgerError):
 
 class ObservationError(LedgerError, ValueError):
     """An observation (instance label, connection descriptor, read time) is malformed (spec 265 story 8). Raised
-    before anything is sent: a ValueError too, as the other client-side checks of a changeset are."""
+    before anything is sent: a ValueError too, as the other client-side checks of a changeset are. The server holds the
+    same rule (``invalid_observation``) for a commit that did not come through the library."""
 
 
 class ObservationCredentialError(ObservationError):
@@ -302,6 +303,8 @@ _WIRE_MAP = {
     "redaction_in_progress": RedactionInProgressError,
     "invalid_target": InvalidRedactionTargetError,
     "shapes_registered": ShapesRegisteredError,
+    "observation_credential": ObservationCredentialError,
+    "invalid_observation": ObservationError,
 }
 
 

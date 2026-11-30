@@ -22,6 +22,28 @@ Parameter LOCKTIMEOUT = 30;
 
 Parameter CHUNKCHARS = 1000000;
 
+/// Spec 265 story 8 (FR-044 to FR-049): the observation a commit may carry. These are iris_vector_graph/ledger/
+/// observation.py's limits and credential rule, the same rule held at the server so a caller that does not use the
+/// Python library cannot store a credential. tests/unit/test_480_review_observation.py holds the two to each other.
+Parameter OBSINSTANCEMAX = 256;
+
+Parameter OBSKEYSMAX = 16;
+
+Parameter OBSNAMEMAX = 64;
+
+Parameter OBSVALUEMAX = 256;
+
+/// The JSON text of the descriptor, as obs_connection (%String(MAXLEN=1024)) holds it: refused beyond this, never cut.
+Parameter OBSCONNECTIONMAX = 1024;
+
+/// A name is a credential name when, lower-cased with " _.-" removed, it is one of CREDNAMEEXACT or holds one of CREDNAMEPART.
+Parameter CREDNAMEEXACT = "key,pass,pwd,sig,sas,cred,creds";
+
+Parameter CREDNAMEPART = "password,passwd,passphrase,secret,token,apikey,accesskey,privatekey,credential,authorization,bearer,cookie,sessionid,signature";
+
+/// An opaque run: a whole value of these characters, 32 or more, holding a letter and a digit.
+Parameter CREDOPAQUE = "[A-Za-z0-9+/=]{32,}";
+
 /// ---------------------------------------------------------------- helpers
 
 ClassMethod NowMs() As %Integer
@@ -56,6 +78,87 @@ ClassMethod MetaGet(pObj As %DynamicObject, pKey As %String, pDefault As %String
     Set tType = pObj.%GetTypeOf(pKey)
     If (tType = "null") || (tType = "unassigned") Return pDefault
     Return pObj.%Get(pKey)
+}
+
+/// "" when pText does not have the shape of a credential, else what it looks like: observation.py's
+/// _credential_kind_of_text, pattern for pattern and in the same order (ICU regular expressions, as Python's re runs them).
+ClassMethod CredentialOfText(pText As %String) As %String
+{
+    Set tKind(1) = "a user and password before the host", tRegex(1) = "[^/\s:@]+:[^/\s@]+@[^/\s@]"
+    Set tKind(2) = "a password or token assignment", tRegex(2) = "(?i)(?:^|[^a-z0-9])[a-z0-9_.-]*(?:pwd|password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|authorization|credentials?)\s*=\s*\S"
+    Set tKind(3) = "a signature assignment", tRegex(3) = "(?i)(?:^|[?&;\s])(?:sig|signature)\s*=\s*\S"
+    Set tKind(4) = "a Bearer or Basic header value", tRegex(4) = "(?i)^\s*(?:bearer|basic)\s+[A-Za-z0-9+/=._~-]{8,}"
+    Set tKind(5) = "a JSON web token", tRegex(5) = "eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*"
+    Set tKind(6) = "an AWS access key id", tRegex(6) = "\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"
+    Set tKind(7) = "a private key block", tRegex(7) = "-----BEGIN [A-Z ]*PRIVATE KEY-----"
+    Set tKind(8) = "a service token", tRegex(8) = "\b(?:gh[pousr]_[A-Za-z0-9]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{20,})"
+    For tI = 1:1:8 {
+        If $Locate(pText, tRegex(tI)) Return tKind(tI)
+    }
+    If $Match(pText, "^" _ ..#CREDOPAQUE _ "$") && ($Locate(pText, "[A-Za-z]") > 0) && ($Locate(pText, "[0-9]") > 0) Return "an opaque secret-shaped string"
+    Return ""
+}
+
+/// "" when pName is not a credential name, else "a credential name": observation.py's _credential_kind_of_name.
+ClassMethod CredentialOfName(pName As %String) As %String
+{
+    Set tNorm = $Translate($ZConvert(pName, "L"), " _.-")
+    If ("," _ ..#CREDNAMEEXACT _ ",") [ ("," _ tNorm _ ",") Return "a credential name"
+    For tI = 1:1:$Length(..#CREDNAMEPART, ",") {
+        If tNorm [ $Piece(..#CREDNAMEPART, ",", tI) Return "a credential name"
+    }
+    Return ""
+}
+
+/// "" when the observation (instance, connection, read_ms) of a commit may be stored, else the error response that
+/// refuses the commit: observation_credential for a credential, invalid_observation for anything the column cannot hold.
+/// observation.py's Observation checks, so a caller that does not use the library meets the same refusals. A message
+/// names the field and the kind, never the value; nothing is cut to fit.
+ClassMethod ObservationRefusal(pObs As %DynamicObject) As %String
+{
+    If pObs.%IsDefined("instance") && (pObs.%GetTypeOf("instance") '= "null") {
+        Set tInstance = pObs.%Get("instance")
+        If (pObs.%GetTypeOf("instance") '= "string") || ($Length(tInstance) < 1) || ($Length(tInstance) > ..#OBSINSTANCEMAX) {
+            Return ..Err("invalid_observation", "instance must be a string of 1 to " _ ..#OBSINSTANCEMAX _ " characters")
+        }
+        If $Locate(tInstance, "[\u0000-\u001F\u007F]") Return ..Err("invalid_observation", "instance holds a control character")
+        Set tKind = ..CredentialOfText(tInstance)
+        If tKind '= "" Return ..Err("observation_credential", "instance looks like it holds a credential (" _ tKind _ "); it is not stored")
+    }
+    If pObs.%IsDefined("read_ms") && (pObs.%GetTypeOf("read_ms") '= "null") {
+        Set tReadMs = pObs.%Get("read_ms")
+        If (pObs.%GetTypeOf("read_ms") '= "number") || (tReadMs < 0) || (tReadMs '= (tReadMs \ 1)) {
+            Return ..Err("invalid_observation", "read_ms must be a non-negative integer (epoch milliseconds)")
+        }
+    }
+    If pObs.%IsDefined("connection") && (pObs.%GetTypeOf("connection") '= "null") {
+        If pObs.%GetTypeOf("connection") '= "object" Return ..Err("invalid_observation", "connection must be a non-empty object of names and values")
+        Set tConn = pObs.%Get("connection")
+        Set tCount = 0, tIter = tConn.%GetIterator()
+        While tIter.%GetNext(.tName, .tVal) { Set tCount = tCount + 1 }
+        If tCount = 0 Return ..Err("invalid_observation", "connection must be a non-empty object of names and values")
+        If tCount > ..#OBSKEYSMAX Return ..Err("invalid_observation", "connection has more than " _ ..#OBSKEYSMAX _ " names")
+        Set tIter = tConn.%GetIterator()
+        While tIter.%GetNext(.tName, .tVal) {
+            If ('$Match(tName, "[A-Za-z0-9_.-]+")) || ($Length(tName) > ..#OBSNAMEMAX) {
+                Return ..Err("invalid_observation", "a connection name is not 1 to " _ ..#OBSNAMEMAX _ " letters, digits, underscore, dot or dash")
+            }
+            If ..CredentialOfName(tName) '= "" {
+                Return ..Err("observation_credential", "connection name '" _ tName _ "' is a credential name; a descriptor names how a state was reached, never how to authenticate, and nothing is stored")
+            }
+            Set tType = tConn.%GetTypeOf(tName)
+            If (tType = "number") || (tType = "boolean") Continue
+            If tType '= "string" Return ..Err("invalid_observation", "connection must be flat: '" _ tName _ "' is not text or a number")
+            If $Length(tVal) > ..#OBSVALUEMAX Return ..Err("invalid_observation", "connection value '" _ tName _ "' is longer than " _ ..#OBSVALUEMAX _ " characters")
+            If $Locate(tVal, "[\u0000-\u001F\u007F]") Return ..Err("invalid_observation", "connection value '" _ tName _ "' holds a control character")
+            Set tKind = ..CredentialOfText(tVal)
+            If tKind '= "" Return ..Err("observation_credential", "connection['" _ tName _ "'] looks like it holds a credential (" _ tKind _ "); it is not stored")
+        }
+        // the column holds the JSON text: refused when it is longer, never cut
+        Set tJson = tConn.%ToJSON()
+        If $Length(tJson) > ..#OBSCONNECTIONMAX Return ..Err("invalid_observation", "connection is longer than " _ ..#OBSCONNECTIONMAX _ " characters as JSON text")
+    }
+    Return ""
 }
 
 /// Whether a shape is registered in pSchema: a node labelled IvgShape in the default graph, the probe Python's
@@ -544,6 +647,13 @@ ClassMethod CommitInTxn(pPayload As %String, pMetaJson As %String, ByRef pBump A
         Set tCs = {}.%FromJSON(tStream)
     } Else {
         Set tCs = {}.%FromJSON(pPayload)
+    }
+
+    // Spec 265 FR-048: an observation holding a credential, or one the column cannot hold, refuses the whole commit
+    // before the lock is taken and anything is applied; the Python library's check is not the only one.
+    If tCs.%IsDefined("observation") && (tCs.%GetTypeOf("observation") = "object") {
+        Set tRefusal = ..ObservationRefusal(tCs.%Get("observation"))
+        If tRefusal '= "" Return tRefusal
     }
 
     Lock +^IVG.Ledger("head"):..#LOCKTIMEOUT
