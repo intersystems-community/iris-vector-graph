@@ -9,7 +9,8 @@ Inputs are plain Python values:
 * ``UNREADABLE``: the marker for an item that could not be read (a whole node or relationship, a label set, a property
   or qualifier value).
 * a node: ``nodes[node_id] = (labels, props)`` where ``labels`` is an iterable of label strings or ``UNREADABLE`` and
-  ``props`` maps a name to a string or ``UNREADABLE``; or ``nodes[node_id] = UNREADABLE``.
+  ``props`` maps a name to a string or ``UNREADABLE``; or ``nodes[node_id] = UNREADABLE``; or
+  ``nodes[node_id] = (labels, props, UNREADABLE)``: a node that could not be read and holds a label or a property.
 * a relationship statement: ``(subject, predicate, object, graph_or_None, quals)`` where ``quals`` maps a name to a
   string or ``UNREADABLE``, or is ``UNREADABLE`` for the whole statement. Two statements with one tuple are two
   statements of that tuple.
@@ -65,14 +66,18 @@ def _value_hash(value: Any) -> bytes:
 def node_hash(entry: Any) -> bytes:
     if entry is UNREADABLE:
         return unreadable_hash()
-    labels, props = entry
+    labels, props = entry[0], entry[1]
     labels_hash = (
         unreadable_hash()
         if labels is UNREADABLE
         else interior({label: leaf("") for label in labels})
     )
     props_hash = interior({name: _value_hash(v) for name, v in props.items()})
-    return interior({"l": labels_hash, "p": props_hash})
+    children: Dict[Name, bytes] = {"l": labels_hash, "p": props_hash}
+    if len(entry) > 2 and entry[2] is UNREADABLE:
+        # a node that could not be read and holds state: a third child "u", the unreadable leaf
+        children["u"] = unreadable_hash()
+    return interior(children)
 
 
 def statement_hash(quals: Any) -> bytes:
@@ -173,17 +178,21 @@ def state_root_from_export_text(text: str) -> str:
     for line in lines:
         kind = line.get("type")
         if kind == "node":
+            unread_node = False
             if "unreadable" in line:
                 if line["unreadable"] is not True or version != 2:
                     raise ValueError("bad unreadable node line")
-                nodes[line["id"]] = UNREADABLE
-                continue
+                unread_node = True
+                if not line.get("labels") and not line.get("props"):
+                    nodes[line["id"]] = UNREADABLE
+                    continue
             labels = line["labels"]
             if _marker(labels):
                 if version != 2:
                     raise ValueError("marker in a version 1 file")
                 labels = UNREADABLE
-            nodes[line["id"]] = (labels, values(line["props"]))
+            entry = (labels, values(line["props"]))
+            nodes[line["id"]] = entry + (UNREADABLE,) if unread_node else entry
         elif kind == "rel":
             if "unreadable" in line:
                 if line["unreadable"] is not True or version != 2:

@@ -377,6 +377,19 @@ seven}` failed with SQLCODE -29 (`Stage1.node_id`).
   to, and `erase_graph` removes every statement of the graph; a test holds each to the rows the table holds after the
   call. A ledger enabled before this fix has no row bound to its statements and falls back to the first row of the
   tuple, as before (`Graph.KG.LedgerApply`, `Graph.KG.LedgerGenesis`: run `initialize_schema()` once in each namespace).
+- **A node that could not be read can hold a property, a label and a relationship, and still be unreadable.** The spec
+  asks for a state that holds both to be representable and to hash deterministically; the commit refused every write on
+  such a node (`node_unreadable`) and the replay dropped one. Now a `set_property`, `add_label` or a relationship that
+  ends at the node is recorded and kept, the node stays unreadable (`unreadable_items()`, an as-of read and the diff
+  still say so), the tables get the row the write needs (a relationship's row goes with its last relationship),
+  `upsert_node` ends the unreadable state and keeps what was recorded (a value it names overwrites), `delete_node` makes
+  it absent, and marking the node again discards what it held. Its state root hashes both: a node that could not be read
+  and holds a label or a property is `interior({"l", "p", "u": unreadable})`; one that holds nothing is the unreadable
+  leaf it always was, so no existing root changes. Test vectors 12 and 13 in `docs/ledger-state-root.md` were worked
+  out by hand and are reproduced by the independent implementation in the tests; the export writes the known labels
+  and properties on a node's `"unreadable":true` line. `verify()` compares the known part with the tables. The rule is
+  `specs/265-graph-version-control/plan-unreadable-with-state.md` (`Graph.KG.LedgerApply`, `Graph.KG.LedgerState`: run
+  `initialize_schema()` once in each namespace).
 
 **Fixed: Cypher functions and expressions**
 

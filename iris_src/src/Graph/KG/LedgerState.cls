@@ -92,8 +92,10 @@ ClassMethod Interior(ByRef pChildren) As %String
     Return ..Sha(tIn)
 }
 
-/// The hash of a node from the local arrays pLabels("k"_label) and pProps("k"_key) = "S"_value | "U".
-ClassMethod NodeHash(pLabelsUnread As %Boolean, ByRef pLabels, ByRef pProps) As %String
+/// The hash of a node from the local arrays pLabels("k"_label) and pProps("k"_key) = "S"_value | "U". pUnreadable: the
+/// node could not be read and holds a label or a property all the same (recorded after the mark): a third child, "u",
+/// the unreadable leaf (docs/ledger-state-root.md, "A node that could not be read and holds state").
+ClassMethod NodeHash(pLabelsUnread As %Boolean, ByRef pLabels, ByRef pProps, pUnreadable As %Boolean = 0) As %String
 {
     If pLabelsUnread {
         Set tLab = ..UnreadableHash()
@@ -110,6 +112,7 @@ ClassMethod NodeHash(pLabelsUnread As %Boolean, ByRef pLabels, ByRef pProps) As 
     Kill tTop
     Set tTop("kl") = tLab
     Set tTop("kp") = tProp
+    If pUnreadable Set tTop("ku") = ..UnreadableHash()
     Return ..Interior(.tTop)
 }
 
@@ -369,6 +372,12 @@ ClassMethod ApplyNode(pOp As %String, pId As %String, pAttr As %String, pNewV As
 {
     Set tGS = ..GS(pGraph), tK = "k" _ pId
     If pOp = "create_node" {
+        // a node that could not be read and holds what was recorded since: creating it ends the flag and keeps that
+        // (GraphState.apply; plan-unreadable-with-state.md, rule 3)
+        If $Data(^IVG.Ledger("sh", "n", tGS, tK)) && $ListGet(^IVG.Ledger("sh", "n", tGS, tK), 1) {
+            Set ^IVG.Ledger("sh", "n", tGS, tK) = $ListBuild(0, 0, 0)
+            Return
+        }
         Do ..SetNode(pGraph, pId, 0)
         Return
     }
@@ -400,8 +409,8 @@ ClassMethod ApplyNode(pOp As %String, pId As %String, pAttr As %String, pNewV As
             Return
         }
     }
+    // an unreadable node takes the write and stays unreadable (plan-unreadable-with-state.md, rule 2)
     Set tFlags = ^IVG.Ledger("sh", "n", tGS, tK)
-    If $ListGet(tFlags, 1) Return
     If pOp = "add_label" {
         If $ListGet(tFlags, 2) {
             Kill ^IVG.Ledger("sh", "n", tGS, tK, "l")
@@ -524,7 +533,7 @@ ClassMethod BlindNode(pId As %String, ByRef pLabels, ByRef pProps, ByRef pFlags)
         Set tFound = 1
         Set tF = ^IVG.Ledger("sh", "n", "d", tK)
         Set tU = $ListGet(tF, 1), tLU = $ListGet(tF, 2)
-        If 'tU Do ..CopyNode("d", tK, .pLabels, .pProps)
+        Do ..CopyNode("d", tK, .pLabels, .pProps)
     }
     If $Data(^IVG.Ledger("sh", "ni", tK)) {
         Kill tSorted
@@ -596,10 +605,10 @@ ClassMethod Refresh()
         Set tKey = ..Bytes(tId)
         If 'tFound {
             Do ..PutEntity("n", tKey, "")
-        } ElseIf $ListGet(tFlags, 1) {
+        } ElseIf $ListGet(tFlags, 1) && ($Order(tLabels("")) = "") && ($Order(tProps("")) = "") {
             Do ..PutEntity("n", tKey, ..UnreadableHash())
         } Else {
-            Do ..PutEntity("n", tKey, ..NodeHash($ListGet(tFlags, 2), .tLabels, .tProps))
+            Do ..PutEntity("n", tKey, ..NodeHash($ListGet(tFlags, 2), .tLabels, .tProps, $ListGet(tFlags, 1)))
         }
     }
     Set tK = ""

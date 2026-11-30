@@ -74,6 +74,22 @@ An entity that could not be read at all (a whole node, a whole relationship) has
 interior node above. A node with no labels and no properties still has a hash: `interior({"l": E, "p": E})` where
 `E = H(0x01)`. It is not the same as an absent node, which has no entry at all.
 
+### A node that could not be read and holds state
+
+A node that could not be read can still have a label or a property that was recorded after it could not be read (a
+property set on it, a label added to it): the node stays unreadable, and what is known about it is kept. Such a node is
+the node above with a **third child**, `"u"`, the `unreadable` hash:
+
+```text
+node_u = interior({ "l": labels, "p": props, "u": unreadable })     the node could not be read, and it holds a label or a property
+```
+
+`labels` and `props` are as above (the node holds at least one label or one property, so they are not both `E`). A
+node that could not be read and holds no label and no property is still the `unreadable` hash alone, as above. A
+readable node has no `"u"` child, so the three shapes (readable `{l, p}`, unreadable with state `{l, p, u}`, unreadable
+alone) are different bytes, and a root of a state that has none of the middle one is the root it always had. Vectors 12
+and 13 below are this shape.
+
 ### Statements that share a tuple
 
 A statement is identified by its statement id, not by its tuple. A graph in multigraph mode holds the same
@@ -145,8 +161,10 @@ above. Reading it:
    `null` for the default graph. Ignore `stmt_id` if the file has it.
 4. Version 2 only: where an item could not be read, the file holds the marker `{"unreadable":true}` where its value
    would be. A property or qualifier value that is the marker is `unreadable`; a `labels` that is the marker is an
-   unreadable label set; a node line with `"unreadable":true` is an unreadable node (it has no `labels` or `props`); a
-   rel line with `"unreadable":true` is an unreadable relationship (it has no `quals`). Nothing else is a marker: the
+   unreadable label set; a node line with `"unreadable":true` is an unreadable node, and it has `labels` and `props` only
+   when it holds a label or a property that was recorded after the mark (then it is the `node_u` of "A node that could
+   not be read and holds state"; a line with neither is the `unreadable` hash alone); a rel line with
+   `"unreadable":true` is an unreadable relationship (it has no `quals`). Nothing else is a marker: the
    empty string is a value, and an item that is not in the file is absent. A marker in a file that is not version 2, an
    `unreadable` that is not `true`, or a marker object with any other key is an error. The reason a mark was made is
    not in the file and is not in the root.
@@ -182,9 +200,17 @@ relationship is `(s, p, o, graph) {quals}`.
 | 9   | `é: [] {"a\nb": "x\ny", "ünï": "ç"}` and the node with the empty id `"": [] {}`                                             | `44f140faf4e1cd81dc8a277e64ac1a15a53f3db1795758bd8784fd6b6b67b105` |
 | 10  | `n: [] {"～" (U+FF5E): "1", "😀" (U+1F600): "2", "a": "3", "B": "4", "aa": "5"}` (sorts differently in UTF-8 and in UTF-16) | `f67cc5d7de9481993bc896e1618079b01c068dbede56f47f15804c1c5ee6684c` |
 | 11  | `a: [] {}`, `b: [] {}`; `(a,KNOWS,b,-) {w:"1.0"}`, `(a,KNOWS,b,"g1") {}`, `(b,KNOWS,a,-) {w: U, x: ""}`, `(a,LIKES,b,-) U`  | `3356ca1a2a46a32f811271df05426c6e616026c0d21861ab4d081f669b8c3f03` |
+| 12  | `a: U+[L] {k: "v"}` (the node could not be read; a label and a property were recorded after)                                | `39c431e40e3bf516dbc94e4aeb39473342a63a4b4d2a3409fd7906e17a510ee4` |
+| 13  | `a: U+[] {k: ""}` (the node could not be read; the empty string was recorded after)                                         | `3787c31d83ca3e4c9b10d2c1157393a2b79f3a415cac3fbda0fc3034bd484197` |
 
 Vectors 3 to 6 differ in one place and have four different roots: a value, the empty string, an unreadable value and
 an absent one are four different states.
+
+Vectors 12 and 13 write `U+` for a node that could not be read and holds state. In vector 12 the node's hash is
+`H(01 || 00000001 "l" labels || 00000001 "p" props || 00000001 "u" unreadable)`, with `labels = H(01 || 00000001 "L" ||
+H(00))` (`9e88c047...26c5`), `props = H(01 || 00000001 "k" || H(00 || "v"))` (`4331a06a...bb45`) and `unreadable =
+H(02)` (`dbc1b4c9...d986`); the node is `7e1c42fa...c582`, and its key `a` is placed like the node of the worked example
+below.
 
 ## Worked example
 

@@ -305,12 +305,44 @@ ClassMethod KillRelUnread(pS As %String, pP As %String, pO As %String, pGraph As
     If pAttr = "" { Kill ^IVG.Ledger("unread", "rel", pS, pP, pO, tG) } Else { Kill ^IVG.Ledger("unread", "rel", pS, pP, pO, tG, pAttr) }
 }
 
-/// An unreadable node has no row, so an operation that needs one names why.
+/// An unreadable node that holds nothing has no row, so an operation that needs one names why. (A write that states
+/// something about the node takes NodeForWrite instead: plan-unreadable-with-state.md, rule 2.)
 ClassMethod MissingNode(pSchema As %String, pId As %String) As %String
 {
     If ..NodeExists(pSchema, pId) Return ""
     If ..NodeUnread(pId, "*") Return "node_unreadable: '" _ pId _ "' could not be read; resolve it with upsert_node or delete it first"
     Return "node_not_found: '" _ pId _ "'"
+}
+
+/// The node a write is about: the row it has, or, when it could not be read and has none, the row the write needs (the
+/// tables hold no property, label or relationship without one). No record: the node stays unreadable and nothing is
+/// said about it but the write.
+ClassMethod NodeForWrite(pSchema As %String, pId As %String) As %String
+{
+    If ..NodeExists(pSchema, pId) Return ""
+    If '..NodeUnread(pId, "*") Return "node_not_found: '" _ pId _ "'"
+    Return ..EnsureEndpoint(pSchema, pId, "")
+}
+
+/// A relationship's endpoint: a node that exists, or one that could not be read (its row is made with the relationship).
+ClassMethod EndpointCheck(pSchema As %String, pId As %String) As %String
+{
+    If ..NodeExists(pSchema, pId) || ..NodeUnread(pId, "*") Return ""
+    Return "node_not_found: '" _ pId _ "'"
+}
+
+/// The bare row an unreadable endpoint was given for a relationship goes with the last relationship that needed it.
+/// pCtx("detaching", id): a detaching delete of the node itself deletes the row.
+ClassMethod DropStubEndpoint(pSchema As %String, pId As %String, ByRef pCtx)
+{
+    If '..NodeUnread(pId, "*") || $Data(pCtx("detaching", pId)) Quit
+    Set tRS = ..Run("SELECT 1 FROM " _ pSchema _ ".rdf_labels WHERE s = ? AND " _ ..#DEFAULTGRAPH, pId)
+    If (tRS.%SQLCODE < 0) || tRS.%Next() Quit
+    Set tRS = ..Run("SELECT 1 FROM " _ pSchema _ ".rdf_props WHERE s = ? AND " _ ..#DEFAULTGRAPH, pId)
+    If (tRS.%SQLCODE < 0) || tRS.%Next() Quit
+    Set tRS = ..Run("SELECT 1 FROM " _ pSchema _ ".rdf_edges WHERE (s = ? OR o_id = ?) AND " _ ..#DEFAULTGRAPH, pId, pId)
+    If (tRS.%SQLCODE < 0) || tRS.%Next() Quit
+    Do ..Run("DELETE FROM " _ pSchema _ ".nodes WHERE node_id = ? AND " _ ..#DEFAULTGRAPH, pId)
 }
 
 ClassMethod OpMarkUnreadable(pOp As %DynamicObject, ByRef pCtx, ByRef pRecords, ByRef pFirst As %String, ByRef pLast As %String) As %String
@@ -464,6 +496,10 @@ ClassMethod OpCreateNode(pOp As %DynamicObject, ByRef pCtx, ByRef pRecords, pUps
         If tRS.%SQLCODE < 0 Return "insert node failed: " _ tRS.%Message
         Do ..Rec(.pRecords, "create_node", "node", tId, "", ..EncNull(), ..Enc(""), "", $Select(tWasUnread: "prior_unreadable", 1: ""))
         If tWasUnread Do ..KillNodeUnread(tId)
+    } ElseIf tWasUnread {
+        // it could not be read and holds what was recorded since (a row): the upsert ends the flag and keeps that
+        Do ..Rec(.pRecords, "create_node", "node", tId, "", ..EncNull(), ..Enc(""), "", "prior_unreadable")
+        Do ..KillNodeUnread(tId)
     }
     Set tLabels = pOp.%Get("labels")
     If $IsObject(tLabels) {
@@ -531,7 +567,7 @@ ClassMethod OpAddLabel(pOp As %DynamicObject, ByRef pCtx, ByRef pRecords) As %St
 {
     Set tId = ##class(Graph.KG.Ledger).MetaGet(pOp, "id", "")
     If $Data(pCtx("deletedNode", tId)) Return "node '" _ tId _ "' was deleted earlier in this changeset"
-    Set tMissing = ..MissingNode(pCtx("schema"), tId)
+    Set tMissing = ..NodeForWrite(pCtx("schema"), tId)
     If tMissing '= "" Return tMissing
     Return ..AddLabel(pCtx("schema"), tId, ##class(Graph.KG.Ledger).MetaGet(pOp, "label", ""), .pRecords)
 }
@@ -559,7 +595,7 @@ ClassMethod OpSetProp(pOp As %DynamicObject, ByRef pCtx, ByRef pRecords) As %Str
     If $Data(pCtx("deletedNode", tId)) Return "node '" _ tId _ "' was deleted earlier in this changeset"
     Set tKey = ##class(Graph.KG.Ledger).MetaGet(pOp, "key", "")
     If ..IsReserved(tKey) Return "reserved_property: '" _ tKey _ "'"
-    Set tMissing = ..MissingNode(pCtx("schema"), tId)
+    Set tMissing = ..NodeForWrite(pCtx("schema"), tId)
     If tMissing '= "" Return tMissing
     Return ..SetProp(pCtx("schema"), tId, tKey, ##class(Graph.KG.Ledger).MetaGet(pOp, "value", ""), .pRecords)
 }
@@ -648,6 +684,8 @@ ClassMethod OpDeleteNode(pOp As %DynamicObject, ByRef pCtx, ByRef pRecords, ByRe
         Return ""
     }
     If '..NodeExists(tSchema, tId) Return "node_not_found: '" _ tId _ "'"
+    Set tWasUnread = ..NodeUnread(tId, "*")
+    Set pCtx("detaching", tId) = 1
     // incident live relationships of the default graph's node only. A named graph's edge ends at that graph's
     // node of the same id, which this delete leaves; before 4.6.0 R290 such an edge refused a strict delete,
     // and a detach delete removed it.
@@ -679,7 +717,7 @@ ClassMethod OpDeleteNode(pOp As %DynamicObject, ByRef pCtx, ByRef pRecords, ByRe
             If tReason '= "" Return tReason
         }
     }
-    Set tReason = ..DeleteNodeRows(tSchema, tId, .pRecords)
+    Set tReason = ..DeleteNodeRows(tSchema, tId, .pRecords, $Select(tWasUnread: "prior_unreadable", 1: ""))
     If tReason '= "" Return tReason
     Set pCtx("deletedNode", tId) = 1
     Return ""
@@ -726,9 +764,9 @@ ClassMethod OpCreateRel(pOp As %DynamicObject, ByRef pCtx, ByRef pRecords, ByRef
     Set tO = ##class(Graph.KG.Ledger).MetaGet(tT, "o", ""), tG = ##class(Graph.KG.Ledger).MetaGet(tT, "graph", "")
     If (tS = "") || (tP = "") || (tO = "") Return "tuple requires s, p and o"
     If $Data(pCtx("deletedNode", tS)) || $Data(pCtx("deletedNode", tO)) Return "endpoint was deleted earlier in this changeset"
-    Set tMissing = ..MissingNode(tSchema, tS)
+    Set tMissing = ..EndpointCheck(tSchema, tS)
     If tMissing '= "" Return tMissing
-    Set tMissing = ..MissingNode(tSchema, tO)
+    Set tMissing = ..EndpointCheck(tSchema, tO)
     If tMissing '= "" Return tMissing
     Set tQuals = pOp.%Get("quals")
     If '$IsObject(tQuals) Set tQuals = {}
@@ -1038,6 +1076,10 @@ ClassMethod DeleteRelInternal(pSchema As %String, pSeq As %Integer, pStmt As %St
         Do ..Rec(.pRecords, "delete_rel", "rel", pStmt, "", ..Enc(tPriorObj.%ToJSON()), ..EncNull(), pG, pFlags)
     }
     Set pCtx("deletedStmt", pStmt) = 1
+    If pMark = "" {
+        Do ..DropStubEndpoint(pSchema, pS, .pCtx)
+        If pO '= pS Do ..DropStubEndpoint(pSchema, pO, .pCtx)
+    }
     Return ""
 }
 

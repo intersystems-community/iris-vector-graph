@@ -52,9 +52,15 @@ def _ref_item(v):
     return _REF_UNREADABLE if v is SR.UNREADABLE else _ref_leaf(v)
 
 
-def _ref_node(labels, props) -> bytes:
+def _ref_node(labels, props, unreadable=None) -> bytes:
+    """A node; a third element, ``UNREADABLE``, is a node that could not be read and still holds a label or property
+    (docs/ledger-state-root.md, "A node that could not be read and holds state"): the readable node's two children and a
+    third, ``u``, the unreadable leaf."""
     lab = _REF_UNREADABLE if labels is SR.UNREADABLE else _ref_interior({x.encode(): _ref_leaf("") for x in labels})
-    return _ref_interior({b"l": lab, b"p": _ref_interior({k.encode(): _ref_item(v) for k, v in props.items()})})
+    children = {b"l": lab, b"p": _ref_interior({k.encode(): _ref_item(v) for k, v in props.items()})}
+    if unreadable is SR.UNREADABLE:
+        children[b"u"] = _REF_UNREADABLE
+    return _ref_interior(children)
 
 
 def _ref_rel(quals) -> bytes:
@@ -118,6 +124,8 @@ VECTORS = [
     ("node, label and the property absent", {"a": (["L"], {})}, {}),
     ("an unreadable label set", {"a": (U, {"k": "v"})}, {}),
     ("an unreadable node", {"a": U}, {}),
+    ("an unreadable node that holds a label and a property", {"a": (["L"], {"k": "v"}, U)}, {}),
+    ("an unreadable node that holds the empty string", {"a": ([], {"k": ""}, U)}, {}),
     ("non-ASCII, newline and an empty id", {"é": ([], {"a\nb": "x\ny", "ünï": "ç"}), "": ([], {})}, {}),
     (
         "names that sort differently in UTF-8 and UTF-16",
@@ -147,6 +155,8 @@ GOLDEN = {
     "node, label and the property absent": "b2c40431bf1ecbad2a46c1ecb51944231d67ace234160d3ef1637cd835da1378",
     "an unreadable label set": "a6f1b1108cdeaff8bee1c7c0735631f5f37f2824b22cbfe3f429ea67f25e276f",
     "an unreadable node": "17220dec0647c64bc1e1332dc802a3a7c3efb4549438dce5c0a6ad955bae62a7",
+    "an unreadable node that holds a label and a property": "39c431e40e3bf516dbc94e4aeb39473342a63a4b4d2a3409fd7906e17a510ee4",
+    "an unreadable node that holds the empty string": "3787c31d83ca3e4c9b10d2c1157393a2b79f3a415cac3fbda0fc3034bd484197",
     "non-ASCII, newline and an empty id": "44f140faf4e1cd81dc8a277e64ac1a15a53f3db1795758bd8784fd6b6b67b105",
     "names that sort differently in UTF-8 and UTF-16": "f67cc5d7de9481993bc896e1618079b01c068dbede56f47f15804c1c5ee6684c",
     "relationships: default graph, named graph, an unreadable qualifier, an unreadable relationship": "3356ca1a2a46a32f811271df05426c6e616026c0d21861ab4d081f669b8c3f03",

@@ -333,10 +333,14 @@ class GraphState:
         if r.entity_kind == "node":
             graph = _graph_key(r.graph)
             if op == "create_node":
+                # a node that could not be read and holds what was recorded since: creating it ends the flag and keeps
+                # that (specs/265-graph-version-control/plan-unreadable-with-state.md, rule 3)
+                old = self.nodes.get(r.entity_id) if graph is None else self.graph_nodes.get((graph, r.entity_id))
+                node = NodeState(set(old.labels), dict(old.props)) if old is not None and old.unreadable else NodeState()
                 if graph is None:
-                    self.nodes[r.entity_id] = NodeState()
+                    self.nodes[r.entity_id] = node
                 else:
-                    self._set_named(graph, r.entity_id, NodeState())
+                    self._set_named(graph, r.entity_id, node)
             elif op == "delete_node":
                 if graph is None:
                     self.nodes.pop(r.entity_id, None)
@@ -349,10 +353,9 @@ class GraphState:
                 if node is None and graph is None and r.entity_id in self._named_ids:
                     # a ledger write to the default graph of a node only a named graph holds: orphan rows
                     node = self.nodes[r.entity_id] = NodeState(implicit=True)
-                if node is None or node.unreadable:
-                    # the server refuses an operation on a node it could not read (node_unreadable): no record
-                    # exists; a replay that met one stays deterministic and leaves the node as it is
+                if node is None:
                     return
+                # an unreadable node takes the write and stays unreadable (plan-unreadable-with-state.md, rule 2)
                 if op == "add_label":
                     if node.labels_unreadable:
                         # a label named while the set was unreadable states the set (the server allows it only
@@ -800,6 +803,13 @@ def compute_diff(records: Iterable[MutationRecord]) -> Diff:
                 lc.created_in_range = True
                 lc.existence_new = r.new if r.new is not None else ""
                 lc.prior_unreadable = r.prior_unreadable or (old is not None and old.prior_unreadable)
+            if old is not None and old.unreadable_whole:
+                # what was recorded while it could not be read stays when it is created again (plan-unreadable-with-state)
+                for ak, after in old.attrs_after.items():
+                    if ak != "":
+                        lc.attrs_after[ak] = after
+                        if lc.existed_before:
+                            lc.attrs_before[ak] = old.attrs_before.get(ak)
             live[key] = lc
             continue
         if r.op in ("delete_node", "delete_rel"):
@@ -1125,14 +1135,23 @@ def compare(replayed: GraphState, canonical: GraphState) -> Tuple[List[DiffEntry
     # The live tables hold values only, so a read of them shows an item the ledger says could not be read as absent
     # (spec 265 Open question 2). Absent is what the ledger and the tables agree on; a live value (or row) where the
     # ledger says unreadable is the divergence, reported with the ledger's side as UNREADABLE (FR-016).
+    # A default-graph node the tables must hold for a live relationship (the foreign keys) is a row of that
+    # relationship: a bare one for an endpoint the ledger holds as unreadable is what the ledger wrote (a relationship
+    # created with an unreadable endpoint, plan-unreadable-with-state.md rule 2), not a resolved node.
+    endpoints = {x for st in replayed.statements.values() if st.graph is None for x in (st.s, st.o)}
     for key in sorted(set(a["nodes"]) | set(b["nodes"])):
         # a node is per graph: ("", id) is the default graph's, (name, id) a named graph's
         g, nid = key
         graph = g or None
         na, nb = a["nodes"].get(key), b["nodes"].get(key)
-        if na is None or na["unreadable"]:
+        # an unreadable node that holds what was recorded after the mark is compared like a readable one: the tables
+        # must hold what is known (the flag itself is the ledger's)
+        known = na is not None and na["unreadable"] and bool(na["labels"] or na["props"])
+        if na is None or (na["unreadable"] and not known):
             if na is not None and nb is None:
                 continue  # unreadable in the ledger, absent in the tables: the same thing
+            if na is not None and not g and nid in endpoints and not nb["labels"] and not nb["props"]:
+                continue  # the bare row a live relationship needs
             # what the tables hold is an unrecorded node (or, where the ledger says unreadable, a resolved one)
             entries.append(DiffEntry("node", nid, "", UNREADABLE if na is not None else None, "", graph))
             for lbl in sorted(nb["labels"]):

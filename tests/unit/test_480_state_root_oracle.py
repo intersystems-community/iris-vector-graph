@@ -70,8 +70,27 @@ RECORDS_DIGEST_1 = "e7e652082fa38a327beb389ac92367f22b1cca90d9bf0521aad96fc336b2
 ROOT_A_V = "36d26471862826f864f0fddb5d817bf2b1934eed597befeace1c63709d7044a6"  # a: [] {k: "v"}
 CHAIN_2 = "c24086e36919994b5725ad7f2471aeafc50eb76abd2e0e5b419852270c54d13b"
 
+# G. a node that could not be read and holds state (docs/ledger-state-root.md, "A node that could not be read and holds
+#    state"; the note's vectors 12 and 13). The node is the readable node's two children and a third, "u", the unreadable
+#    leaf U = H(02) = dbc1b4c9...d986 (it is not E, and not H(00)).
+#    Vector 12, a: unreadable [L] {k: "v"}. H("a") = ca97..., path c/a/9/7, as in B.
+#      labels = H(01 | u32(1) "L" | H(00))                 = 9e88c047...26c5
+#      props  = H(01 | u32(1) "k" | H(00 "v"))             = 4331a06a...bb45
+#      node   = H(01 | 00000001 "l" labels | 00000001 "p" props | 00000001 "u" U)
+#      the bytes hashed, in hex:
+#        01 00000001 6c 9e88c04704c5f040ca92c6cc393d4c0e9140b41fbb629b01b78c69e5e96b26c5
+#           00000001 70 4331a06a76028b9f6fe5488e4e28d595e2b22403ce36f8ff7134840de194bb45
+#           00000001 75 dbc1b4c900ffe48d575b5da5c638040125f65db0fe3e24494b76ea986457d986
+#      node = 7e1c42fa...c582; then the bucket chain of B, KN, and root = H(01 | 00000001 "n" KN | 00000001 "r" E).
+UNREADABLE_WITH_STATE = "39c431e40e3bf516dbc94e4aeb39473342a63a4b4d2a3409fd7906e17a510ee4"
+#    Vector 13, a: unreadable [] {k: ""}: labels = E, props = H(01 | u32(1) "k" | H(00)) = 6b0a528b...cd15,
+#      node = H(01 | 00000001 "l" E | 00000001 "p" props | 00000001 "u" U) = 7a0f0c42...4723.
+UNREADABLE_WITH_EMPTY_VALUE = "3787c31d83ca3e4c9b10d2c1157393a2b79f3a415cac3fbda0fc3034bd484197"
+
 # Rows of the note's own table of vectors that need no multi-statement rule (checked against the oracle only).
 NOTE_VECTORS = {
+    12: (UNREADABLE_WITH_STATE, {"a": (["L"], {"k": "v"}, UNREADABLE)}, []),
+    13: (UNREADABLE_WITH_EMPTY_VALUE, {"a": ([], {"k": ""}, UNREADABLE)}, []),
     2: ("8881e9fd8b066e7c81a7f86c49bc3f6d81a24eed1f587a085edac43f8da0ec93", {"a": ([], {})}, []),
     4: ("84ab939cc9f6e92606f1ff23c1cf92e0c540f503759fa6872ee2194f991ee390", {"a": (["L"], {"k": ""})}, []),
     5: ("b3a9963c67f82526cc05fb60e1d6a919e065e7e4e9ca2910a6e9361d46123d61", {"a": (["L"], {"k": UNREADABLE})}, []),
@@ -152,6 +171,14 @@ def test_oracle_record_digest_and_chain():
         conn_user="svc", op_count=1, state_root_hex=ROOT_A_V, digests=[RECORD_1_DIGEST],
     )
     assert c2 == CHAIN_2
+
+
+def test_oracle_reads_an_unreadable_node_line_that_holds_state_and_one_that_holds_nothing():
+    head = '{"type":"header","format":"ivg-ledger-export","version":2}\n'
+    held = head + '{"type":"node","id":"a","labels":["L"],"props":{"k":"v"},"unreadable":true}'
+    assert oracle.state_root_from_export_text(held) == UNREADABLE_WITH_STATE
+    nothing = head + '{"type":"node","id":"a","unreadable":true}'
+    assert oracle.state_root_from_export_text(nothing) == NOTE_VECTORS[8][0]
 
 
 def test_oracle_export_reader_matches_constructed_state():
@@ -257,6 +284,19 @@ def test_ivg_replay_root_for_the_notes_unreadable_rows():
     # vector 7: the label set could not be read, the property has a value
     r7 = _Rows().node(1, "a", ["L"], {"k": "v"}).add(2, "mark_unreadable", "node", "a", attr="labels", new=_REASON)
     assert _root_after_all(r7) == NOTE_VECTORS[7][0]
+
+
+def test_ivg_replay_root_for_the_notes_vectors_12_and_13():
+    # the node could not be read; a label and a property were recorded after the mark
+    r12 = (
+        _Rows()
+        .add(1, "mark_unreadable", "node", "a", new=_REASON)
+        .add(2, "add_label", "node", "a", attr="L", new="")
+        .add(2, "set_prop", "node", "a", attr="k", new="v")
+    )
+    assert _root_after_all(r12) == UNREADABLE_WITH_STATE == NOTE_VECTORS[12][0]
+    r13 = _Rows().add(1, "mark_unreadable", "node", "a", new=_REASON).add(2, "set_prop", "node", "a", attr="k", new="")
+    assert _root_after_all(r13) == UNREADABLE_WITH_EMPTY_VALUE == NOTE_VECTORS[13][0]
 
 
 def test_ivg_chain_functions_equal_the_hand_computed_chain():

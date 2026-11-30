@@ -1325,8 +1325,13 @@ observation={"instance": "plant-a", "connection": {"kind": "native-api", "endpoi
   the revision that marked it. A later `set_property`, `remove_property`, `upsert_node` (which resolves a node or a
   label set), `create_relationship`, `delete_relationship`, `set_qualifier` or `remove_qualifier` on the item resolves
   it, and the record says so (`prior_unreadable`); history keeps the mark. Marking an item that is already unreadable
-  records nothing. A node with live relationships cannot be marked, and an operation on a node that could not be read
-  is refused with `node_unreadable` until it is stated again. `verify()` reports `equal` when the store shows an
+  records nothing. A node with live relationships cannot be marked. A node that could not be read can still be written
+  to: a `set_property`, an `add_label` or a relationship that ends at it is recorded and kept (the tables get the
+  node's row for it, and a relationship's row goes with its last relationship), and the node stays unreadable, so a
+  read that depends on it still fails naming it; `upsert_node` ends the unreadable state and keeps what was recorded,
+  overwriting only the values it names, and `delete_node` makes it absent. Marking the node again discards what it
+  held. Its state root carries both (`docs/ledger-state-root.md`, vectors 12 and 13), and the export writes the known
+  labels and properties on its `"unreadable":true` line. `verify()` reports `equal` when the store shows an
   unreadable item as absent, and a divergence when it holds a value there. `mark_unreadable` needs the 4.8.0 classes:
   run `initialize_schema()` once in each namespace. Not covered: redaction of a record that names a relationship that
   could not be read. A read as of a revision that depends on an unreadable item fails and names it (below).

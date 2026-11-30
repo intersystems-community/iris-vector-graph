@@ -260,10 +260,11 @@ def test_a_label_set_that_could_not_be_read_hashes_as_vector_seven_and_a_label_a
     assert not st.nodes["a"].labels_unreadable and st.nodes["a"].labels == {"L", "M"}
 
 
-def test_a_property_set_on_a_node_marked_unreadable_is_not_applied_to_a_state_that_has_no_such_node():
-    # the server refuses it (node_unreadable), so no record exists; a replay that met one stays deterministic
+def test_a_property_set_on_a_node_marked_unreadable_is_kept_and_the_node_stays_unreadable():
+    # specs/265-graph-version-control/plan-unreadable-with-state.md: the set is recorded and kept; the node is still
+    # unreadable until a changeset resolves it (tests/unit/test_480_unreadable_with_state.py holds the rest)
     st = replay([mark(1, "node", "n"), rec(2, "set_prop", "node", "n", "k", None, "v")])
-    assert st.nodes["n"].unreadable and st.nodes["n"].props == {}
+    assert st.nodes["n"].unreadable and st.nodes["n"].props == {"k": "v"}
 
 
 # --------------------------------------------------------------------------- #
