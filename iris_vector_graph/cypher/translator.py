@@ -2416,6 +2416,11 @@ def translate_procedure_call(proc: ast.CypherProcedureCall, context: Translation
     """
     _SYSTEM_PROC_PREFIXES = ("db.", "dbms.", "apoc.", "gds.")
     name = proc.procedure_name
+    if proc.optional and any(name.lower().startswith(p) for p in _SYSTEM_PROC_PREFIXES):
+        raise SyntaxError(
+            f"UnsupportedFeature: OPTIONAL CALL {name}(...): a db., dbms., apoc. or gds. procedure is answered by the "
+            "engine, not joined into the statement, so there is no row to keep; call it without OPTIONAL"
+        )
     if any(name.lower().startswith(p) for p in _SYSTEM_PROC_PREFIXES):
         context.system_procedure_call = proc
         return
@@ -2519,7 +2524,9 @@ def _isolate_call(proc, context, before: dict, renames: dict, joined: bool) -> N
         cte = getattr(context, "result_stage", None) or names[0]
         if cte not in context.from_clauses and f"CROSS JOIN {cte}" not in context.join_clauses:
             if context.from_clauses:
-                context.join_clauses.append(f"CROSS JOIN {cte}")
+                # `OPTIONAL CALL`: a row the call gives nothing for stays, the yielded columns null
+                kind = "LEFT OUTER JOIN" if proc.optional else "CROSS JOIN"
+                context.join_clauses.append(f"{kind} {cte}" + (" ON 1 = 1" if proc.optional else ""))
             else:
                 context.from_clauses.append(cte)
 
@@ -5096,6 +5103,14 @@ def _hoist_union_ctes(sqls, param_lists):
     return "WITH " + ",\n".join(ctes) + "\n", bodies, cte_params + body_params
 
 
+#: SQLQuery's result-column lists that name columns by their SQL alias, which a UNION keeps for the columns every branch
+#: lists (`_tts_union_branches`).
+_UNION_BY_NAME_COLUMNS = (
+    "int_expr_columns", "float_expr_columns", "float_list_expr_columns", "bool_list_expr_columns", "map_text_columns",
+    "prop_text_expr_columns", "typed_value_columns", "node_json_columns", "graph_json_columns", "json_value_columns",
+)
+
+
 def _tts_union_branches(cypher_query, params, engine=None, procedures=None):
     """Handle UNION/UNION ALL. Returns SQLQuery or None."""
     if not getattr(cypher_query, "union_queries", None):
@@ -5139,6 +5154,7 @@ def _tts_union_branches(cypher_query, params, engine=None, procedures=None):
     sqls = []
     all_params = []
     branch_bool_cols: List[List[str]] = []
+    branch_results = []
     for branch in branches:
         branch_copy = ast.CypherQuery(
             query_parts=branch.query_parts,
@@ -5161,6 +5177,7 @@ def _tts_union_branches(cypher_query, params, engine=None, procedures=None):
         # whose branch joined tables under a LIMIT, however the caller was holding it.
         r = translate_to_sql(branch_copy, params, engine=engine, procedures=procedures)
         branch_bool_cols.append(list(getattr(r, "bool_expr_columns", None) or []))
+        branch_results.append(r)
         sqls.append(r.sql if isinstance(r.sql, str) else "\n".join(r.sql))
         all_params.extend(r.parameters)
     sep = " UNION ALL " if any(all_flags[1:]) else " UNION "
@@ -5183,7 +5200,13 @@ def _tts_union_branches(cypher_query, params, engine=None, procedures=None):
     bool_cols = [
         c for c in branch_bool_cols[0] if all(c in other for other in branch_bool_cols[1:])
     ]
-    return SQLQuery(sql=combined, parameters=[flat_params], bool_expr_columns=bool_cols)
+    # A column the engine decodes by name (a list or map, a typed value, an integer): decoded in the UNION when every
+    # branch says so. A UNION answered a list column as its JSON text (4.8.0).
+    shared = {
+        field: [c for c in getattr(branch_results[0], field) if all(c in getattr(r, field) for r in branch_results[1:])]
+        for field in _UNION_BY_NAME_COLUMNS
+    }
+    return SQLQuery(sql=combined, parameters=[flat_params], bool_expr_columns=bool_cols, **shared)
 
 
 def _detect_unwind_dml_expansion(part, context):
@@ -5351,6 +5374,11 @@ def _run_unwind_dml_rows(
             _literal = _row_literal(item_val)
             _iter_clauses = [_bind_variable(c, _ualias, _literal)
                              if isinstance(c, (ast.MatchClause, ast.WhereClause)) else c for c in _iter_clauses]
+            # 4.8.0: a label or a property key a write takes from the row (`CREATE (n:$(row.label))`, `SET n[row.key]
+            # = v`, `$(name)` of a scalar row) is this row's value, bound as the SQL parameter every name is
+            _iter_clauses = _bind_row_names(_iter_clauses, _ualias, _row_value_node(item_val))
+        if _mentions_row_names(_iter_clauses):
+            _iter_clauses = _bind_dynamic_in(_iter_clauses, context.input_params)
         _bindings_changed(context)  # each row's writes follow the last row's
         for clause in _iter_clauses:
             if isinstance(clause, ast.UnwindClause):
@@ -5464,7 +5492,13 @@ def _tts_process_parts(cypher_query, context, metadata):
                 cte_name = getattr(context, "result_stage", None) or (
                     context.stages[0].split(" AS ")[0].strip() if context.stages else "VecSearch"
                 )
-                context.from_clauses.append(cte_name)
+                if cypher_query.procedure_call.optional:
+                    # `OPTIONAL CALL proc() ...` opening the query: one row, the yielded columns null when the call
+                    # is empty
+                    context.from_clauses.append("(SELECT 1 AS _ivg_one) _ivg_opt")
+                    context.join_clauses.append(f"LEFT OUTER JOIN {cte_name} ON 1 = 1")
+                else:
+                    context.from_clauses.append(cte_name)
 
     # A part consumed by an earlier part's UNWIND chain (see
     # _part_chains_from_unwind_var) has already run once per row of that
@@ -7802,7 +7836,8 @@ def _inline_plain_subqueries(cypher_query):
         if not plain:
             out.extend(part.clauses[i:])
             break
-        out.extend(body)
+        # `OPTIONAL CALL { ... }` of the same body is OPTIONAL MATCH: an outer row it matches nothing from stays
+        out.extend([_dc.replace(b, optional=True) if c.optional and isinstance(b, ast.MatchClause) else b for b in body])
         bound |= inner_vars
         changed = True
     if not changed:
@@ -7977,6 +8012,11 @@ def _bind_pattern_param_maps(cypher_query, params):
     return bind(cypher_query)
 
 
+class _RowName(SyntaxError):
+    """A dynamic label or property key whose expression reads a row, so its value is not known when the query is
+    translated."""
+
+
 def _dynamic_name_value(expr, params, what: str):
     """The value of the expression of a dynamic label or property key, known from the query's text and parameters: a
     string, a list of strings, a parameter, or `+` of those. Anything that reads a row is refused by name."""
@@ -7994,11 +8034,18 @@ def _dynamic_name_value(expr, params, what: str):
             return left + right
         if isinstance(left, list) and isinstance(right, list):
             return left + right
-    raise SyntaxError(
+    raise _RowName(
         f"UnsupportedFeature: a dynamic {what} must be a string (or a list of strings) known when the query is "
-        "translated: a literal, a parameter, or `+` of those. One that reads a row (a property, a variable) is not "
-        "supported"
+        "translated: a literal, a parameter, or `+` of those. One that reads a row (a property, a variable) is "
+        "supported in a MATCH label and in a read, and in a write after UNWIND of a list or a parameter"
     )
+
+
+def _check_property_key(value) -> None:
+    """A dynamic property key is a non-empty string."""
+    if not isinstance(value, str) or value == "":
+        got = "null" if value is None else ("an empty string" if value == "" else type(value).__name__)
+        raise TypeError(f"InvalidArgumentType: a dynamic property key is a non-empty string, got {got}")
 
 
 def _dynamic_label_names(label, params):
@@ -8040,9 +8087,20 @@ def _drop_null_coalesce_params(cypher_query, params):
 def _bind_dynamic_names(cypher_query, params):
     """The query with each dynamic label (`n:$(expr)`, in a pattern, SET or REMOVE) written as the label names its
     expression holds and each `n[expr]` target of a SET or REMOVE as the property `n.<key>` (4.8.0); `cypher_query`
-    itself when the text has none. The parsed tree is cached: it is copied, never changed."""
+    itself when the text has none. The parsed tree is cached: it is copied, never changed. A name that reads a row
+    stays as it is: a MATCH label becomes a test of the node's labels in the WHERE (`__has_label__`), and a write's
+    is bound for each row of an `UNWIND` of a list or a parameter (`_bind_dynamic_in`)."""
     if not getattr(cypher_query, "dynamic_names", False):
         return cypher_query
+    bound = _bind_dynamic_in(cypher_query, params)
+    if bound is not cypher_query:
+        bound = dataclasses.replace(bound, dynamic_names=False)
+    return bound
+
+
+def _bind_dynamic_in(cypher_query, params):
+    """`_bind_dynamic_names` of any piece of the tree: the clauses of one row of an UNWIND, once the row's values are
+    in them."""
 
     def names_of(items, node_kind):
         out, any_mode = [], False
@@ -8057,9 +8115,7 @@ def _bind_dynamic_names(cypher_query, params):
 
     def key_of(subscript):
         value = _dynamic_name_value(subscript.index, params, "property key")
-        if not isinstance(value, str):
-            got = "null" if value is None else type(value).__name__
-            raise TypeError(f"InvalidArgumentType: a dynamic property key is a string, got {got}")
+        _check_property_key(value)
         return ast.PropertyReference(variable=subscript.expression.name, property_name=value)
 
     def bind(node):
@@ -8067,7 +8123,10 @@ def _bind_dynamic_names(cypher_query, params):
         if cls in _WALK_LEAVES:
             return node
         if cls is ast.NodePattern and any(isinstance(l, ast.DynamicLabel) for l in node.labels):
-            labels, any_mode = names_of(node.labels, "node")
+            try:
+                labels, any_mode = names_of(node.labels, "node")
+            except _RowName:
+                return node  # a MATCH's is lifted to its WHERE by the part; a write's is bound per UNWIND row
             if any_mode and len(node.labels) > 1:
                 raise SyntaxError("UnsupportedFeature: `$any(...)` next to other labels in one pattern")
             return dataclasses.replace(node, labels=labels, labels_or=node.labels_or or any_mode)
@@ -8076,21 +8135,27 @@ def _bind_dynamic_names(cypher_query, params):
             return dataclasses.replace(node, types=types)
         if cls is ast.SetItem:
             expression, value = node.expression, node.value
-            if isinstance(expression, ast.SubscriptExpression):
-                expression = key_of(expression)
-            if isinstance(value, list) and any(isinstance(v, ast.DynamicLabel) for v in value):
-                value = names_of(value, "set")[0]
-            elif not isinstance(value, list):
-                value = bind(value)
+            try:
+                if isinstance(expression, ast.SubscriptExpression):
+                    expression = key_of(expression)
+                if isinstance(value, list) and any(isinstance(v, ast.DynamicLabel) for v in value):
+                    value = names_of(value, "set")[0]
+                elif not isinstance(value, list):
+                    value = bind(value)
+            except _RowName:
+                return node
             if expression is not node.expression or value is not node.value:
                 return dataclasses.replace(node, expression=expression, value=value)
             return node
         if cls is ast.RemoveItem:
             expression, label = node.expression, node.label
-            if isinstance(expression, ast.SubscriptExpression):
-                expression = key_of(expression)
-            if isinstance(label, list) and any(isinstance(v, ast.DynamicLabel) for v in label):
-                label = names_of(label, "remove")[0]
+            try:
+                if isinstance(expression, ast.SubscriptExpression):
+                    expression = key_of(expression)
+                if isinstance(label, list) and any(isinstance(v, ast.DynamicLabel) for v in label):
+                    label = names_of(label, "remove")[0]
+            except _RowName:
+                return node
             if expression is not node.expression or label is not node.label:
                 return dataclasses.replace(node, expression=expression, label=label)
             return node
@@ -8106,7 +8171,8 @@ def _bind_dynamic_names(cypher_query, params):
                     changes[name] = new_value
             if changes and cls is ast.CypherQuery:
                 changes.update(param_clash=None, param_twin=None)  # notes about the tree that was copied
-            return dataclasses.replace(node, **changes) if changes else node
+            out = dataclasses.replace(node, **changes) if changes else node
+            return _lift_row_labels(out) if cls is ast.QueryPart else out
         if cls in _WALK_SEQUENCES:
             items = [bind(item) for item in node]
             return node if all(new is old for new, old in zip(items, node)) else cls(items)
@@ -8115,10 +8181,104 @@ def _bind_dynamic_names(cypher_query, params):
             return node if all(bound[key] is item for key, item in node.items()) else bound
         return node
 
-    bound = bind(cypher_query)
-    if bound is not cypher_query:
-        bound = dataclasses.replace(bound, dynamic_names=False)
-    return bound
+    return bind(cypher_query)
+
+
+def _lift_row_labels(part):
+    """The part with each MATCH node label `$(expr)` that reads a row (4.8.0: `UNWIND ... AS row MATCH
+    (n:$(row.label))`) taken off the node and tested in the WHERE of its MATCH: `__has_label__(n, expr)`, an EXISTS
+    over the node's labels. Where the MATCH has no WHERE one is added after it. A pattern that is not a MATCH's (a
+    CREATE's, a MERGE's) is left for the write to bind."""
+    clauses, changed, counter = list(part.clauses), False, 0
+    i = 0
+    while i < len(clauses):
+        clause = clauses[i]
+        if not (isinstance(clause, ast.MatchClause) and any(
+                isinstance(l, ast.DynamicLabel) for pat in clause.patterns for n in pat.nodes for l in n.labels)):
+            i += 1
+            continue
+        tests, lifted = [], {}
+
+        def lift(node):
+            nonlocal counter
+            dyn = [l for l in node.labels if isinstance(l, ast.DynamicLabel)]
+            if not dyn:
+                return node
+            if id(node) in lifted:  # a node a path shares with its pattern
+                return lifted[id(node)]
+            if any(d.mode == "any" for d in dyn):
+                raise _RowName(
+                    "UnsupportedFeature: `$any(...)` of a name read from a row: use `$(...)`, one label from each row"
+                )
+            var = node.variable
+            if not var:
+                var, counter = f"__ivg_dl{counter}", counter + 1
+            tests.extend(ast.FunctionCall("__has_label__", [ast.Variable(var), d.expression]) for d in dyn)
+            lifted[id(node)] = dataclasses.replace(node, variable=var, labels=[l for l in node.labels if l not in dyn])
+            return lifted[id(node)]
+
+        new_pat = {id(pat): dataclasses.replace(pat, nodes=[lift(n) for n in pat.nodes]) for pat in clause.patterns}
+        patterns = [new_pat[id(pat)] for pat in clause.patterns]
+        paths = [dataclasses.replace(np, pattern=new_pat.get(id(np.pattern)) or dataclasses.replace(
+            np.pattern, nodes=[lift(n) for n in np.pattern.nodes])) for np in clause.named_paths]
+        clauses[i] = dataclasses.replace(clause, patterns=patterns, named_paths=paths)
+        nxt = clauses[i + 1] if i + 1 < len(clauses) else None
+        if isinstance(nxt, ast.WhereClause):
+            clauses[i + 1] = ast.WhereClause(
+                expression=ast.BooleanExpression(ast.BooleanOperator.AND, [nxt.expression, *tests]))
+        else:
+            where = tests[0] if len(tests) == 1 else ast.BooleanExpression(ast.BooleanOperator.AND, tests)
+            clauses.insert(i + 1, ast.WhereClause(expression=where))
+        changed = True
+        i += 2
+    return dataclasses.replace(part, clauses=clauses) if changed else part
+
+
+def _refuse_row_labels_in_reads(cypher_query) -> None:
+    """A label `$(expr)` that reads a row is a MATCH pattern's (written as a test in its WHERE) or a write's (bound per
+    UNWIND row, checked where the write is translated); anywhere else (a pattern predicate, a pattern comprehension,
+    an EXISTS subquery) it is refused by name rather than reaching the SQL as an object."""
+    seen = []
+
+    def leaf(n):
+        if isinstance(n, ast.UpdatingClause):
+            return n  # a write's: bound for each row, or refused where it is translated
+        if isinstance(n, ast.DynamicLabel):
+            seen.append(n)
+        return None
+
+    _map_ast(cypher_query, leaf)
+    if seen:
+        raise _RowName(
+            "UnsupportedFeature: a label `$(...)` that reads a row is supported on a MATCH pattern and in a write; "
+            "a pattern predicate, a pattern comprehension and an EXISTS { } do not take one: MATCH the node with the "
+            "label first"
+        )
+
+
+def _mentions_row_names(node) -> bool:
+    """True when `node` holds a dynamic label or a `n[expr]` SET / REMOVE target that no UNWIND row has bound."""
+    found = []
+
+    def leaf(n):
+        if isinstance(n, ast.DynamicLabel):
+            found.append(n)
+        elif isinstance(n, (ast.SetItem, ast.RemoveItem)) and isinstance(n.expression, ast.SubscriptExpression):
+            found.append(n)
+        return None
+
+    _map_ast(node, leaf)
+    return bool(found)
+
+
+def _refuse_row_names(node) -> None:
+    """A write's label or key that still reads a row, because the query's own rows (a `WITH`, a `MATCH`) hold it."""
+    if _mentions_row_names(node):
+        raise _RowName(
+            "UnsupportedFeature: a label or property key a write takes from a row is supported after `UNWIND "
+            "$rows AS row` (or an UNWIND of a list literal), where each row's name is known when the query is "
+            "translated; here the row is one the query computes. Run one statement per name, or UNWIND the names"
+        )
 
 
 def _has_star_with_items(q) -> bool:
@@ -8346,7 +8506,10 @@ def _translate_to_sql(cypher_query, params, engine, procedures) -> SQLQuery:
     # than at each of the five SQLQuery construction sites, where it would be
     # forgotten by the sixth (spec 227).
     cypher_query = _bind_pattern_param_maps(cypher_query, params)
+    _had_dynamic_names = getattr(cypher_query, "dynamic_names", False)
     cypher_query = _bind_dynamic_names(cypher_query, params)
+    if _had_dynamic_names:
+        _refuse_row_labels_in_reads(cypher_query)
     cypher_query = _drop_null_coalesce_params(cypher_query, params)
     cypher_query = _lower_scoped_calls(cypher_query)
     cypher_query = yield_where_as_with(cypher_query)
@@ -10376,6 +10539,23 @@ def _map_ast(node, leaf):
     return node
 
 
+def _bind_row_names(node, var, value):
+    """`node` with the UNWIND variable `var` read as `value` inside each dynamic label and each `n[expr]` target of a
+    SET or REMOVE; the same object where there is none."""
+
+    def leaf(n):
+        if isinstance(n, ast.DynamicLabel):
+            e = _bind_variable(n.expression, var, value)
+            return n if e is n.expression else dataclasses.replace(n, expression=e)
+        if isinstance(n, (ast.SetItem, ast.RemoveItem)) and isinstance(n.expression, ast.SubscriptExpression):
+            idx = _bind_variable(n.expression.index, var, value)
+            if idx is not n.expression.index:
+                return dataclasses.replace(n, expression=dataclasses.replace(n.expression, index=idx))
+        return None
+
+    return _map_ast(node, leaf)
+
+
 def _row_value_node(value):
     """An UNWIND row's value as an expression: a node as it is, a map as a map literal, anything else a literal."""
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
@@ -11629,6 +11809,7 @@ def _create_matched_edge_keyed(context, rel, cte2, sql2, p2, select_params, dyn_
 
 
 def translate_create_clause(create, context, metadata, per_row=False):
+    _refuse_row_names(create)
     # Correlate this clause's writes with the rows a preceding MATCH bound. Only when
     # that MATCH actually contributed a FROM clause — a MERGE reuses this function after
     # registering its own node, and gating that on itself would be circular.
@@ -12682,6 +12863,7 @@ def _merge_keyed_action(context, ids, item, k_value_sql) -> bool:
 
 
 def translate_merge_clause(merge, context, metadata):
+    _refuse_row_names(merge)
     _bound_before = set(context.variable_aliases)
     # Validate that MERGE pattern does not contain null property values.
     # Cypher semantic rule: null cannot be matched in MERGE operations.
@@ -14361,17 +14543,20 @@ def _query_write_kinds(cypher_query) -> dict:
     out = {"delete": False, "props": set(), "labels": set(), "read_props": set(), "read_labels": set()}
 
     def _labels_of(value):
+        # a label a row names (4.8.0, bound for each UNWIND row later) could be any label
         if isinstance(value, list):
-            return {str(v) for v in value}
+            return {_ANY if isinstance(v, ast.DynamicLabel) else str(v) for v in value}
         return {str(value.value if isinstance(value, ast.Literal) else value)}
 
     def _items(items, remove):
         for it in items or []:
             if isinstance(it.expression, ast.PropertyReference):
                 out["props"].add(it.expression.property_name)
+            elif isinstance(it.expression, ast.SubscriptExpression):
+                out["props"].add(_ANY)  # SET n[row.key] = v: a key a row names
             elif remove:
                 if it.label:
-                    out["labels"].update(it.label if isinstance(it.label, list) else [it.label])
+                    out["labels"].update(_labels_of(it.label))
             elif isinstance(it.value, ast.MapLiteral) and it.merge:
                 out["props"].update(it.value.entries)  # SET n += {k: ...}
             elif isinstance(it.value, (ast.MapLiteral, ast.Variable)):
@@ -15267,6 +15452,7 @@ def _require_bound_write_target(expression, context) -> None:
 
 
 def translate_set_clause(set_cl, context, metadata):
+    _refuse_row_names(set_cl)
     # Track which properties are being SET so we can exclude them from the final SELECT WHERE clause
     if not hasattr(context, "_set_properties"):
         context._set_properties = set()
@@ -15372,6 +15558,7 @@ def translate_set_clause(set_cl, context, metadata):
 
 
 def translate_remove_clause(remove, context, metadata):
+    _refuse_row_names(remove)
     # Track which properties are being REMOVED so we can exclude them from the final SELECT WHERE clause
     if not hasattr(context, "_removed_properties"):
         context._removed_properties = set()
@@ -16076,6 +16263,14 @@ def _subquery_correlated_lateral(subquery, inner, context, metadata):
             elif isinstance(clause, ast.WhereClause):
                 translate_where_clause(clause, child_ctx_lateral)
     translate_return_clause(inner.return_clause, child_ctx_lateral)
+    if subquery.optional:
+        # IRIS fails to compile an EXISTS inside a LEFT JOIN LATERAL (<UNDEFINED>flattenExists in %qaqpre). The
+        # structural guards (a property's key exists) are only a plan hint: the property's own join, null when the key
+        # is missing, makes the same rows fail the predicate that reads it.
+        guard = f"EXISTS (SELECT 1 FROM {_table('rdf_props')} _sg"
+        child_ctx_lateral.where_conditions = [
+            c for c in child_ctx_lateral.where_conditions if not c.startswith(guard)
+        ]
     if not child_ctx_lateral.from_clauses and child_ctx_lateral.join_clauses:
         first_jc = child_ctx_lateral.join_clauses[0]
         for prefix in ("CROSS JOIN ", "LEFT OUTER JOIN ", "JOIN "):
@@ -16104,7 +16299,11 @@ def _subquery_correlated_lateral(subquery, inner, context, metadata):
         inner_sql_parts_lat.append(f"WHERE {' AND '.join(child_ctx_lateral.where_conditions)}")
     inner_sql = "\n".join(inner_sql_parts_lat)
     lat_alias = context.next_alias("lat")
-    context.join_clauses.append(f"CROSS JOIN LATERAL (\n{inner_sql}\n) {lat_alias}")
+    if subquery.optional:
+        # `OPTIONAL CALL { ... }`: an outer row the subquery gives no row for stays, its columns null
+        context.join_clauses.append(f"LEFT OUTER JOIN LATERAL (\n{inner_sql}\n) {lat_alias} ON 1 = 1")
+    else:
+        context.join_clauses.append(f"CROSS JOIN LATERAL (\n{inner_sql}\n) {lat_alias}")
     for item in inner.return_clause.items:
         col_alias = item.alias
         if col_alias is None:
@@ -16176,7 +16375,12 @@ def _subquery_uncorrelated(subquery, inner, context, metadata):
     context.all_stage_params.extend(inner_params)
     context.stages.append(f"{cte_name} AS (\n{inner_sql}\n)")
 
-    if not context.from_clauses:
+    if subquery.optional:
+        # `OPTIONAL CALL { ... }`: an outer row (or the one row of a query that has none) stays when it gives nothing
+        if not context.from_clauses:
+            context.from_clauses.append("(SELECT 1 AS _ivg_one) _ivg_opt")
+        context.join_clauses.append(f"LEFT OUTER JOIN {cte_name} ON 1 = 1")
+    elif not context.from_clauses:
         context.from_clauses.append(cte_name)
     else:
         context.join_clauses.append(f"CROSS JOIN {cte_name}")
@@ -16238,6 +16442,12 @@ def translate_subquery_call(subquery: ast.SubqueryCall, context: TranslationCont
     is_correlated = len(subquery.import_variables) > 0
     if is_correlated:
         _subquery_correlated(subquery, inner, context, metadata)
+    elif subquery.optional and inner.return_clause and not any(
+        isinstance(c, ast.UnwindClause) for part in inner.query_parts for c in part.clauses
+    ):
+        # `OPTIONAL CALL { MATCH ... RETURN ... }` with no import: a LEFT JOIN of a CTE beside the outer rows' EXISTS
+        # guards fails to compile in IRIS (<UNDEFINED>flattenExists in %qaqpre), so it is the lateral form
+        _subquery_correlated_lateral(subquery, inner, context, metadata)
     else:
         _subquery_uncorrelated(subquery, inner, context, metadata)
 
@@ -16600,6 +16810,15 @@ def _path_elem_kind(expr, context):
     """"node" when `expr` is a list of path node ids (`nodes(p)`), "vrel" when it is a
     var-length path's relationship objects (`relationships(p)`), else None. Sees
     through `tail` / `reverse` and WITH aliases of either."""
+    if isinstance(expr, ast.Literal) and isinstance(expr.value, list) and expr.value and all(
+        isinstance(v, ast.Variable)
+        and not v.is_parameter
+        and context.variable_types.get(v.name) == "node"
+        and v.name not in context.scalar_variables
+        for v in expr.value
+    ):
+        # `[a, b]` of node variables is a JSON array of their ids, as nodes(p) is: `[n IN [a, b] | n.k]` answered nulls
+        return "node"
     if isinstance(expr, ast.Variable):
         if context.variable_aliases.get(expr.name) in getattr(context, "_vlp_aliases", ()):
             # 4.6.0 R301: `rs` of `-[rs*1..2]->` expanded in SQL is its relationships' {"type", "props"} objects, as
@@ -20506,6 +20725,8 @@ def _translate_boolean_expression(expr, context, direct: bool) -> str:
             return f"({case_sql} = 1)"
         if isinstance(expr, ast.FunctionCall) and expr.function_name == "__is_typed__":
             return f"({translate_expression(expr, context, segment='where')} = 1)"  # IS :: <type> (4.8.0)
+        if isinstance(expr, ast.FunctionCall) and expr.function_name == "__has_label__":
+            return _expr_has_label(expr, context, "where")
         # Map property access (e.g. input.fixed) returns a string value in IRIS JSON_VALUE.
         # Cypher booleans are stored as 'true'/'false' in JSON — coerce to comparison.
         if isinstance(expr, ast.PropertyAccessExpression):
@@ -25542,11 +25763,27 @@ def _expr_subscript(expr, context, segment):
             node_alias = base_alias
             node_ref = f"{node_alias}.node_id" if node_alias else "NULL"
             p_alias = context.next_alias("dp")
-            if isinstance(idx, ast.Variable):
-                key_val = context.input_params.get(idx.name, idx.name)
+            if isinstance(idx, ast.Variable) and idx.is_parameter:
+                # 4.8.0: `n[$k]` reads the property `$k` names. An unbound `$k` read the property named `k`; a key
+                # that is not a non-empty string raises; a null key is null
+                if idx.name not in context.input_params:
+                    raise KeyError(f"MissingParameter: ${idx.name} is not bound")
+                key_val = context.input_params[idx.name]
+                if key_val is None:
+                    return "NULL"
+                _check_property_key(key_val)
                 key_sql = context.add_join_param(key_val)
             else:
                 key_sql = translate_expression(idx, context, segment="join")
+                if isinstance(idx, ast.Literal):
+                    if idx.value is not None:
+                        _check_property_key(idx.value)
+                elif "?" not in key_sql:
+                    # a key a row holds: an empty one raises, a null one reads null (the key matches no property)
+                    key_sql = (
+                        f"CASE WHEN ({key_sql}) = '' THEN "
+                        f"{_row_error_sql(_KEY_NAME_MSG, key_sql, as_type='VARCHAR(1000)')} ELSE ({key_sql}) END"
+                    )
             context.join_clauses.append(
                 f"LEFT JOIN {_table('rdf_props')} {p_alias} ON {p_alias}.s = {node_ref} AND {p_alias}.\"key\" = {key_sql}"
             )
@@ -31355,8 +31592,12 @@ def _expr_fn_list_ops(fn, args, args_exprs):
                     "labels",
                     "keys",
                     "collect",
+                    "tail",
                 ):
                     return True
+                if e.function_name.lower() == "reverse" and e.arguments:
+                    # reverse of a list is a list (of a string, a string): `size(tail(nodes(p)))` counted the text
+                    return _arg_is_list_type(e.arguments[0])
             return False
 
         if isinstance(arg_expr, ast.FunctionCall) and arg_expr.function_name == "__arith_+":
@@ -31374,6 +31615,13 @@ def _expr_fn_list_ops(fn, args, args_exprs):
                 return f"{_fn('CY_STR_SIZE')}({args[0]})"
         is_list = _arg_is_list_type(arg_expr)
         if is_list:
+            if (
+                isinstance(arg_expr, ast.FunctionCall)
+                and arg_expr.function_name.lower() in ("tail", "reverse")
+                and "?" not in args[0]
+            ):
+                # null of an OPTIONAL hop that matched nothing: JSON_ARRAYLENGTH(NULL) fails the statement
+                return f"CASE WHEN {args[0]} IS NULL THEN NULL ELSE {_fn('JSON_ARRAYLENGTH')}({args[0]}) END"
             return f"{_fn('JSON_ARRAYLENGTH')}({args[0]})"
         return None
     if fn == "head":
@@ -31661,6 +31909,34 @@ def _stored_property_is_typed(operand, members, negated: bool, context, segment)
     held, other = ("0", "1") if negated else ("1", "0")
     return f"CASE WHEN ({kind}) IN ({names}) THEN {held} ELSE {other} END"
 
+_LABEL_NAME_MSG = "InvalidArgumentType: a dynamic label is a non-empty string, got "
+_KEY_NAME_MSG = "InvalidArgumentType: a dynamic property key is a non-empty string, got an empty string"
+
+
+def _expr_has_label(expr, context, segment) -> str:
+    """`n:$(expr)` of a name a row holds (4.8.0): an EXISTS over the node's labels. A name known when the query is
+    translated (an UNWIND row's value) is checked there and bound as a parameter; one the SQL reads from a row is
+    checked on the row, which raises for a null or an empty name. A name is never part of the SQL text."""
+    var, name = expr.arguments
+    alias = context.variable_aliases.get(var.name)
+    if not alias:
+        raise SyntaxError(f"UndefinedVariable: Variable `{var.name}` not defined")
+    node_col = f"{alias}.node_id"
+    if isinstance(name, ast.Literal):
+        value = name.value
+        if not isinstance(value, str) or value == "":
+            got = "null" if value is None else ("an empty string" if value == "" else type(value).__name__)
+            raise TypeError(f"{_LABEL_NAME_MSG}{got}")
+        label_sql = context.add_select_param(value) if segment in ("select", "inline", None) else context.add_where_param(value)
+    else:
+        raw = translate_expression(name, context, segment=segment)
+        label_sql = raw if "?" in raw else (  # a marker cannot be written twice around: its value is bound once
+            f"CASE WHEN ({raw}) IS NULL OR ({raw}) = '' THEN "
+            f"{_row_error_sql(_LABEL_NAME_MSG + 'null or an empty string', raw, as_type='VARCHAR(1000)')} ELSE ({raw}) END"
+        )
+    return f"EXISTS (SELECT 1 FROM {_table('rdf_labels')} _hl WHERE _hl.s = {node_col} AND _hl.label = {label_sql})"
+
+
 _UNDEFINED_NAMESPACES = frozenset({"coll", "string", "graph", "point", "apoc", "util"})
 
 
@@ -31668,6 +31944,8 @@ def _expr_function_body(expr, context, segment):
     fn = expr.function_name.lower()
     if fn == "__is_typed__":
         return _expr_is_typed(expr, context, segment)
+    if fn == "__has_label__":
+        return f"CASE WHEN {_expr_has_label(expr, context, segment)} THEN 1 ELSE 0 END"
 
     # Handle temporal namespace functions (duration.between, datetime.fromepoch, etc.)
     if "." in fn:

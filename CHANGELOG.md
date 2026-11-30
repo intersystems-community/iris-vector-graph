@@ -221,8 +221,8 @@
   undirected forms; a parenthesised quantified path pattern is refused by name.
 - **`exists((a)-[:R]->())`** is the pattern predicate, and **a `FOREACH` variable can be the value of a `SET`**
   (`FOREACH (x IN [1, 2] | SET n.v = x + 1)`).
-- **Refused by name instead of failing in IRIS or the parser**: `OPTIONAL CALL` of a procedure, and a function named
-  with three or more parts (`a.b.c(1)`), which IRIS cannot run.
+- **Refused by name instead of failing in IRIS or the parser**: a function named with three or more parts
+  (`a.b.c(1)`), which IRIS cannot run.
 
 **Fixed: Cypher**
 
@@ -718,6 +718,30 @@ r.count = coalesce(r.count, 0) + 1` failed with SQLCODE -23. `SET r.k = <value t
   `['["f"]', '[]']`, JSON text as strings; it answers `[['f'], []]`.
 - **`reduce()` over a comprehension that lists nothing answers its start.** `reduce(s = 0, v IN [(a)-[:R]->(b) | b.x] |
 s + v)` of a node with no neighbours answered null (the sum of no rows); it answers 0.
+
+**Added: Cypher OPTIONAL CALL, parenthesised path patterns and names from a row**
+
+- **`OPTIONAL CALL`** keeps a row the call gives nothing for, its columns null: `MATCH (a:Person) OPTIONAL CALL (a)
+{ MATCH (a)-[:KNOWS]->(b) RETURN b.name AS friend } RETURN a.name, friend`. A person with no friend answers `null`;
+  4.7.2 dropped the row, as a plain `CALL` does. `OPTIONAL CALL ivg.neighbors('x') YIELD neighbor` keeps the row
+  when the procedure yields nothing, and opening a query it answers one row of nulls. A `WHERE` inside the braces
+  filters the call, not the outer row.
+- **Parenthesised quantified path patterns**: `MATCH (s) ((x)-[:KNOWS]->(y)){1,3} (t) RETURN t.name, [v IN x |
+v.name]`, `(s) (-[:KNOWS]->(y)){2} (t)`, and `+`, `*`, `?` on a group. 4.7.2 refused them by name. The group's
+  variables are lists, a `WHERE` inside the group filters each repetition. A group of one relationship is the
+  variable-length hop (same answers, same limit of 100). A group of several relationships is written out per
+  repetition count and joined by `UNION ALL`, up to 8 repetitions; the form takes no aggregate, `DISTINCT`,
+  `ORDER BY` or `UNION`, and one group per `MATCH`, each refused by name.
+- **Labels and property keys whose name comes from a row**: `UNWIND $rows AS row MATCH (n:$(row.label) {id:
+row.id})`, `CREATE (n:$(row.label) {...})`, `SET n[row.key] = row.value`, `SET n:$(row.label)`, `REMOVE
+  n[row.key]`, and `n[row.key]` / `n[$k]` in a read. 4.7.2 refused a name that read a row. A write takes the name
+  from an `UNWIND` of a list or a parameter and binds it as a value (a hostile name is stored as the name and runs
+  nothing); a write whose name comes from a row the query computes is refused by name. A `$k` that was not given
+  read the property named `k`; it raises `MissingParameter`, and a key that is not a non-empty string raises
+  `InvalidArgumentType`.
+- **A list literal of node variables reads their properties** (`[n IN [a, b] | n.k]` answered a null for each
+  element), **a `UNION` answers a list column as a list** (it answered the JSON text), and **`size(tail(list))` and
+  `size(reverse(list))` count the list** (they counted the characters of its text).
 
 ### v4.7.2 (2026-11-29)
 

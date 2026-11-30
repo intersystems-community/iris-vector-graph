@@ -103,6 +103,8 @@ class Parser:
         #: the conditions the patterns of the MATCH being parsed carry inside their parentheses (`_match_clauses`)
         self._match_inline_preds: List[Any] = []
         self._synthetic_names = 0  # names the parser gives an element that a condition has to refer to
+        self._has_path_group = False  # a parenthesised quantified path pattern was parsed
+        self._in_path_group = False  # parsing inside one: another is not taken there
         self._dynamic_names = False  # a `$(expr)` label or an `n[expr]` SET or REMOVE target was parsed
 
     def peek(self) -> Token:
@@ -295,6 +297,18 @@ class Parser:
             yield_where=yield_where,
         )
 
+    def _check_optional_call(self, proc: ast.CypherProcedureCall) -> None:
+        """`OPTIONAL CALL proc() YIELD x WHERE c`: the WHERE filters the call's rows before the left join, which a
+        filter after the join cannot say (it would drop the row the call gave nothing passing for), so it is refused."""
+        if proc.optional and proc.yield_where is not None:
+            tok = self.peek()
+            raise CypherParseError(
+                "UnsupportedFeature: OPTIONAL CALL ... YIELD ... WHERE: filter the yielded rows in a WITH or WHERE "
+                "after the call, or call the procedure without OPTIONAL",
+                tok.line,
+                tok.column,
+            )
+
     def parse(self) -> ast.CypherQuery:
         graph_context = None
         if (
@@ -317,11 +331,21 @@ class Parser:
 
         query_parts = []
 
+        optional_head = (
+            self.peek().kind == TokenType.IDENTIFIER
+            and (self.peek().value or "").upper() == "OPTIONAL"
+            and self.lexer.peek_ahead(1).kind == TokenType.CALL
+            and self.lexer.peek_ahead(2).kind not in (TokenType.LBRACE, TokenType.LPAREN)
+        )
+        if optional_head:
+            self.eat()  # OPTIONAL: `OPTIONAL CALL proc(...)` opening the query
         if self.peek().kind == TokenType.CALL:
             if self.lexer.peek_ahead(1).kind in (TokenType.LBRACE, TokenType.LPAREN):
                 pass  # fall through to normal query_part parsing below
             else:
                 proc = self.parse_procedure_call()
+                proc.optional = optional_head
+                self._check_optional_call(proc)
 
                 while self.peek().kind in _CLAUSE_AFTER_CALL_HEAD or (
                     self.peek().kind == TokenType.IDENTIFIER
@@ -350,6 +374,14 @@ class Parser:
                     else:
                         query_parts.append(self.parse_query_part())
 
+                if optional_head and query_parts:
+                    tok = self.peek()
+                    raise CypherParseError(
+                        "UnsupportedFeature: OPTIONAL CALL proc(...) opening a query takes a RETURN straight after "
+                        "its YIELD: put the call after a MATCH, UNWIND or WITH to follow it with more clauses",
+                        tok.line,
+                        tok.column,
+                    )
                 return_clause = None
                 if self.peek().kind == TokenType.RETURN:
                     return_clause = self.parse_return_clause()
@@ -548,15 +580,13 @@ class Parser:
                     self.peek().kind == TokenType.CALL
                     and self.lexer.peek_ahead(1).kind in (TokenType.LBRACE, TokenType.LPAREN)
                 ):
-                    clauses.append(self.parse_subquery_call())
+                    clauses.append(self.parse_subquery_call(optional=True))
                 elif self.peek().kind == TokenType.CALL:
-                    tok = self.peek()
-                    raise CypherParseError(
-                        "UnsupportedFeature: OPTIONAL CALL of a procedure: IVG runs a procedure call as CALL name(...) "
-                        "YIELD ..., and takes OPTIONAL before MATCH and before a CALL { } subquery only",
-                        tok.line,
-                        tok.column,
-                    )
+                    part = ast.QueryPart(clauses=clauses)
+                    part.procedure_call = self.parse_procedure_call()
+                    part.procedure_call.optional = True
+                    self._check_optional_call(part.procedure_call)
+                    return part
                 else:
                     self.expect(TokenType.MATCH)
                     clauses.extend(self._match_clauses(optional=True))
@@ -970,9 +1000,9 @@ class Parser:
 
     def _refuse_path_pattern_group(self, tok: Token) -> None:
         raise CypherParseError(
-            "UnsupportedFeature: quantified path pattern, a parenthesised path pattern such as "
-            "`((a)-[:R]->(b)){1,3}`: IVG takes a quantifier on one relationship, `(a)-[:R]->+(b)` or "
-            "`(a)-[:R]->{1,3}(b)`",
+            "UnsupportedFeature: a parenthesised path pattern such as `((a)-[:R]->(b)){1,3}` is taken in the patterns "
+            "of MATCH and OPTIONAL MATCH, between two nodes, one group deep; write the relationships out, or a "
+            "quantifier on one relationship, `(a)-[:R]->+(b)` or `(a)-[:R]->{1,3}(b)`",
             tok.line,
             tok.column,
         )
@@ -1047,7 +1077,7 @@ class Parser:
             )
         return ast.UnwindClause(expression=expr, alias=alias)
 
-    def parse_subquery_call(self) -> ast.SubqueryCall:
+    def parse_subquery_call(self, optional: bool = False) -> ast.SubqueryCall:
         self.expect(TokenType.CALL)
         scoped, import_all = False, False
         import_variables: list = []
@@ -1145,6 +1175,7 @@ class Parser:
             transactions_batch_size=batch_size,
             scoped=scoped,
             import_all=import_all,
+            optional=optional,
         )
 
     def parse_case_expression(self) -> ast.CaseExpression:
@@ -1543,15 +1574,104 @@ class Parser:
         nodes = []
         relationships = []
 
-        nodes.append(self.parse_node_pattern(inline_where))
-
-        while self.peek().kind in (TokenType.MINUS, TokenType.ARROW_LEFT):
-            relationships.append(self._apply_quantifier(self.parse_relationship_pattern(inline_where)))
+        # A parenthesised quantified path pattern is taken in the patterns of MATCH and OPTIONAL MATCH (the callers
+        # that pass `inline_where`), where it is lowered once the query is parsed (cypher.quantified_paths)
+        groups = inline_where is not None and not self._in_path_group
+        if groups and self._at_path_group():
+            nodes.append(ast.NodePattern())  # the node before a group that opens the pattern
+        else:
             nodes.append(self.parse_node_pattern(inline_where))
+
+        while True:
+            if self.peek().kind in (TokenType.MINUS, TokenType.ARROW_LEFT):
+                relationships.append(self._apply_quantifier(self.parse_relationship_pattern(inline_where)))
+                nodes.append(self.parse_node_pattern(inline_where))
+            elif groups and self._at_path_group():
+                relationships.append(self._parse_path_group())
+                # the node after the group; the pattern's own end, or a relationship, stands on an anonymous one
+                if self.peek().kind == TokenType.LPAREN and not self._at_path_group():
+                    nodes.append(self.parse_node_pattern(inline_where))
+                else:
+                    nodes.append(ast.NodePattern())
+            else:
+                break
         if self.peek().kind == TokenType.LPAREN:
             self._refuse_path_pattern_group(self.peek())
 
         return ast.GraphPattern(nodes=nodes, relationships=relationships)
+
+    def _at_path_group(self) -> bool:
+        """At `(` that opens a parenthesised path pattern: `((a)-...` or `(-[:R]->...`, not a node pattern."""
+        return self.peek().kind == TokenType.LPAREN and self.lexer.peek_ahead(1).kind in (
+            TokenType.LPAREN,
+            TokenType.MINUS,
+            TokenType.ARROW_LEFT,
+        )
+
+    def _parse_path_group(self) -> ast.PathGroup:
+        """`( [(a)] -[:R]->(b) ... [WHERE c] ) quantifier`, at the opening parenthesis. Without a quantifier the
+        group repeats once (`{1}`)."""
+        open_tok = self.expect(TokenType.LPAREN)
+        self._in_path_group = True
+        try:
+            where: list = []
+            nodes: list = []
+            rels: list = []
+            if self.peek().kind == TokenType.LPAREN:
+                nodes.append(self.parse_node_pattern(where))
+            else:
+                nodes.append(ast.NodePattern())  # `(-[:R]->(b)){2}`: the node the group starts at is the one before it
+            while self.peek().kind in (TokenType.MINUS, TokenType.ARROW_LEFT):
+                rel = self.parse_relationship_pattern(where)
+                if rel.variable_length is not None or rel.types and any(isinstance(t, ast.DynamicLabel) for t in rel.types):
+                    raise CypherParseError(
+                        "UnsupportedFeature: a `*` range or a dynamic type on a relationship inside a parenthesised "
+                        "path pattern; the group's own quantifier repeats it",
+                        open_tok.line,
+                        open_tok.column,
+                    )
+                rels.append(rel)
+                nodes.append(self.parse_node_pattern(where))
+            if not rels:
+                raise CypherParseError(
+                    "A parenthesised path pattern holds at least one relationship: `((a)-[:R]->(b)){1,3}`",
+                    open_tok.line,
+                    open_tok.column,
+                )
+            if self.matches(TokenType.WHERE):
+                where.append(self.parse_expression())
+            if self.peek().kind != TokenType.RPAREN:
+                tok = self.peek()
+                raise CypherParseError(
+                    "A parenthesised path pattern ends with a node, `((a)-[:R]->(b))`", tok.line, tok.column
+                )
+        finally:
+            self._in_path_group = False
+        self.expect(TokenType.RPAREN)
+        low, high = 1, 1
+        tok = self.peek()
+        if tok.kind in (TokenType.PLUS, TokenType.STAR, TokenType.QUESTION, TokenType.LBRACE):
+            self.eat()
+            if tok.kind == TokenType.PLUS:
+                low, high = 1, 100
+            elif tok.kind == TokenType.STAR:
+                low, high = 0, 100
+            elif tok.kind == TokenType.QUESTION:
+                low, high = 0, 1
+            else:
+                low, high = self._parse_quantifier_braces(tok)
+        cond = None
+        for c in where:
+            cond = c if cond is None else ast.BooleanExpression(ast.BooleanOperator.AND, [cond, c])
+        self._has_path_group = True
+        return ast.PathGroup(
+            pattern=ast.GraphPattern(nodes=nodes, relationships=rels),
+            low=low,
+            high=high,
+            where=cond,
+            line=open_tok.line,
+            column=open_tok.column,
+        )
 
     def parse_node_pattern(self, inline_where: Optional[list] = None) -> ast.NodePattern:
         """Parse (variable:Label {props})"""
@@ -2755,6 +2875,10 @@ def _parse_query_cached(query_str: str) -> ast.CypherQuery:
         query.pattern_param_maps = True
     if parser._dynamic_names:
         query.dynamic_names = True
+    if parser._has_path_group:
+        from .quantified_paths import lower_path_groups
+
+        query = lower_path_groups(query)
     return query
 
 

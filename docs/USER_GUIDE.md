@@ -378,9 +378,17 @@ r.since > 2010]->(b)`. It is taken in the patterns of `MATCH` and `OPTIONAL MATC
   not typed).
 - **Dynamic labels and property keys**: `MATCH (n:$($label))`, `CREATE (n:$($label))`, `SET n:$($label)`,
   `REMOVE n:$($label)`, `SET n[$key] = $value`, `RETURN n[$key]`. The name is a string, or a list of strings for a
-  label, held by a `$parameter`, known when the query is translated; a name read from a row
-  (`$(n.label)`, `n[n.k]`) is refused by name. A missing or non-string parameter raises `MissingParameter` or
-  `InvalidArgumentType`.
+  label, held by a `$parameter`, known when the query is translated. A name can also come from a row:
+  `UNWIND $rows AS row MATCH (n:$(row.label) {id: row.id}) RETURN n`, `UNWIND $rows AS row CREATE (n:$(row.label)
+{id: row.id})`, `UNWIND $rows AS row MATCH (n {id: row.id}) SET n[row.key] = row.value`, and `n[row.key]`,
+  `n[$key]` in a read. A `MATCH` label and a read take the name from the row in SQL. A write (`CREATE`, `MERGE`,
+  `SET`, `REMOVE`) takes it from an `UNWIND` of a list literal or a `$parameter`, where each row's name is known
+  when the query is translated and is bound as a value, so a name such as ``x`) DETACH DELETE n //`` is stored as
+  that label and runs nothing. A write whose name comes from a row the query computes (a `WITH`, a `MATCH`) is
+  refused by name, and so are `$any(...)` in a `MATCH` of a name read from a row, and a label read from a row in a pattern predicate or a pattern comprehension. A missing parameter raises `MissingParameter`;
+  a name that is not a string, or is empty, raises `InvalidArgumentType` (a non-string in a row the SQL reads, such
+  as `UNWIND [5] AS l MATCH (n:$(l))`, reads as its text and matches nothing; only a null or an empty one raises).
+  `n[$k]` of a null `$k` is null; before 4.8.0 a `$k` that was not given read the property named `k`.
 - **`COUNT { pattern }` and `COLLECT { MATCH pattern RETURN x }`** over one relationship pattern, with an optional
   `WHERE` (`RETURN COUNT { (n)-[:KNOWS]->(m) WHERE m.age > 30 }`). They are the pattern comprehension that already
   worked. A pattern with no relationship, several comma-separated patterns, `DISTINCT`, `WITH`, an aggregate, `ORDER
@@ -391,15 +399,31 @@ BY`, `SKIP` and `LIMIT` inside the braces are refused by name.
 - **A quantifier on one relationship**: `-[:KNOWS]->+(b)` (one or more hops), `->*` (zero or more), `->?` (zero or
   one), `->{2}`, `->{1,3}`, `->{2,}`, `->{,3}`, and the undirected and left forms (`<-[:KNOWS]-{1,2}`,
   `-[:KNOWS]-+`). It is the variable-length hop `-[:KNOWS*1..]->`, so an open end stops at the limit `*` has, and
-  the relationship variable is the list of the hops. A quantifier together with `*` on one relationship, or on a
-  parenthesised path pattern (`((a)-[:R]->(b)){1,3}`), is refused by name: IVG answers a quantifier on one
-  relationship only.
+  the relationship variable is the list of the hops. A quantifier together with `*` on one relationship is refused by
+  name.
+- **A parenthesised quantified path pattern**: `(s) ((x)-[:KNOWS]->(y)){1,3} (t)`, `(s) (-[:KNOWS]->(y)){2} (t)`, and
+  `+`, `*`, `?`, `{m}`, `{m,n}`, `{m,}` and `{,n}` on the group. The variables of the group (`x`, `y`) are lists, one
+  element per repetition: `[v IN x | v.name]`, `size(x)`. A `WHERE` inside the group (`((x)-[:KNOWS]->(y) WHERE y.age >
+30){2}`) filters every repetition, and a label inside it constrains every repetition's node. A group of one
+  relationship is the variable-length hop, with that hop's limit (100 for an open end). Any other group is written out
+  once per repetition count and joined by `UNION ALL`: it takes up to 8 repetitions (`{1,8}`; `+` and `{2,}` have no
+  upper bound and are refused), one group per `MATCH`, and the query may not aggregate, `DISTINCT`, `ORDER BY` or
+  `UNION`, nor return nothing. The variables of a group in an `OPTIONAL MATCH` are refused (the group itself is
+  allowed). The refusals name the restriction; none of them answers differently.
 - **`exists((a)-[:R]->())`** is the pattern predicate `(a)-[:R]->()`; `exists(n.prop)` is unchanged.
 - **A `FOREACH` variable in a `SET` value**: `FOREACH (x IN [1, 2, 3] | SET n.v = x)` and `SET n.v = x + 1` run the body
   once per element, of a list known when the query is translated.
-- **Refused by name**: `OPTIONAL CALL name(...)` of a procedure (`OPTIONAL CALL { ... }` is taken), and a function
-  named with three or more parts (`a.b.c(1)`), because IRIS has no SQL function with such a name; `schema.name(1)` is
-  passed to SQL as it was.
+- **`OPTIONAL CALL`**: a row the call gives nothing for stays, with the call's columns null, as `OPTIONAL MATCH` keeps
+  its row. `MATCH (a:Person) OPTIONAL CALL (a) { MATCH (a)-[:KNOWS]->(b) RETURN b.name AS friend } RETURN a.name,
+friend` answers one row per friend and one row with a null `friend` for a person with none; a call that gives two
+  rows gives two. It takes the scoped form `OPTIONAL CALL (a) { ... }`, `OPTIONAL CALL { WITH a ... }` and a body with
+  no import, and `OPTIONAL CALL ivg.neighbors('x') YIELD neighbor` of an IVG procedure. A `WHERE` inside the braces
+  filters the call, not the outer row. Refused by name: `OPTIONAL CALL` of a `db.`, `dbms.`, `apoc.` or `gds.`
+  procedure (the engine answers those, with no row to keep), `OPTIONAL CALL proc() YIELD x WHERE ...` (filter in a
+  `WITH` after the call), and an `OPTIONAL CALL proc()` that opens the query and is followed by anything but `RETURN`
+  (it answers one row of nulls when the call is empty).
+- **Refused by name**: a function named with three or more parts (`a.b.c(1)`), because IRIS has no SQL function with
+  such a name; `schema.name(1)` is passed to SQL as it was.
 
 On the graph of section 2 (no one has a `Retired` label, and `name` stands in for `born`):
 

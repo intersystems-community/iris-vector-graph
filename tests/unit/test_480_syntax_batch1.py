@@ -383,10 +383,10 @@ def test_a_dynamic_name_of_a_second_run_follows_the_second_runs_parameter():
     ("MATCH (n:X) SET n[$k] = 1", {"k": 3}, "InvalidArgumentType: a dynamic property key"),
     ("MATCH (n:X) SET n[$k] = 1", {}, "MissingParameter"),
     ("MATCH (n:X) SET n:$($label)", {"label": ["A", ""]}, "InvalidArgumentType: a dynamic label"),
-    ("MATCH (n:X) WITH n.k AS key SET n[key] = 1", {}, "UnsupportedFeature: a dynamic property key"),
-    ("MATCH (n:X) SET n[n.k] = 1", {}, "UnsupportedFeature: a dynamic property key"),
-    ("MATCH (n:X) MATCH (m:$(n.l)) RETURN m", {}, "UnsupportedFeature: a dynamic label"),
-    ("UNWIND $rows AS row CREATE (n:$(row.l))", {"rows": []}, "UnsupportedFeature: a dynamic label"),
+    # a name read from a row the query computes: a write is refused (4.8.0: one read from an UNWIND of a list or a
+    # parameter is bound per row, and a MATCH label read from a row is a test in SQL; tests/unit/test_480_cypher_row_names.py)
+    ("MATCH (n:X) WITH n.k AS key SET n[key] = 1", {}, "UnsupportedFeature: a label or property key a write takes"),
+    ("MATCH (n:X) SET n[n.k] = 1", {}, "UnsupportedFeature: a label or property key a write takes"),
 ])
 def test_a_dynamic_name_that_is_not_a_string_known_at_translation_is_a_named_error(q, params, message):
     with pytest.raises((SyntaxError, TypeError, KeyError, ValueError), match=message):
@@ -564,9 +564,9 @@ def test_a_quantifier_that_makes_an_empty_interval_matches_nothing_as_a_star_ran
 
 @pytest.mark.parametrize("q, message", [
     ("MATCH (a)-[:R*1..2]->+(b) RETURN b", "A relationship takes a quantifier or a `\\*` range, not both"),
-    ("MATCH ((a)-[:R]->(b))+ RETURN b", "UnsupportedFeature: quantified path pattern"),
-    ("MATCH (a) ((b)-[:R]->(c)){1,3} (d) RETURN d", "UnsupportedFeature: quantified path pattern"),
-    ("MATCH ((a)-[:R]->(b)) RETURN b", "UnsupportedFeature: quantified path pattern"),
+    # a parenthesised path pattern is answered in 4.8.0 (tests/unit/test_480_cypher_path_groups.py); a form that is
+    # not one of its shapes is still refused by name
+    ("MATCH (s) ((a)-[:R]->(m)-[:S]->(b))+ (t) RETURN t", "UnsupportedFeature: parenthesised path pattern"),
     ("MATCH (a)-[:R]->{1,2}{3}(b) RETURN b", "Expected"),
 ])
 def test_a_quantifier_ivg_cannot_answer_is_a_named_error(q, message):
@@ -634,9 +634,10 @@ def test_a_foreach_variable_is_still_undefined_outside_its_body():
     "OPTIONAL CALL db.labels() YIELD label RETURN label",
     "MATCH (a) OPTIONAL CALL db.labels() YIELD label RETURN label",
 ])
-def test_optional_call_of_a_procedure_is_a_named_refusal(q):
-    with pytest.raises(CypherParseError, match="UnsupportedFeature: OPTIONAL CALL of a procedure"):
-        parse_query(q)
+def test_optional_call_of_an_engine_procedure_is_a_named_refusal(q):
+    # an IVG procedure's OPTIONAL CALL is taken (tests/unit/test_480_cypher_paths.py); the engine's db.* is not joined
+    with pytest.raises(SyntaxError, match="UnsupportedFeature: OPTIONAL CALL db.labels"):
+        _translate(q)
 
 
 def test_optional_before_a_call_subquery_is_still_taken():

@@ -75,6 +75,30 @@ rows
 - **Workaround:** compute the product outside the subquery, or import a value read from the graph or a parameter.
 - **Check:** `RETURN w, y` has a `None` in `y`.
 
+### A variable-length hop inside a `CALL { }` is wrong or fails to compile
+
+- **Symptom:** `MATCH (a {id: 'a1'}) CALL { WITH a MATCH (a)-[:R*2]->(t) RETURN t.id AS tid } RETURN tid` fails with
+  SQLCODE -400 (`<UNDEFINED>aptv^%qaqpnl`); an uncorrelated `CALL { MATCH (s {id: 'a1'})-[:R*2]->(t) RETURN t.id AS
+tid }` answers every node, as if the hop were not there. A parenthesised quantified path pattern of one relationship
+  is the same hop and does the same.
+- **Cause:** the hop is a recursive query, and the subquery's lateral join and uncorrelated CTE do not carry it. Found
+  while testing `OPTIONAL CALL`; it is older than 4.8.0.
+- **Versions:** 4.7.2, 4.8.0.
+- **Workaround:** put the hop in the outer `MATCH` and pass the node ids into the `CALL`.
+- **Check:** a `CALL` body with `*` or a quantifier answers an error or more rows than the hop reaches.
+
+### A label or property key from a row: a write needs an UNWIND of a list or a parameter
+
+- **Symptom:** `MATCH (m:A) WITH m.kind AS kind CREATE (n:$(kind) {id: 'z'})` and `... SET n[kind] = 1` are refused with
+  `UnsupportedFeature` naming the `UNWIND` form. In a read (`MATCH (n:$(row.label))`, `n[row.key]`), a name that is not
+  a string but a number or a boolean reads as its text and matches nothing, where the same name in a write raises
+  `InvalidArgumentType`.
+- **Cause:** a write's name is bound as a value once per row, which is known only for an `UNWIND` of a list literal or a
+  parameter; the SQL a read runs sees the row's text.
+- **Versions:** 4.8.0.
+- **Workaround:** `UNWIND` the names (`UNWIND $rows AS row ...`), or run one statement per name.
+- **Check:** the refusal names `UNWIND`; a read of a numeric name answers no rows.
+
 ### A relationship property computed from a node the same clause creates is refused
 
 - **Symptom:** a `CREATE` or `MERGE` whose relationship property reads a node the same clause creates raises
