@@ -31,6 +31,7 @@ import pytest
 
 from iris_vector_graph.engine import IRISGraphEngine
 
+from . import ledger_free_archive
 from .graph_snapshot import AGGREGATES, CACHES, compare, digest
 
 SKIP_IRIS_TESTS = os.environ.get("SKIP_IRIS_TESTS", "false").lower() == "true"
@@ -364,6 +365,10 @@ def test_the_registration_is_in_a_snapshot_and_comes_back_with_it(env, tmp_path)
     _write(engine, _spans(3), g)
     path = str(tmp_path / "snap.ivg")
     engine.save_snapshot(path)
+    # The registration is a global, so the globals layer carries it; the ledger it carries too is not this test's subject,
+    # and the namespace may hold history that earlier ledger tests left (a restore never writes an archive's ledger over a
+    # ledger with revisions: spec 265 story 7, LedgerHistoryExistsError). So the archive is taken without its ledger.
+    assert ledger_free_archive.without_ledger(path), "the archive held no ledger files"
     engine.erase_all()
     assert engine.get_temporal_structural(SPAN, graph=g) is True
     engine.restore_snapshot(path)
