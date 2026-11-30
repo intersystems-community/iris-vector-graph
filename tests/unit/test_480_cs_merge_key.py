@@ -100,3 +100,26 @@ def test_a_set_that_reads_the_node_of_the_rows_is_left_to_the_static_statements(
     from iris_vector_graph.cypher.merge_rows import plan_row_merge
 
     assert plan_row_merge(parse_query("MATCH (n:CMC) MERGE (m:CMA {k: n.k}) SET m.q = n"), {}) is None
+
+
+# --- a temporal value is written as 4.7.2 wrote it (the gate's value matrix) ---------------------------------------------
+
+TEMPORALS = [
+    "duration('P1D')", "duration('PT1H')", "duration('PT1H30M')", "duration('PT36H')", "duration('P2W')",
+    "duration('P1Y2M')", "date('2020-01-01')", "datetime('2020-01-02T03:04:05Z')",
+    "localdatetime('2020-01-02T03:04:05')", "time('10:00:00')", "localtime('10:00:00')",
+    "date.truncate('month', date('2020-05-17'))", "duration.between(date('2020-01-01'), date('2020-02-01'))",
+    "duration($d)", "date($s)",
+]
+
+
+@pytest.mark.parametrize("expr", TEMPORALS)
+def test_a_merge_of_a_temporal_value_is_not_refused(expr):
+    params = {"d": "P1D", "s": "2020-01-01"}
+    translate_to_sql(parse_query(f"MERGE (m:L {{id: 'x', p: {expr}}})"), params)
+    translate_to_sql(parse_query(f"MATCH (a:A), (b:B) MERGE (a)-[:R {{p: {expr}}}]->(b)"), params)
+
+
+def test_a_computation_beside_a_temporal_is_still_refused():
+    with pytest.raises(ValueError, match="MERGE.*p.*WITH"):
+        translate_to_sql(parse_query("MERGE (m:L {id: 'x', p: size('abc')})"), {})

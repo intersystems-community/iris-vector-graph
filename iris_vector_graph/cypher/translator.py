@@ -12983,6 +12983,15 @@ def _merge_keyed_action(context, ids, item, k_value_sql) -> bool:
 _MERGE_COMPUTED = (ast.FunctionCall, ast.CaseExpression, ast.BooleanExpression, ast.SubscriptExpression)
 
 
+def _is_temporal_constructor(expr) -> bool:
+    """A call of a temporal function (`date`, `datetime`, `localdatetime`, `time`, `localtime`, `duration`, and their
+    namespaced forms `date.truncate`, `duration.between`, `datetime.fromepoch` ...)."""
+    if not isinstance(expr, ast.FunctionCall):
+        return False
+    name = expr.function_name.lower()
+    return name.split(".", 1)[0] in _TEMPORAL_CALLS
+
+
 def _fold_merge_values(merge, context):
     """`merge` with each property value that is a computation over literals and parameters worked out.
 
@@ -13005,6 +13014,10 @@ def _fold_merge_values(merge, context):
         changed = {}
         for k, v in (el.properties or {}).items():
             if not isinstance(v, _MERGE_COMPUTED):
+                continue
+            if _is_temporal_constructor(v):
+                # `duration('P1D')`, `date($s)`, `datetime.fromepoch(...)`: 4.7.2 wrote the temporal function's value, and
+                # the clause keeps doing so; the gate's value matrix writes all of them through MERGE
                 continue
             folded = _fold_or_raise(v, context)
             if folded is not _NOT_CONSTANT:

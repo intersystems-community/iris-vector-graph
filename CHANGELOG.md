@@ -4,6 +4,14 @@
 
 ### Unreleased
 
+**Fixed: MERGE of a temporal value (4.8.0 gate)**
+
+- **`MERGE (n {p: duration('P1D')})` and `MERGE (a)-[:R {p: date('2020-01-01')}]->(b)` write the value again.** The 4.8.0
+  rule that a MERGE property IVG cannot work out is refused by name also refused the temporal constructors (`date`,
+  `datetime`, `localdatetime`, `time`, `localtime`, `duration`, and `date.truncate`, `duration.between` and the other
+  namespaced forms), which 4.7.2 wrote. They are left to the temporal function, as before; a computation the translation
+  cannot work out (`size('abc')`) is still refused.
+
 **Fixed: `+` over a value only the row types (4.8.0 gate)**
 
 - **`WITH a.k AS x CALL (x) { RETURN x + 'z' AS y }` answers `'a1z'`, not the list `["a1","z"]`.** The run-time `+` of a
