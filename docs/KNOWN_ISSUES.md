@@ -97,16 +97,19 @@ s * 2` raise `UndefinedVariable: Variable 's' not defined` and write nothing. Th
 - **Workaround:** write the value itself, or a parameter: `MATCH (c)-[q:T]->(d) SET q.v = c.k` or `SET q.v = $s * 2`.
 - **Check:** `MATCH ()-[q:T]->() RETURN q.v`.
 
-### `UNWIND ... MERGE ... WITH m, row` fails with SQLCODE -23
+### `UNWIND ... MERGE ... WITH m, i` of a list the statement does not hold
 
-- **Symptom:** `UNWIND $rows AS row MERGE (m:L {id: row.id}) WITH m, row SET m.q = row.t` fails with "Label 'U3' is
-  not listed among the applicable tables" and writes nothing: the stage the WITH builds names the UNWIND's alias but
-  does not select from it. `WITH m` alone, and `UNWIND ... MATCH ... WITH m, row`, work.
-- **Cause:** the MERGE's pattern replaces the FROM the UNWIND added.
+- **Symptom:** `UNWIND $rows AS row MERGE (m:L {id: row.id}) WITH m, row SET m.q = row.t` (a parameter or a literal
+  list) and `UNWIND range(1, 3) AS i MERGE (m:L {k: i}) WITH m, i SET m.q = i * 2` work from 4.8.0. A list computed
+  from the graph or the parameters does not: `UNWIND range(1, $n) AS i MERGE ... WITH m, i SET ...` fails with SQLCODE
+  -23, and `MATCH (s:S) WITH collect(s.k) AS ks UNWIND ks AS i MERGE (m:L {k: i}) WITH m, i SET m.q = i * 2` writes the
+  node but leaves `q` null.
+- **Cause:** only a list held in the statement is run one row at a time; the static statements still lose the unwound
+  value at the WITH after a MERGE.
 - **Versions:** all.
-- **Workaround:** do not carry the unwound value past a MERGE: `UNWIND $rows AS row MERGE (m:L {id: row.id})`, then a
-  second statement `UNWIND $rows AS row MATCH (m:L {id: row.id}) WITH m, row SET m.q = row.t`.
-- **Check:** `MATCH (m:L) RETURN m.q`.
+- **Workaround:** compute the list first and pass it as a parameter: `UNWIND $ids AS i MERGE (m:L {k: i}) WITH m, i SET
+m.q = i * 2`.
+- **Check:** `MATCH (m:L) RETURN m.k, m.q`.
 
 ### A procedure's argument cannot read a variable, and a system procedure cannot follow another clause
 

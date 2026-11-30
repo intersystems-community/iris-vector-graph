@@ -741,3 +741,159 @@ def _fold(fc):
     except (TypeError, ValueError, OverflowError):
         return fc
     return fc
+
+
+# ── UNWIND ... MERGE/CREATE ... WITH m, row ... run once per row ──────────────────────────────────────────────────────
+
+
+@dataclass
+class UnwindLoopPlan:
+    """One query per element of the UNWIND's list, each with the element's values in place of the unwound name."""
+
+    queries: List[ast.CypherQuery]
+    # `RETURN count(*)`: the rows' counts are added (each query answers its own)
+    count_only: bool = False
+    return_clause: Optional[ast.ReturnClause] = None
+
+
+def plan_unwind_loop(q: ast.CypherQuery, params: Optional[Dict[str, Any]]) -> Optional[UnwindLoopPlan]:
+    """`UNWIND $rows AS row MERGE (m:L {id: row.id}) WITH m, row SET m.q = row.t` as a loop of single-row statements.
+
+    The static statements unroll the UNWIND for the MERGE or CREATE, but the stage a following WITH builds still names
+    the UNWIND's JSON_TABLE alias without selecting from it (SQLCODE -23), and a `row` the WITH carries cannot be read
+    from the stage. openCypher runs the clauses once per row and each row sees what the rows before it wrote, which a
+    query per element does: the element's values replace the unwound name (`row.id` becomes the literal) and the query
+    that remains is the single-row one, which the translator handles.
+
+    Declined (None, the static statements): a query that does not open with one UNWIND of a list the query holds (a
+    literal or a parameter), whose first part does not write with a WITH after it, that reads the unwound name nowhere
+    after that WITH, that has a UNION, a CALL, an ORDER BY, SKIP or LIMIT, a second UNWIND, or a RETURN other than plain
+    items or a lone `count(*)`.
+    """
+    if q.pattern_param_maps or q.creates_named_path or q.union_queries or q.subsequent_queries:
+        return None
+    if q.procedure_call is not None or q.order_by_clause is not None or q.skip is not None or q.limit is not None:
+        return None
+    parts = q.query_parts
+    if len(parts) < 2 or parts[0].with_clause is None or parts[0].procedure_call is not None:
+        return None
+    head = parts[0]
+    if not head.clauses or not isinstance(head.clauses[0], ast.UnwindClause):
+        return None
+    if not any(isinstance(c, (ast.MergeClause, ast.CreateClause)) for c in head.clauses):
+        return None
+    if any(isinstance(c, ast.UnwindClause) for p in parts for c in p.clauses[(1 if p is head else 0):]):
+        return None
+    unwind = head.clauses[0]
+    items = _unwind_items(unwind.expression, params or {})
+    if items is None:
+        return None
+    names = {unwind.alias}
+    for p in parts:
+        w = p.with_clause
+        if w is None or w.star:
+            continue
+        for it in w.items:
+            carried = isinstance(it.expression, ast.Variable) and it.expression.name in names
+            if carried and it.alias:
+                names.add(it.alias)  # `WITH m, row AS r`: r is the row too
+            elif not carried and it.alias in names:
+                return None  # a row name bound again to something else
+    after = [head.with_clause] + list(parts[1:]) + ([q.return_clause] if q.return_clause else [])
+    if not (_vars_in(after) & names):
+        return None
+    ret = q.return_clause
+    count_only = False
+    if ret is not None:
+        if ret.distinct:
+            return None
+        aggs = [it for it in ret.items if _has_agg(it.expression)]
+        if aggs:
+            only = ret.items[0].expression if len(ret.items) == 1 else None
+            if not (
+                isinstance(only, ast.AggregationFunction)
+                and only.function_name.lower() == "count"
+                and not only.distinct
+                and isinstance(only.argument, ast.Literal)
+                and only.argument.value == "*"
+            ):
+                return None
+            count_only = True
+    queries = []
+    for item in items:
+        bound = _bind_unwound(q, unwind, names, item)
+        if bound is None:
+            return None
+        queries.append(bound)
+    return UnwindLoopPlan(queries=queries, count_only=count_only, return_clause=ret)
+
+
+def _unwind_items(expr, params) -> Optional[list]:
+    """The elements of a list the query holds, as Python values, or None."""
+    from iris_vector_graph.cypher.translator import _is_fully_literal, _literal_to_python
+
+    if isinstance(expr, ast.Variable) and expr.is_parameter:
+        value = params.get(expr.name)
+        return list(value) if isinstance(value, (list, tuple)) else None
+    if isinstance(expr, ast.Literal) and isinstance(expr.value, list) and _is_fully_literal(expr):
+        return list(_literal_to_python(expr))
+    if isinstance(expr, ast.FunctionCall) and expr.function_name.lower() == "range" and len(expr.arguments) in (2, 3):
+        ints = [a.value for a in expr.arguments
+                if isinstance(a, ast.Literal) and isinstance(a.value, int) and not isinstance(a.value, bool)]
+        if len(ints) == len(expr.arguments) and (len(ints) == 2 or ints[2] != 0):
+            step = ints[2] if len(ints) == 3 else 1
+            return list(range(ints[0], ints[1] + (1 if step > 0 else -1), step))
+    return None
+
+
+def _bind_unwound(q, unwind, names, item) -> Optional[ast.CypherQuery]:
+    """`q` for one element: no UNWIND, the unwound names replaced by the element's values, WITH items that only carried
+    the row dropped. None when a name is left over."""
+    from iris_vector_graph.cypher.translator import _value_as_ast
+
+    def read(obj):
+        if isinstance(obj, ast.PropertyReference) and obj.variable in names:
+            return _value_as_ast(item.get(obj.property_name) if isinstance(item, dict) else None)
+        if isinstance(obj, ast.Variable) and not obj.is_parameter and obj.name in names:
+            return _value_as_ast(item)
+        if isinstance(obj, ast.PropertyAccessExpression) and isinstance(obj.expression, ast.Variable) and (
+            obj.expression.name in names
+        ):
+            return _value_as_ast(item.get(obj.property_name) if isinstance(item, dict) else None)
+        if (
+            isinstance(obj, ast.SubscriptExpression)
+            and isinstance(obj.expression, ast.Variable)
+            and obj.expression.name in names
+            and isinstance(obj.index, ast.Literal)
+            and isinstance(obj.index.value, str)
+        ):
+            return _value_as_ast(item.get(obj.index.value) if isinstance(item, dict) else None)
+        if isinstance(obj, list):
+            return [read(x) for x in obj]
+        if isinstance(obj, dict):
+            return {k: read(v) for k, v in obj.items()}
+        if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
+            for f in dataclasses.fields(obj):
+                setattr(obj, f.name, read(getattr(obj, f.name)))
+        return obj
+
+    parts = copy.deepcopy(q.query_parts)
+    parts[0].clauses = parts[0].clauses[1:]
+    for p in parts:
+        w = p.with_clause
+        if w is not None and not w.star:
+            kept = [
+                it for it in w.items
+                if not (isinstance(it.expression, ast.Variable) and not it.expression.is_parameter
+                        and it.expression.name in names)
+            ]
+            if not kept:
+                kept = [ast.ReturnItem(expression=ast.Literal(value=1), alias="__unwound_row")]
+            w.items = kept
+    parts = [read(p) for p in parts]
+    ret = read(copy.deepcopy(q.return_clause)) if q.return_clause is not None else None
+    if _vars_in([parts, ret]) & names:
+        return None
+    out = ast.CypherQuery(query_parts=parts, return_clause=ret)
+    out.graph_context = q.graph_context
+    return out

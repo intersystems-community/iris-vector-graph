@@ -19,7 +19,7 @@ from iris_vector_graph.cypher.translator import (
     translate_to_sql,
     unwind_by_index,
 )
-from iris_vector_graph.cypher.merge_rows import plan_row_create, plan_row_merge
+from iris_vector_graph.cypher.merge_rows import plan_row_create, plan_row_merge, plan_unwind_loop
 from iris_vector_graph.cypher.count_create import plan_count_create
 from iris_vector_graph.result import IVGResult
 from iris_vector_graph.prop_values import (
@@ -1947,6 +1947,11 @@ class QueryMixin:
                             current_params[col] = val
             return result
 
+        unwind_loop = plan_unwind_loop(parsed, parameters)
+        if unwind_loop is not None:
+            result = self._execute_unwind_loop(unwind_loop, parameters, procedures)
+            _raise_if_error(result, raise_on_error)
+            return result
         row_merge = plan_row_merge(parsed, parameters) or plan_row_create(parsed, parameters)
         if row_merge is not None:
             result = self._execute_row_merge(row_merge, parameters, procedures)
@@ -2016,6 +2021,25 @@ class QueryMixin:
                     _raise_if_step_failed(self._execute_parsed(q, parameters, procedures), wrote)
                     wrote = True
         return IVGResult(columns=[], rows=[])
+
+    def _execute_unwind_loop(self, plan, parameters, procedures=None):
+        """Run an `UNWIND ... MERGE ... WITH m, row ...` query once per element (see cypher.merge_rows.plan_unwind_loop):
+        each element's query sees what the elements before it wrote. The rows of each answer follow one another; a lone
+        `RETURN count(*)` is the sum of the elements' counts."""
+        out_cols, out_rows, total, wrote = None, [], 0, False
+        for q in plan.queries:
+            res = self._execute_parsed(q, parameters, procedures)
+            _raise_if_step_failed(res, wrote)
+            wrote = True
+            if out_cols is None:
+                out_cols = res.columns
+            if plan.count_only:
+                total += int(res.rows[0][0]) if res.rows and res.rows[0] and res.rows[0][0] is not None else 0
+            else:
+                out_rows.extend(res.rows or [])
+        if out_cols is None and plan.return_clause is not None:
+            out_cols = [it.alias or _return_item_name(it) for it in plan.return_clause.items]
+        return IVGResult(columns=out_cols or [], rows=[[total]] if plan.count_only else out_rows)
 
     def _execute_row_merge(self, plan, parameters, procedures=None):
         """Run the prefix, then the MERGE suffix once per row (see cypher.merge_rows).
