@@ -1,8 +1,9 @@
 """4.8.0 (spec 265 story 1): the ledger's hash chain, and a `verify()` that names what fails. Live.
 
-NOT RUN when written (no container was started: the machine was short of memory). To run it: a scratch namespace for
-IVG_NAMESPACE (an IVG470CH* name, made and set up by the gate or by scripts/dev/make_scratch_namespace.py), and these
-classes redeployed first, because the commit path and redaction are ObjectScript:
+Run live on ivg-iris-enterprise (port 31972) against the 4.8.0 classes in a scratch namespace (IVG470RV): 15 passed, in
+about 10 seconds. To run it: a scratch namespace for IVG_NAMESPACE (an IVG470* name, made and set up by the gate or by
+scripts/dev/make_scratch_namespace.py), and these classes redeployed first, because the commit path and redaction are
+ObjectScript:
 
     Graph.KG.LedgerChain (new), Graph.KG.Ledger, Graph.KG.LedgerRedact
 

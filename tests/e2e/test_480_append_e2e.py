@@ -32,13 +32,17 @@ P = "v472"
 
 COLUMNS = (
     "seq", "revision_id", "parent_id", "kind", "actor", "actor_type", "conn_user", "committed_ms", "message", "source",
-    "correlation_id", "idempotency_key", "op_count", "stmt_first", "stmt_last",
+    "correlation_id", "idempotency_key", "op_count", "stmt_first", "stmt_last", "obs_instance", "obs_connection",
+    "obs_read_ms",
 )
+#: What a redaction may empty (and nothing else may change, to NULL or to anything).
+FREE_TEXT = ("message", "source", "correlation_id", "idempotency_key", "obs_instance", "obs_connection", "obs_read_ms")
 #: A value of the column's type that no revision holds.
 OTHER = {
     "seq": 9999, "revision_id": "z" * 32, "parent_id": "y" * 32, "kind": "redaction", "actor": "mallory", "actor_type": "user",
     "conn_user": "mallory", "committed_ms": 1, "message": "rewritten", "source": "{}", "correlation_id": "other",
-    "idempotency_key": "other", "op_count": 77, "stmt_first": 5, "stmt_last": 6,
+    "idempotency_key": "other", "op_count": 77, "stmt_first": 5, "stmt_last": 6, "obs_instance": "plant-z",
+    "obs_connection": '{"kind":"jdbc"}', "obs_read_ms": 1,
 }
 
 
@@ -66,7 +70,9 @@ def _history(w):
     revs.append(_commit(w, lambda c: (c.create_node(f"{P}a", ["T"], {"k": "1"}), c.create_node(f"{P}b", ["T"])),
                         message="first", correlation_id="c-1"))
     revs.append(_commit(w, lambda c: c.create_relationship(f"{P}a", "KNOWS", f"{P}b", {"w": "2"}), actor="user:grace"))
-    revs.append(_commit(w, lambda c: c.set_property(f"{P}a", "k", "3"), message="third"))
+    revs.append(_commit(w, lambda c: c.set_property(f"{P}a", "k", "3"), message="third",
+                        observation={"instance": "plant-a", "connection": {"kind": "native-api", "endpoint": "plant-a-primary"},
+                                     "read_ms": 1764000000000}))
     return revs
 
 
@@ -144,7 +150,7 @@ def test_1_sql_update_of_any_column_of_a_committed_revision_is_refused_and_nothi
     for rev in revs:
         assert _fails(w, f"UPDATE {w.schema}.ledger_revisions SET {column} = ? WHERE seq = ?", [OTHER[column], rev.seq])
     assert _snapshot(w) == before
-    if column in ("message", "source", "correlation_id", "idempotency_key"):
+    if column in FREE_TEXT:
         # the one column set a redaction may empty is still refused outside a redaction, to NULL as well
         assert _fails(w, f"UPDATE {w.schema}.ledger_revisions SET {column} = NULL WHERE seq = ?", [revs[1].seq])
         assert _snapshot(w) == before
@@ -332,7 +338,7 @@ def test_3_a_redaction_changes_no_chain_hash_no_digest_and_only_the_free_text_of
     assert touched == set(own) == {3, 5}, "tenant B's load and its rename"
     old_by_seq = {r[0]: r for r in before["rows"]}
     new_by_seq = {r[0]: r for r in after["rows"]}
-    free = {COLUMNS.index(c) for c in ("message", "source", "correlation_id", "idempotency_key")}
+    free = {COLUMNS.index(c) for c in FREE_TEXT}
     for seq, old in old_by_seq.items():
         new = new_by_seq[seq]
         for i, (a, b) in enumerate(zip(old, new)):
