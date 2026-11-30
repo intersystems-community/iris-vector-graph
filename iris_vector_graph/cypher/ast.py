@@ -124,6 +124,23 @@ class RelationshipPattern:
 
 
 @dataclass(slots=True)
+class PathGroup:
+    """A parenthesised quantified path pattern, `((a)-[:R]->(b)){1,3}` (4.8.0), standing where a relationship does in
+    a MATCH pattern: between the node before it and the node after it (an anonymous one when the pattern has none).
+
+    The parser lowers it before anything else reads the tree (`cypher.quantified_paths`), so no other module sees one.
+    `high` is the cap the open ends (`+`, `*`, `{m,}`) take; `where` is the group's own `WHERE`, read per repetition.
+    """
+
+    pattern: "GraphPattern"
+    low: int = 1
+    high: int = 1
+    where: Any = None
+    line: int = 0
+    column: int = 0
+
+
+@dataclass(slots=True)
 class GraphPattern:
     """Complete graph pattern (nodes + relationships)"""
 

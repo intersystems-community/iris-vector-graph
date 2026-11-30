@@ -389,9 +389,17 @@ BY`, `SKIP` and `LIMIT` inside the braces are refused by name.
 - **A quantifier on one relationship**: `-[:KNOWS]->+(b)` (one or more hops), `->*` (zero or more), `->?` (zero or
   one), `->{2}`, `->{1,3}`, `->{2,}`, `->{,3}`, and the undirected and left forms (`<-[:KNOWS]-{1,2}`,
   `-[:KNOWS]-+`). It is the variable-length hop `-[:KNOWS*1..]->`, so an open end stops at the limit `*` has, and
-  the relationship variable is the list of the hops. A quantifier together with `*` on one relationship, or on a
-  parenthesised path pattern (`((a)-[:R]->(b)){1,3}`), is refused by name: IVG answers a quantifier on one
-  relationship only.
+  the relationship variable is the list of the hops. A quantifier together with `*` on one relationship is refused by
+  name.
+- **A parenthesised quantified path pattern**: `(s) ((x)-[:KNOWS]->(y)){1,3} (t)`, `(s) (-[:KNOWS]->(y)){2} (t)`, and
+  `+`, `*`, `?`, `{m}`, `{m,n}`, `{m,}` and `{,n}` on the group. The variables of the group (`x`, `y`) are lists, one
+  element per repetition: `[v IN x | v.name]`, `size(x)`. A `WHERE` inside the group (`((x)-[:KNOWS]->(y) WHERE y.age >
+30){2}`) filters every repetition, and a label inside it constrains every repetition's node. A group of one
+  relationship is the variable-length hop, with that hop's limit (100 for an open end). Any other group is written out
+  once per repetition count and joined by `UNION ALL`: it takes up to 8 repetitions (`{1,8}`; `+` and `{2,}` have no
+  upper bound and are refused), one group per `MATCH`, and the query may not aggregate, `DISTINCT`, `ORDER BY` or
+  `UNION`, nor return nothing. The variables of a group in an `OPTIONAL MATCH` are refused (the group itself is
+  allowed). The refusals name the restriction; none of them answers differently.
 - **`exists((a)-[:R]->())`** is the pattern predicate `(a)-[:R]->()`; `exists(n.prop)` is unchanged.
 - **A `FOREACH` variable in a `SET` value**: `FOREACH (x IN [1, 2, 3] | SET n.v = x)` and `SET n.v = x + 1` run the body
   once per element, of a list known when the query is translated.

@@ -676,6 +676,15 @@ RETURN x * 10 AS y } RETURN x, y` failed with SQLCODE -29, because an `UNWIND` v
   4.7.2 dropped the row, as a plain `CALL` does. `OPTIONAL CALL ivg.neighbors('x') YIELD neighbor` keeps the row
   when the procedure yields nothing, and opening a query it answers one row of nulls. A `WHERE` inside the braces
   filters the call, not the outer row.
+- **Parenthesised quantified path patterns**: `MATCH (s) ((x)-[:KNOWS]->(y)){1,3} (t) RETURN t.name, [v IN x |
+v.name]`, `(s) (-[:KNOWS]->(y)){2} (t)`, and `+`, `*`, `?` on a group. 4.7.2 refused them by name. The group's
+  variables are lists, a `WHERE` inside the group filters each repetition. A group of one relationship is the
+  variable-length hop (same answers, same limit of 100). A group of several relationships is written out per
+  repetition count and joined by `UNION ALL`, up to 8 repetitions; the form takes no aggregate, `DISTINCT`,
+  `ORDER BY` or `UNION`, and one group per `MATCH`, each refused by name.
+- **A list literal of node variables reads their properties** (`[n IN [a, b] | n.k]` answered a null for each
+  element), **a `UNION` answers a list column as a list** (it answered the JSON text), and **`size(tail(list))` and
+  `size(reverse(list))` count the list** (they counted the characters of its text).
 
 ### v4.7.2 (2026-11-29)
 

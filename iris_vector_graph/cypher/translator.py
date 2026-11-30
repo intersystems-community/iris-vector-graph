@@ -5102,6 +5102,14 @@ def _hoist_union_ctes(sqls, param_lists):
     return "WITH " + ",\n".join(ctes) + "\n", bodies, cte_params + body_params
 
 
+#: SQLQuery's result-column lists that name columns by their SQL alias, which a UNION keeps for the columns every branch
+#: lists (`_tts_union_branches`).
+_UNION_BY_NAME_COLUMNS = (
+    "int_expr_columns", "float_expr_columns", "float_list_expr_columns", "bool_list_expr_columns", "map_text_columns",
+    "prop_text_expr_columns", "typed_value_columns", "node_json_columns", "graph_json_columns", "json_value_columns",
+)
+
+
 def _tts_union_branches(cypher_query, params, engine=None, procedures=None):
     """Handle UNION/UNION ALL. Returns SQLQuery or None."""
     if not getattr(cypher_query, "union_queries", None):
@@ -5145,6 +5153,7 @@ def _tts_union_branches(cypher_query, params, engine=None, procedures=None):
     sqls = []
     all_params = []
     branch_bool_cols: List[List[str]] = []
+    branch_results = []
     for branch in branches:
         branch_copy = ast.CypherQuery(
             query_parts=branch.query_parts,
@@ -5167,6 +5176,7 @@ def _tts_union_branches(cypher_query, params, engine=None, procedures=None):
         # whose branch joined tables under a LIMIT, however the caller was holding it.
         r = translate_to_sql(branch_copy, params, engine=engine, procedures=procedures)
         branch_bool_cols.append(list(getattr(r, "bool_expr_columns", None) or []))
+        branch_results.append(r)
         sqls.append(r.sql if isinstance(r.sql, str) else "\n".join(r.sql))
         all_params.extend(r.parameters)
     sep = " UNION ALL " if any(all_flags[1:]) else " UNION "
@@ -5189,7 +5199,13 @@ def _tts_union_branches(cypher_query, params, engine=None, procedures=None):
     bool_cols = [
         c for c in branch_bool_cols[0] if all(c in other for other in branch_bool_cols[1:])
     ]
-    return SQLQuery(sql=combined, parameters=[flat_params], bool_expr_columns=bool_cols)
+    # A column the engine decodes by name (a list or map, a typed value, an integer): decoded in the UNION when every
+    # branch says so. A UNION answered a list column as its JSON text (4.8.0).
+    shared = {
+        field: [c for c in getattr(branch_results[0], field) if all(c in getattr(r, field) for r in branch_results[1:])]
+        for field in _UNION_BY_NAME_COLUMNS
+    }
+    return SQLQuery(sql=combined, parameters=[flat_params], bool_expr_columns=bool_cols, **shared)
 
 
 def _detect_unwind_dml_expansion(part, context):
@@ -16561,6 +16577,15 @@ def _path_elem_kind(expr, context):
     """"node" when `expr` is a list of path node ids (`nodes(p)`), "vrel" when it is a
     var-length path's relationship objects (`relationships(p)`), else None. Sees
     through `tail` / `reverse` and WITH aliases of either."""
+    if isinstance(expr, ast.Literal) and isinstance(expr.value, list) and expr.value and all(
+        isinstance(v, ast.Variable)
+        and not v.is_parameter
+        and context.variable_types.get(v.name) == "node"
+        and v.name not in context.scalar_variables
+        for v in expr.value
+    ):
+        # `[a, b]` of node variables is a JSON array of their ids, as nodes(p) is: `[n IN [a, b] | n.k]` answered nulls
+        return "node"
     if isinstance(expr, ast.Variable):
         if context.variable_aliases.get(expr.name) in getattr(context, "_vlp_aliases", ()):
             # 4.6.0 R301: `rs` of `-[rs*1..2]->` expanded in SQL is its relationships' {"type", "props"} objects, as
@@ -31278,8 +31303,12 @@ def _expr_fn_list_ops(fn, args, args_exprs):
                     "labels",
                     "keys",
                     "collect",
+                    "tail",
                 ):
                     return True
+                if e.function_name.lower() == "reverse" and e.arguments:
+                    # reverse of a list is a list (of a string, a string): `size(tail(nodes(p)))` counted the text
+                    return _arg_is_list_type(e.arguments[0])
             return False
 
         if isinstance(arg_expr, ast.FunctionCall) and arg_expr.function_name == "__arith_+":
@@ -31297,6 +31326,13 @@ def _expr_fn_list_ops(fn, args, args_exprs):
                 return f"{_fn('CY_STR_SIZE')}({args[0]})"
         is_list = _arg_is_list_type(arg_expr)
         if is_list:
+            if (
+                isinstance(arg_expr, ast.FunctionCall)
+                and arg_expr.function_name.lower() in ("tail", "reverse")
+                and "?" not in args[0]
+            ):
+                # null of an OPTIONAL hop that matched nothing: JSON_ARRAYLENGTH(NULL) fails the statement
+                return f"CASE WHEN {args[0]} IS NULL THEN NULL ELSE {_fn('JSON_ARRAYLENGTH')}({args[0]}) END"
             return f"{_fn('JSON_ARRAYLENGTH')}({args[0]})"
         return None
     if fn == "head":
