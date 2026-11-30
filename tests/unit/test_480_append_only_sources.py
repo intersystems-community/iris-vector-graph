@@ -174,7 +174,7 @@ def test_graph_ledger_has_no_method_that_edits_removes_or_reorders_a_revision():
     # the public surface is the one this story reviewed; a new method has to be placed in it
     assert sorted(public) == sorted(
         [
-            "anchor", "commit", "diff", "diff_report", "disable", "enable", "export_reconstruction", "get_revision",
+            "anchor", "commit", "diff", "diff_report", "disable", "enable", "export_prov", "export_reconstruction", "get_revision",
             "head", "history", "meta", "prepare_as_of", "read_as_of", "reconstruct", "redact", "redaction_in_progress",
             "register_metrics_hook", "register_shape", "remove_shape", "resolve_as_of", "seal", "set_strict", "shapes",
             "state_root", "stats", "unreadable_items", "validated_against", "verify", "verify_chain",
