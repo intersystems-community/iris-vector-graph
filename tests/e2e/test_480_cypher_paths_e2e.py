@@ -16,7 +16,7 @@ from tests.e2e import ns463
 
 pytestmark = [pytest.mark.e2e, *ns463.requires_namespace]
 
-CLEAN = "MATCH (n) WHERE n:CPN OR n:CPM OR n:CPX DETACH DELETE n"
+CLEAN = "MATCH (n) WHERE n:CPN OR n:CPM OR n:CPX OR n:CPY DETACH DELETE n"
 #: a1 -> b1, b2; a2 -> b3; a3 has no edge; b1 -> b3; b3 -> c1; b2 -> c1; c1 -> d1
 GRAPH = (
     "CREATE (a1:CPN {id: 'a1', k: 1}), (a2:CPN {id: 'a2', k: 2}), (a3:CPN {id: 'a3', k: 3}), "
@@ -306,3 +306,138 @@ def test_a_group_in_one_branch_of_a_union(graph, route):
     assert _sorted(_run(e, "MATCH (s:CPN {id: 'a2'}) ((x)-[:CPR]->(y)){2} (t) RETURN t.id AS t "
                            "UNION ALL MATCH (s:CPN {id: 'a1'}) ((x)-[:CPR]->(y)){1} (t) RETURN t.id AS t")) == [
         ["b1"], ["b2"], ["c1"]]
+
+
+# --- names read from a row ----------------------------------------------------------------------------------------------
+
+HOSTILE = "x`) DETACH DELETE n //"
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_a_match_label_read_from_a_row_tests_each_row_against_its_own_label(graph, route):
+    e = graph[route]
+    # u1 and u3 and u5 hold :CPM too; a1 does not: the (CPM, a1) row matches nothing
+    assert _run(e, "UNWIND [{l: 'CPN', id: 'a1'}, {l: 'CPM', id: 'u1'}, {l: 'CPM', id: 'a1'}] AS row "
+                   "MATCH (n:$(row.l) {id: row.id}) RETURN row.l AS l, n.id AS id ORDER BY id") == [
+        ["CPN", "a1"], ["CPM", "u1"]]
+    # u0 is :CPN only: a label that is ignored answers two rows, not one
+    assert _run(e, "UNWIND ['CPM', 'CPN'] AS lbl MATCH (n:$(lbl) {id: 'u0'}) RETURN lbl") == [["CPN"]]
+    assert _run(e, "UNWIND ['CPM', 'CPN'] AS lbl MATCH (n:$(lbl) {id: 'u1'}) RETURN lbl ORDER BY lbl") == [
+        ["CPM"], ["CPN"]]
+    # a label from the row of a WITH
+    assert _run(e, "MATCH (s:CPN {id: 'u1'}) WITH 'CPM' AS lbl MATCH (n:$(lbl)) RETURN n.id AS id ORDER BY id") == [
+        ["u1"], ["u3"], ["u5"]]
+    # beside a relationship, and in an OPTIONAL MATCH that finds nothing
+    assert _run(e, "UNWIND ['CPM'] AS lbl MATCH (a:CPN {id: 'u0'})-[:CPR]->(n:$(lbl)) RETURN n.id AS id") == [["u1"]]
+    assert _run(e, "UNWIND ['CPM'] AS lbl MATCH (a:CPN {id: 'a1'}) OPTIONAL MATCH (a)-[:CPR]->(n:$(lbl)) "
+                   "RETURN a.id AS a, n.id AS n") == [["a1", None]]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_a_match_label_read_from_a_row_that_is_empty_is_refused(graph, route):
+    with pytest.raises(Exception, match="InvalidArgumentType.*label"):
+        _run(graph[route], "UNWIND [''] AS l MATCH (n:$(l)) RETURN n.id AS id")
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_create_with_a_label_from_each_row_makes_each_node_with_its_label(graph, route):
+    e = graph[route]
+    rows = [{"label": "CPX", "id": "nw1", "k": 1}, {"label": "CPY", "id": "nw2", "k": 2}]
+    _run(e, "UNWIND $rows AS row CREATE (n:$(row.label) {id: row.id, k: row.k})", {"rows": rows})
+    assert _run(e, "MATCH (n:CPX) RETURN n.id AS id, n.k AS k") == [["nw1", 1]]
+    assert _run(e, "MATCH (n:CPY) RETURN n.id AS id, n.k AS k") == [["nw2", 2]]
+    assert _run(e, "MATCH (n) WHERE n:CPX OR n:CPY RETURN count(n) AS c") == [[2]]
+    assert _run(e, "MATCH (n:CPX {id: 'nw1'}) RETURN labels(n) AS ls") == [[["CPX"]]]
+    # a scalar row names the label as well
+    _run(e, "UNWIND ['CPX', 'CPY'] AS lbl CREATE (n:$(lbl) {id: 'v' + lbl})")
+    assert _run(e, "MATCH (n) WHERE n.id STARTS WITH 'v' AND (n:CPX OR n:CPY) RETURN n.id AS id ORDER BY id") == [
+        ["vCPX"], ["vCPY"]]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_set_and_remove_of_a_key_read_from_each_row_change_each_rows_key(graph, route):
+    e = graph[route]
+    rows = [{"id": "a1", "key": "color", "v": "red"}, {"id": "a2", "key": "size", "v": 5}]
+    _run(e, "UNWIND $rows AS row MATCH (n:CPN {id: row.id}) SET n[row.key] = row.v", {"rows": rows})
+    # each node has its own row's key and not the other's
+    assert _run(e, "MATCH (n:CPN) WHERE n.id IN ['a1', 'a2', 'a3'] "
+                   "RETURN n.id AS id, n.color AS color, n.size AS size ORDER BY id") == [
+        ["a1", "red", None], ["a2", None, 5], ["a3", None, None]]
+    _run(e, "UNWIND $rows AS row MATCH (n:CPN {id: row.id}) REMOVE n[row.key]", {"rows": rows[:1]})
+    assert _run(e, "MATCH (n:CPN) WHERE n.id IN ['a1', 'a2'] RETURN n.id AS id, n.color AS color, n.size AS size "
+                   "ORDER BY id") == [["a1", None, None], ["a2", None, 5]]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_set_and_remove_of_a_label_read_from_each_row(graph, route):
+    e = graph[route]
+    rows = [{"id": "a1", "label": "CPX"}, {"id": "a2", "label": "CPY"}]
+    _run(e, "UNWIND $rows AS row MATCH (n:CPN {id: row.id}) SET n:$(row.label)", {"rows": rows})
+    assert _run(e, "MATCH (n:CPX) RETURN n.id AS id") == [["a1"]]
+    assert _run(e, "MATCH (n:CPY) RETURN n.id AS id") == [["a2"]]
+    _run(e, "UNWIND $rows AS row MATCH (n:CPN {id: row.id}) REMOVE n:$(row.label)", {"rows": rows[:1]})
+    assert _run(e, "MATCH (n:CPX) RETURN n.id AS id") == []
+    assert _run(e, "MATCH (n:CPY) RETURN n.id AS id") == [["a2"]]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_a_hostile_name_is_stored_as_the_name_and_executes_nothing(graph, route):
+    e = graph[route]
+    before = _run(e, "MATCH (n) WHERE n:CPN OR n:CPM RETURN count(n) AS c")
+    rows = [{"label": HOSTILE, "id": "h1", "key": HOSTILE, "v": "kept"}]
+    _run(e, "UNWIND $rows AS row CREATE (n:$(row.label) {id: row.id})", {"rows": rows})
+    _run(e, "UNWIND $rows AS row MATCH (n:CPN {id: 'a1'}) SET n[row.key] = row.v", {"rows": rows})
+    assert _run(e, "MATCH (n) WHERE n:CPN OR n:CPM RETURN count(n) AS c") == before
+    # the label is stored as given, and reads back through a row and through a parameter
+    assert _run(e, "MATCH (n {id: 'h1'}) RETURN labels(n) AS ls") == [[[HOSTILE]]]
+    assert _run(e, "UNWIND $rows AS row MATCH (n:$(row.label)) RETURN n.id AS id", {"rows": rows}) == [["h1"]]
+    assert _run(e, "MATCH (n:CPN {id: 'a1'}) RETURN n[$k] AS v", {"k": HOSTILE}) == [["kept"]]
+    assert _run(e, "UNWIND $rows AS row MATCH (n:CPN {id: 'a1'}) RETURN n[row.key] AS v", {"rows": rows}) == [["kept"]]
+    assert _run(e, "MATCH (n:CPN {id: 'a1'}) RETURN n.k AS k") == [[1]]
+    _run(e, "MATCH (n {id: 'h1'}) DETACH DELETE n")
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_a_name_that_is_not_a_non_empty_string_writes_nothing(graph, route):
+    e = graph[route]
+    before = _run(e, "MATCH (n) WHERE n:CPN OR n:CPM RETURN count(n) AS c")
+    for rows, query, why in (
+        ([{"label": 5}], "UNWIND $rows AS row CREATE (n:$(row.label) {id: 'bad'})", "label"),
+        ([{"label": ""}], "UNWIND $rows AS row CREATE (n:$(row.label) {id: 'bad'})", "label"),
+        ([{"key": 7}], "UNWIND $rows AS row MATCH (n:CPN {id: 'a1'}) SET n[row.key] = 1", "key"),
+        ([{"key": ""}], "UNWIND $rows AS row MATCH (n:CPN {id: 'a1'}) SET n[row.key] = 1", "key"),
+    ):
+        with pytest.raises(Exception, match=f"InvalidArgumentType.*{why}"):
+            _run(e, query, {"rows": rows})
+    assert _run(e, "MATCH (n {id: 'bad'}) RETURN count(n) AS c") == [[0]]
+    assert _run(e, "MATCH (n) WHERE n:CPN OR n:CPM RETURN count(n) AS c") == before
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_a_property_key_read_from_a_parameter_or_a_row(graph, route):
+    e = graph[route]
+    assert _run(e, "MATCH (n:CPN {id: 'a1'}) RETURN n[$k] AS v", {"k": "k"}) == [[1]]
+    assert _run(e, "MATCH (n:CPN {id: 'a1'}) RETURN n[$k] AS v", {"k": "nope"}) == [[None]]
+    assert _run(e, "MATCH (n:CPN {id: 'a1'}) RETURN n[$k] AS v", {"k": None}) == [[None]]
+    assert _run(e, "UNWIND ['k', 'id', 'nope'] AS key MATCH (n:CPN {id: 'a1'}) RETURN key, n[key] AS v") == [
+        ["k", 1], ["id", "a1"], ["nope", None]]
+    assert _run(e, "UNWIND [{k: 'k'}, {k: 'id'}] AS row MATCH (n:CPN {id: 'a2'}) RETURN n[row.k] AS v") == [[2], ["a2"]]
+    # a missing parameter used to read the property named `k` (here 1)
+    with pytest.raises(Exception, match="MissingParameter"):
+        _run(e, "MATCH (n:CPN {id: 'a1'}) RETURN n[$k] AS v")
+    for bad in (5, True, ""):
+        with pytest.raises(Exception, match="InvalidArgumentType.*key"):
+            _run(e, "MATCH (n:CPN {id: 'a1'}) RETURN n[$k] AS v", {"k": bad})
+    with pytest.raises(Exception, match="InvalidArgumentType.*key"):
+        _run(e, "UNWIND [''] AS key MATCH (n:CPN {id: 'a1'}) RETURN n[key] AS v")
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_a_write_naming_from_a_row_the_query_computes_is_refused_and_writes_nothing(graph, route):
+    e = graph[route]
+    with pytest.raises(Exception, match="UnsupportedFeature.*UNWIND"):
+        _run(e, "MATCH (m:CPN {id: 'a1'}) WITH m.id AS name MATCH (n:CPN {id: 'a2'}) SET n[name] = 1")
+    with pytest.raises(Exception, match="UnsupportedFeature.*UNWIND"):
+        _run(e, "MATCH (m:CPN {id: 'a1'}) WITH m.id AS name CREATE (n:$(name) {id: 'bad'})")
+    assert _run(e, "MATCH (n {id: 'bad'}) RETURN count(n) AS c") == [[0]]
+    assert _run(e, "MATCH (n:CPN {id: 'a2'}) RETURN n.a1 AS v") == [[None]]

@@ -87,6 +87,18 @@ tid }` answers every node, as if the hop were not there. A parenthesised quantif
 - **Workaround:** put the hop in the outer `MATCH` and pass the node ids into the `CALL`.
 - **Check:** a `CALL` body with `*` or a quantifier answers an error or more rows than the hop reaches.
 
+### A label or property key from a row: a write needs an UNWIND of a list or a parameter
+
+- **Symptom:** `MATCH (m:A) WITH m.kind AS kind CREATE (n:$(kind) {id: 'z'})` and `... SET n[kind] = 1` are refused with
+  `UnsupportedFeature` naming the `UNWIND` form. In a read (`MATCH (n:$(row.label))`, `n[row.key]`), a name that is not
+  a string but a number or a boolean reads as its text and matches nothing, where the same name in a write raises
+  `InvalidArgumentType`.
+- **Cause:** a write's name is bound as a value once per row, which is known only for an `UNWIND` of a list literal or a
+  parameter; the SQL a read runs sees the row's text.
+- **Versions:** 4.8.0.
+- **Workaround:** `UNWIND` the names (`UNWIND $rows AS row ...`), or run one statement per name.
+- **Check:** the refusal names `UNWIND`; a read of a numeric name answers no rows.
+
 ### A relationship property computed from a node the same clause creates is refused
 
 - **Symptom:** a `CREATE` or `MERGE` whose relationship property reads a node the same clause creates raises

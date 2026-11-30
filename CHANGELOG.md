@@ -682,6 +682,13 @@ v.name]`, `(s) (-[:KNOWS]->(y)){2} (t)`, and `+`, `*`, `?` on a group. 4.7.2 ref
   variable-length hop (same answers, same limit of 100). A group of several relationships is written out per
   repetition count and joined by `UNION ALL`, up to 8 repetitions; the form takes no aggregate, `DISTINCT`,
   `ORDER BY` or `UNION`, and one group per `MATCH`, each refused by name.
+- **Labels and property keys whose name comes from a row**: `UNWIND $rows AS row MATCH (n:$(row.label) {id:
+row.id})`, `CREATE (n:$(row.label) {...})`, `SET n[row.key] = row.value`, `SET n:$(row.label)`, `REMOVE
+  n[row.key]`, and `n[row.key]` / `n[$k]` in a read. 4.7.2 refused a name that read a row. A write takes the name
+  from an `UNWIND` of a list or a parameter and binds it as a value (a hostile name is stored as the name and runs
+  nothing); a write whose name comes from a row the query computes is refused by name. A `$k` that was not given
+  read the property named `k`; it raises `MissingParameter`, and a key that is not a non-empty string raises
+  `InvalidArgumentType`.
 - **A list literal of node variables reads their properties** (`[n IN [a, b] | n.k]` answered a null for each
   element), **a `UNION` answers a list column as a list** (it answered the JSON text), and **`size(tail(list))` and
   `size(reverse(list))` count the list** (they counted the characters of its text).

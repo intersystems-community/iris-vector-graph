@@ -376,9 +376,17 @@ r.since > 2010]->(b)`. It is taken in the patterns of `MATCH` and `OPTIONAL MATC
   not typed).
 - **Dynamic labels and property keys**: `MATCH (n:$($label))`, `CREATE (n:$($label))`, `SET n:$($label)`,
   `REMOVE n:$($label)`, `SET n[$key] = $value`, `RETURN n[$key]`. The name is a string, or a list of strings for a
-  label, held by a `$parameter`, known when the query is translated; a name read from a row
-  (`$(n.label)`, `n[n.k]`) is refused by name. A missing or non-string parameter raises `MissingParameter` or
-  `InvalidArgumentType`.
+  label, held by a `$parameter`, known when the query is translated. A name can also come from a row:
+  `UNWIND $rows AS row MATCH (n:$(row.label) {id: row.id}) RETURN n`, `UNWIND $rows AS row CREATE (n:$(row.label)
+{id: row.id})`, `UNWIND $rows AS row MATCH (n {id: row.id}) SET n[row.key] = row.value`, and `n[row.key]`,
+  `n[$key]` in a read. A `MATCH` label and a read take the name from the row in SQL. A write (`CREATE`, `MERGE`,
+  `SET`, `REMOVE`) takes it from an `UNWIND` of a list literal or a `$parameter`, where each row's name is known
+  when the query is translated and is bound as a value, so a name such as ``x`) DETACH DELETE n //`` is stored as
+  that label and runs nothing. A write whose name comes from a row the query computes (a `WITH`, a `MATCH`) is
+  refused by name, and so are `$any(...)` in a `MATCH` of a name read from a row, and a label read from a row in a pattern predicate or a pattern comprehension. A missing parameter raises `MissingParameter`;
+  a name that is not a string, or is empty, raises `InvalidArgumentType` (a non-string in a row the SQL reads, such
+  as `UNWIND [5] AS l MATCH (n:$(l))`, reads as its text and matches nothing; only a null or an empty one raises).
+  `n[$k]` of a null `$k` is null; before 4.8.0 a `$k` that was not given read the property named `k`.
 - **`COUNT { pattern }` and `COLLECT { MATCH pattern RETURN x }`** over one relationship pattern, with an optional
   `WHERE` (`RETURN COUNT { (n)-[:KNOWS]->(m) WHERE m.age > 30 }`). They are the pattern comprehension that already
   worked. A pattern with no relationship, several comma-separated patterns, `DISTINCT`, `WITH`, an aggregate, `ORDER
