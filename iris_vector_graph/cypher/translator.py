@@ -12680,7 +12680,59 @@ def _merge_keyed_action(context, ids, item, k_value_sql) -> bool:
     return False
 
 
+_MERGE_COMPUTED = (ast.FunctionCall, ast.CaseExpression, ast.BooleanExpression, ast.SubscriptExpression)
+
+
+def _fold_merge_values(merge, context):
+    """`merge` with each property value that is a computation over literals and parameters worked out.
+
+    The create half worked `MERGE (m:L {id: toString(1)})` out, but the existence guard and the pass that finds the node
+    for a following SET or RETURN compared the value's text (`FunctionCall(function_name='tostring', ...)`): the node
+    was made under '1', a SET matched nothing, and the next run made it again (4.8.0). The values are folded to
+    literals first, so all three read one value. A copy is returned (the parse tree is cached); the clause itself when
+    nothing is computed. A computation of literals and parameters that cannot be worked out here (`abs(-3)`, a list
+    subscript) is refused by name; one that reads a row's values (`n.k + 1`) is the per-row paths' (merge_rows) and is
+    left alone.
+    """
+    import copy
+
+    from iris_vector_graph.cypher.merge_rows import _vars_in
+
+    params = set(getattr(context, "input_params", None) or {})
+    literal_vars = set(getattr(context, "foreach_literals", None) or {})
+
+    def fold(el):
+        changed = {}
+        for k, v in (el.properties or {}).items():
+            if not isinstance(v, _MERGE_COMPUTED):
+                continue
+            folded = _fold_or_raise(v, context)
+            if folded is not _NOT_CONSTANT:
+                changed[k] = ast.Literal(value=folded)
+            elif _vars_in(v) <= params | literal_vars:
+                raise ValueError(
+                    f"MERGE cannot work out the value of property '{k}' before it writes: pass it as a $parameter, "
+                    f"or compute it in a WITH (WITH <expression> AS {k} MERGE (n {{{k}: {k}}}))"
+                )
+        if not changed:
+            return el
+        el = copy.copy(el)
+        el.properties = {**el.properties, **changed}
+        return el
+
+    nodes = [fold(n) for n in merge.pattern.nodes]
+    rels = [fold(r) for r in merge.pattern.relationships]
+    if all(a is b for a, b in zip(nodes, merge.pattern.nodes)) and all(
+        a is b for a, b in zip(rels, merge.pattern.relationships)
+    ):
+        return merge
+    merge = copy.copy(merge)
+    merge.pattern = ast.GraphPattern(nodes=nodes, relationships=rels)
+    return merge
+
+
 def translate_merge_clause(merge, context, metadata):
+    merge = _fold_merge_values(merge, context)
     _bound_before = set(context.variable_aliases)
     # Validate that MERGE pattern does not contain null property values.
     # Cypher semantic rule: null cannot be matched in MERGE operations.

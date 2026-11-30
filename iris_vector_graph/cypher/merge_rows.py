@@ -119,14 +119,18 @@ def plan_row_merge(q: ast.CypherQuery, params: Optional[Dict[str, Any]]) -> Opti
     if k != len(q.query_parts) - 1 or part.with_clause is not None:
         return None
     suffix_clauses = part.clauses[j:]
-    if not all(isinstance(c, ast.MergeClause) for c in suffix_clauses):
+    # The MERGEs, and the SETs that follow them (`MERGE (m:L {k: j}) SET m.q = j`, 4.8.0): the SET names the node the
+    # MERGE found by the row's value, which the static statements looked up by the value's name
+    merges = [c for c in suffix_clauses if isinstance(c, ast.MergeClause)]
+    trailing = suffix_clauses[len(merges):]
+    if not merges or suffix_clauses[: len(merges)] != merges or not all(isinstance(c, ast.SetClause) for c in trailing):
         return None
     ret = q.return_clause
     if ret is not None and (ret.distinct or any(_has_agg(it.expression) for it in ret.items)):
         return None
 
     bound_by_suffix = set()
-    for c in suffix_clauses:
+    for c in merges:
         bound_by_suffix |= _pattern_vars(c)
     if q.procedure_call is not None and bound_by_suffix & _yielded_names(q.procedure_call):
         return None  # a yielded node as a MERGE endpoint is that node, which a value inlined in the pattern is not
@@ -151,13 +155,13 @@ def plan_row_merge(q: ast.CypherQuery, params: Optional[Dict[str, Any]]) -> Opti
             return None
         if any(_has_agg(it.expression) for it in w.items):
             return None
-        if not _merges_on(suffix_clauses, outer):
+        if not _merges_on(merges, outer):
             return None
         # Only values can be inlined: a node, relationship or path stays static, unless the MERGE patterns and the
         # RETURN read it only through its properties. Those are carried as values, as R286 carries them for a CREATE
         # (4.6.0 R296: `WITH n MERGE (:M {src: n.id})` bound n.id's AST as a parameter, "Unsupported argument type")
         graph_outer = outer & _graph_vars(q.query_parts[:k])
-        refs = _outer_prop_refs(suffix_clauses, ret, graph_outer) if graph_outer else set()
+        refs = _outer_prop_refs(merges, ret, graph_outer, trailing) if graph_outer else set()
         if graph_outer and not refs:
             return None
         if _has_updates(q.query_parts[:k]):
@@ -194,8 +198,8 @@ def plan_row_merge(q: ast.CypherQuery, params: Optional[Dict[str, Any]]) -> Opti
             return None
         if not all(isinstance(c, _READING) for c in head_clauses):
             return None
-        refs = _outer_prop_refs(suffix_clauses, ret, outer)
-        if not refs or not _merges_on(suffix_clauses, {v for v, _p in refs}):
+        refs = _outer_prop_refs(merges, ret, outer, trailing)
+        if not refs or not _merges_on(merges, {v for v, _p in refs}):
             return None
         prop_refs = {f"__rm{i}": r for i, r in enumerate(sorted(refs))}
         prefix = ast.CypherQuery(
@@ -439,11 +443,14 @@ def _create_prop_refs(creates, ret, graph_vars):
 _READING = (ast.MatchClause, ast.UnwindClause, ast.WhereClause)
 
 
-def _outer_prop_refs(merges, ret, outer):
+def _outer_prop_refs(merges, ret, outer, sets=()):
     """`{(var, prop)}` the suffix reads of `outer` variables, or None when it uses one
-    other than through a property in a MERGE pattern or the RETURN (a bare node, or
+    other than through a property in a MERGE pattern, a SET after it or the RETURN (a bare node, or
     anything in ON CREATE / ON MATCH, cannot be inlined)."""
     refs = set()
+    for c in sets:
+        if not _only_prop_refs(c, outer, refs):
+            return None
     for m in merges:
         if _vars_in([m.on_create, m.on_match]) & outer:
             return None
