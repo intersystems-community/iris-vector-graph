@@ -127,6 +127,8 @@ Other sources (NDJSON files, RDF, OBO ontologies, networkx graphs, existing SQL 
 
 `execute_cypher` runs an openCypher query and returns an `IVGResult`: `rows` (a list of lists) and `columns`.
 
+Every function the Cypher accepts, with its signature, an example and its exact answer, is in [Cypher functions](CYPHER_FUNCTIONS.md).
+
 ```python
 r = engine.execute_cypher("MATCH (p:Person) RETURN p.name AS name ORDER BY name")
 r.columns

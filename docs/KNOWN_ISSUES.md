@@ -965,3 +965,33 @@ idx_edges_s_p`, where tuned statistics give cost 200 and `Read index map Graph_K
 - **Versions:** 4.3.0 and later.
 - **Workaround:** size purge windows by that rate (about 25,000 edges a second).
 - **Check:** time a purge and divide by `deleted` in its result.
+
+### `percentileDisc` answers a float
+
+- **Symptom:** `UNWIND [1, 2, 3, 4] AS x RETURN percentileDisc(x, 0.5)` answers `2.0`; the manuals answer a discrete
+  percentile as one of the input values, so `2`.
+- **Versions:** all.
+- **Workaround:** `toInteger(percentileDisc(x, 0.5))` when the inputs are integers.
+- **Check:** the query above, on either Cypher route.
+
+### `toIntegerList`, `toFloatList`, `toBooleanList` and `toStringList` refuse a list read from a row
+
+- **Symptom:** `MATCH (n) RETURN toIntegerList(collect(n.born))` raises `UnsupportedFunction: toIntegerList() is not
+supported for a list read from a row`. A list written in the query, a parameter's list and a list of column values
+  written in brackets (`toIntegerList([n.born, '7'])`) convert.
+- **Cause:** the conversion is built from the elements of a list the translator can see, written in the query or bound as
+  a parameter. A list that is a column of a row (a property, `collect(...)`) has no elements to see, so it is refused
+  by name rather than answered wrongly.
+- **Versions:** 4.8.0.
+- **Workaround:** convert before collecting: `RETURN collect(toInteger(n.born))`.
+- **Check:** the query above.
+
+### `all`, `any`, `none` and `single` over a variable bound to `null` by `WITH` answer a boolean
+
+- **Symptom:** `WITH null AS l RETURN all(x IN l WHERE x > 0)` answers `true`; the manuals answer `null`. The same
+  predicates over a literal `null` answer `null`.
+- **Cause:** the null is known only when the translator sees it written; through a `WITH` variable the list is an
+  ordinary column.
+- **Versions:** 4.8.0.
+- **Workaround:** guard with `CASE WHEN l IS NULL THEN null ELSE all(x IN l WHERE x > 0) END`.
+- **Check:** the query above.
