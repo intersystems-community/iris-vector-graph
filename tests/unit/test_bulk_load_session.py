@@ -3,6 +3,7 @@ from unittest.mock import MagicMock, patch, call
 import pytest
 
 from iris_vector_graph.engine import IRISGraphEngine, _BulkLoadSession
+from tests.unit.ledger_fakes import ledger_never_enabled
 
 
 def _engine():
@@ -173,7 +174,7 @@ class TestIncrementalMode:
     def test_incremental_calls_init_skeleton_and_skips_rebuild(self):
         eng = _engine()
         eng.bulk_ingest_edges = MagicMock(return_value=1)
-        eng._iris_obj = MagicMock()
+        eng._iris_obj = MagicMock(return_value=ledger_never_enabled(MagicMock()))
         eng.sync = MagicMock()
         with patch("iris_vector_graph.schema.GraphSchema.disable_indexes"), \
              patch("iris_vector_graph.schema.GraphSchema.rebuild_indexes"), \
@@ -190,7 +191,7 @@ class TestIncrementalMode:
     def test_incremental_drift_triggers_full_sync(self):
         eng = _engine()
         eng.bulk_ingest_edges = MagicMock(return_value=1)
-        eng._iris_obj = MagicMock()
+        eng._iris_obj = MagicMock(return_value=ledger_never_enabled(MagicMock()))
         eng.sync = MagicMock()
         with patch("iris_vector_graph.schema.GraphSchema.disable_indexes"), \
              patch("iris_vector_graph.schema.GraphSchema.rebuild_indexes"), \
@@ -202,7 +203,7 @@ class TestIncrementalMode:
     def test_non_incremental_always_full_sync(self):
         eng = _engine()
         eng.bulk_ingest_edges = MagicMock(return_value=1)
-        eng._iris_obj = MagicMock()
+        eng._iris_obj = MagicMock(return_value=ledger_never_enabled(MagicMock()))
         eng.sync = MagicMock()
         with patch("iris_vector_graph.schema.GraphSchema.disable_indexes"), \
              patch("iris_vector_graph.schema.GraphSchema.rebuild_indexes"):

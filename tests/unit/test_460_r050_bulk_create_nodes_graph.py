@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from iris_vector_graph.engine import IRISGraphEngine
+from tests.unit.ledger_fakes import ledger_never_enabled
 
 
 def _engine(deployed: bool):
@@ -19,7 +20,7 @@ def _engine(deployed: bool):
     conn.cursor.return_value.fetchall.return_value = []
     engine = IRISGraphEngine(conn, embedding_dimension=4)
     engine.capabilities.objectscript_deployed = deployed
-    engine._iris_obj = MagicMock(return_value=MagicMock())
+    engine._iris_obj = MagicMock(return_value=ledger_never_enabled(MagicMock()))
     return engine, conn.cursor.return_value
 
 

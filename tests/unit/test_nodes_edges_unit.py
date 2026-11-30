@@ -19,6 +19,7 @@ import pytest
 from iris_vector_graph import GraphWriteError
 from unittest.mock import MagicMock, call, patch
 from iris_vector_graph.engine import IRISGraphEngine
+from tests.unit.ledger_fakes import ledger_deployed, ledger_never_enabled
 
 
 def _make_eng(dim=4):
@@ -432,7 +433,8 @@ class TestSetEdgeWeight:
         eng, conn, cursor = _make_eng()
         eng._adjacency_indexed_cached = True
         cursor.execute.side_effect = RuntimeError("database failed")
-        with patch.object(eng, "_iris_obj", return_value=MagicMock()):
+        ledger_deployed(eng)  # every statement fails here; the guard's class-dictionary read is not what is tested
+        with patch.object(eng, "_iris_obj", return_value=ledger_never_enabled(MagicMock())):
             with pytest.raises(GraphWriteError):  # 4.6.0 R203: a failed write raises; it answered False
                 eng.set_edge_weight("n1", "TREATS", "n2", 0.5)
 

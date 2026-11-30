@@ -4,6 +4,7 @@ import os
 import time
 import uuid
 import pytest
+from tests.unit.ledger_fakes import ledger_never_enabled
 from unittest.mock import MagicMock
 
 SKIP_IRIS_TESTS = os.environ.get("SKIP_IRIS_TESTS", "false").lower() == "true"
@@ -16,7 +17,7 @@ class TestTemporalEdgeUnit:
         e = IRISGraphEngine.__new__(IRISGraphEngine)
         e.conn = MagicMock()
         e._schema_prefix = "Graph_KG"
-        iris_mock = MagicMock()
+        iris_mock = ledger_never_enabled(MagicMock())
         e._iris_obj = lambda: iris_mock
         
         store_mock = MagicMock()
@@ -227,7 +228,7 @@ class TestTemporalPreAggUnit:
         e = IRISGraphEngine.__new__(IRISGraphEngine)
         e.conn = MagicMock()
         e._schema_prefix = "Graph_KG"
-        iris_mock = MagicMock()
+        iris_mock = ledger_never_enabled(MagicMock())
         e._iris_obj = lambda: iris_mock
         
         store_mock = MagicMock()

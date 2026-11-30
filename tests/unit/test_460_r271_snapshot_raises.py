@@ -23,6 +23,7 @@ import pytest
 
 from iris_vector_graph._engine.snapshot import SnapshotReadError
 from iris_vector_graph.engine import IRISGraphEngine
+from tests.unit.ledger_fakes import ledger_deployed, ledger_never_enabled
 
 REFUSED = "<SQL ERROR>; Details: [SQLCODE: <-99>:<Privilege violation>]"
 MISSING = "<SQL ERROR>; Details: [SQLCODE: <-30>:<Table or view not found>]"
@@ -155,8 +156,9 @@ def _archive(tmp_path):
 
 def test_restore_raises_on_a_global_it_cannot_write(tmp_path):
     eng = _engine(_Cursor())
-    iris_obj = MagicMock()
+    iris_obj = ledger_never_enabled(MagicMock())
     iris_obj.get.return_value = 0
+    ledger_deployed(eng)  # this cursor has no fetchone: it answers the restore's statements, not the dictionary's
     with patch.object(eng, "_iris_obj", return_value=iris_obj), patch.object(eng, "erase_all"), patch.object(
         eng, "_import_global_from_ndjson", side_effect=RuntimeError("<PROTECT> ^KG")
     ), pytest.raises(RuntimeError, match=r"\^KG.*<PROTECT>"):

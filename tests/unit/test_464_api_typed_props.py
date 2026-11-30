@@ -19,6 +19,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from iris_vector_graph.engine import IRISGraphEngine
+from tests.unit.ledger_fakes import ledger_never_enabled
 from iris_vector_graph.prop_values import prop_value
 
 #: What each Python value is bound as: the number itself, else the text a Cypher write stores.
@@ -163,7 +164,7 @@ def test_bulk_create_nodes_server_loader_sends_numbers():
         sent.extend(chunk)
         return len(chunk)
 
-    with patch.object(IRISGraphEngine, "_iris_obj", return_value=MagicMock()), patch(
+    with patch.object(IRISGraphEngine, "_iris_obj", return_value=ledger_never_enabled(MagicMock())), patch(
         "iris_vector_graph.schema._call_classmethod_large", side_effect=call
     ):
         assert engine.bulk_create_nodes([{"id": "n464", "labels": ["P"], "properties": dict(VALUES)}]) == ["n464"]
@@ -185,7 +186,7 @@ def test_bulk_create_nodes_server_loader_sends_no_doubles_key_without_floats():
         sent.extend(json.loads(payload))
         return len(json.loads(payload))
 
-    with patch.object(IRISGraphEngine, "_iris_obj", return_value=MagicMock()), patch(
+    with patch.object(IRISGraphEngine, "_iris_obj", return_value=ledger_never_enabled(MagicMock())), patch(
         "iris_vector_graph.schema._call_classmethod_large", side_effect=call
     ):
         engine.bulk_create_nodes([{"id": "n464", "properties": {"i": 1}}])

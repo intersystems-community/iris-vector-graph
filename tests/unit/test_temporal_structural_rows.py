@@ -18,6 +18,7 @@ import pytest
 
 from iris_vector_graph import GraphWriteError
 from iris_vector_graph.engine import IRISGraphEngine
+from tests.unit.ledger_fakes import ledger_deployed, ledger_never_enabled
 from iris_vector_graph.migrations import temporal_structural_rows as backfill_mod
 from iris_vector_graph.migrations.temporal_structural_rows import backfill_structural_rows
 from iris_vector_graph.result import IVGResult
@@ -52,7 +53,9 @@ def _engine(monkeypatch, *, flag=None, strict=False, exists=False):
         guard.is_strict.return_value = True
         # The property reads this slot; assigning _ledger_guard directly is refused.
         eng._ledger_guard_obj = guard
-    monkeypatch.setattr(eng, "_iris_obj", lambda: MagicMock())
+    native = ledger_never_enabled(MagicMock())
+    monkeypatch.setattr(eng, "_iris_obj", lambda: native)
+    ledger_deployed(eng)  # the test's cursor answers its own questions, not the class dictionary's
     return eng, cursor
 
 

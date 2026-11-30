@@ -15,6 +15,7 @@ import os
 import tempfile
 import zipfile
 import pytest
+from tests.unit.ledger_fakes import ledger_deployed, ledger_never_enabled
 from unittest.mock import MagicMock, patch
 
 
@@ -59,6 +60,8 @@ def _stub_eraser(eng):
     """
     iris_obj = MagicMock()
     iris_obj.classMethodValue.return_value = 0
+    ledger_never_enabled(iris_obj)
+    ledger_deployed(eng)  # a test's cursor may fail every statement; the guard still reads Meta
     eng._iris_obj = MagicMock(return_value=iris_obj)
     return iris_obj
 

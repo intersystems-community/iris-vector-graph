@@ -4,6 +4,7 @@ import uuid
 from unittest.mock import MagicMock, patch
 
 import pytest
+from tests.unit.ledger_fakes import ledger_never_enabled
 
 SKIP_IRIS_TESTS = os.environ.get("SKIP_IRIS_TESTS", "false").lower() == "true"
 
@@ -38,7 +39,7 @@ class TestUnifiedEdgeStoreUnit:
 
     def test_create_edge_calls_write_adjacency(self):
         engine = _make_engine()
-        iris_mock = MagicMock()
+        iris_mock = ledger_never_enabled(MagicMock())
         engine._iris_obj = lambda: iris_mock
 
         cursor_mock = MagicMock()
@@ -58,7 +59,7 @@ class TestUnifiedEdgeStoreUnit:
 
     def test_delete_edge_calls_delete_adjacency(self):
         engine = _make_engine()
-        iris_mock = MagicMock()
+        iris_mock = ledger_never_enabled(MagicMock())
         engine._iris_obj = lambda: iris_mock
 
         cursor_mock = MagicMock()
@@ -81,7 +82,7 @@ class TestUnifiedEdgeStoreUnit:
 
         engine = _make_engine()
         engine._adjacency_indexed_cached = False
-        iris_mock = MagicMock()
+        iris_mock = ledger_never_enabled(MagicMock())
         iris_mock.classMethodVoid.side_effect = RuntimeError("^KG write failed")
         engine._iris_obj = lambda: iris_mock
 

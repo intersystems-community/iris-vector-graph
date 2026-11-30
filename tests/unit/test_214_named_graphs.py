@@ -16,6 +16,8 @@ from unittest.mock import MagicMock, call, patch
 
 import pytest
 
+from tests.unit.ledger_fakes import ledger_never_enabled
+
 SKIP_IRIS_TESTS = os.environ.get("SKIP_IRIS_TESTS", "false").lower() == "true"
 
 
@@ -43,7 +45,7 @@ class TestSchemaMigration:
 
     def test_create_node_no_graph_writes_empty_sentinel(self):
         eng, cursor = self._make_engine((1,))
-        with patch.object(eng, "_iris_obj", MagicMock()):
+        with patch.object(eng, "_iris_obj", MagicMock(return_value=ledger_never_enabled(MagicMock()))):
             eng.create_node("n1")
         inserts = [
             c.args[0]
@@ -60,7 +62,7 @@ class TestSchemaMigration:
 
     def test_create_node_with_graph_writes_sentinel(self):
         eng, cursor = self._make_engine((1,))
-        with patch.object(eng, "_iris_obj", MagicMock()):
+        with patch.object(eng, "_iris_obj", MagicMock(return_value=ledger_never_enabled(MagicMock()))):
             eng.create_node("n1", graph="umls")
         params = [c.args[1] for c in cursor.execute.call_args_list if len(c.args) > 1]
         # graph_id='umls' must appear in the parameters
@@ -69,7 +71,7 @@ class TestSchemaMigration:
 
     def test_create_node_empty_string_is_default_graph(self):
         eng, cursor = self._make_engine((1,))
-        with patch.object(eng, "_iris_obj", MagicMock()):
+        with patch.object(eng, "_iris_obj", MagicMock(return_value=ledger_never_enabled(MagicMock()))):
             eng.create_node("n1", graph="")
         sqls = [c.args[0] for c in cursor.execute.call_args_list if c.args]
         params = [c.args[1] for c in cursor.execute.call_args_list if len(c.args) > 1]
@@ -79,7 +81,7 @@ class TestSchemaMigration:
 
     def test_create_node_no_graph_does_not_write_dunder_graph_prop(self):
         eng, cursor = self._make_engine((1,))
-        with patch.object(eng, "_iris_obj", MagicMock()):
+        with patch.object(eng, "_iris_obj", MagicMock(return_value=ledger_never_enabled(MagicMock()))):
             eng.create_node("n1")
         sqls = [str(c.args) for c in cursor.execute.call_args_list]
         assert not any(
