@@ -25,6 +25,13 @@ KEYS = [
     ("coalesce($missing, 'x')", {"missing": None}, "x"),
     ("toUpper($s)", {"s": "z"}, "Z"),
     ("'a' + 'b'", {}, "ab"),
+    ("abs(-3)", {}, 3),
+    ("ceil(1.5)", {}, 2.0),
+    ("floor(1.5)", {}, 1.0),
+    ("toInteger('7')", {}, 7),
+    ("$l[0]", {"l": [7, 8]}, 7),
+    ("{a: [1, 2]}.a[1]", {}, 2),
+    ("[1, 2][0]", {}, 1),
 ]
 
 
@@ -49,7 +56,7 @@ def test_the_key_is_worked_out_for_on_create_and_on_match_too(expr, params, valu
     assert not any(isinstance(p, str) and p.startswith(("FunctionCall(", "CaseExpression(")) for p in flat), flat
 
 
-@pytest.mark.parametrize("expr", ["abs(-3)", "size('abc')", "[1, 2][0]", "$list + 1"])
+@pytest.mark.parametrize("expr", ["sqrt(4)", "size('abc')", "[1, 2] + 3", "$list + 1"])
 def test_a_constant_the_translator_cannot_work_out_is_refused_by_name(expr):
     with pytest.raises(ValueError, match="MERGE.*k.*WITH"):
         translate_to_sql(parse_query(f"MERGE (m:L {{k: {expr}}}) SET m.q = 2"), {"list": [1]})

@@ -37,8 +37,8 @@
   "query": null,
   "tier": null,
   "ext": false,
-  "title": "SET r.total = r.a + r.b, or any SET on a relationship that reads another property or variable, and a node SET that computes with a relationship property",
-  "witness": "MATCH ()-[r:T]->() SET r.total = r.a + r.b",
+  "title": "SET r.total = r.a * r.b (only + of a relationship's own properties is read in the write), or any SET on a relationship that reads another property or variable, and a node SET that computes with a relationship property",
+  "witness": "MATCH ()-[r:T]->() SET r.total = r.a * r.b",
   "note": ""
  },
  {

@@ -8576,6 +8576,9 @@ def _rel_prop_text_columns(cypher_query, context) -> List[int]:
             out.append(i)
         elif isinstance(e, ast.PropertyAccessExpression):
             out.append(i)
+        elif _plus_over_row_values(e, context) and any(_is_rel_prop_ref(n, context) for n in _walk_expr_nodes(e)):
+            # 4.8.0: `r.l + r.m` is JSON text of a list, a number or a string, read as `r.l` is
+            out.append(i)
         elif isinstance(e, ast.Variable) and e.name in rel_prop_vars:
             # A WITH item projected a relationship's bare property under this alias
             # (`WITH r.num AS num`) — the RETURN item is a bare re-projection of
@@ -8712,7 +8715,24 @@ def _reads_node_value(expr, context) -> bool:
         and _numeric_static_type(expr, context) is not None
     ):
         return any(_is_node_prop_ref(e, context) for e in _walk_expr_nodes(expr))
+    if isinstance(expr, ast.FunctionCall) and expr.function_name == "__arith_+":
+        # 4.8.0: a `+` over a stored value or a WITH column of one is a number, a string or a list as the row holds it:
+        # CY_TYPED keeps the number's type and the list's JSON reads as the list
+        return any(_is_node_prop_ref(e, context) or _is_node_value_var(e, context) for e in _walk_expr_nodes(expr))
     return False
+
+
+def _plus_over_row_values(e, context) -> bool:
+    """A `+` over a stored value or a WITH column the row holds (not a parameter): a number, a string or a list as the
+    row has it, so a list's reader (size, head, last) must read it at run time (4.8.0)."""
+    return (
+        isinstance(e, ast.FunctionCall)
+        and e.function_name == "__arith_+"
+        and any(
+            isinstance(n, ast.PropertyReference) or (isinstance(n, ast.Variable) and not n.is_parameter)
+            for n in _walk_expr_nodes(e)
+        )
+    )
 
 
 def _is_row_list_elem(expr, context) -> bool:
@@ -8754,6 +8774,8 @@ def _is_row_list_elem(expr, context) -> bool:
     if isinstance(base, ast.PropertyReference) and base.variable in context.variable_aliases:
         # a stored list property (4.6.0 R307: head(n.p) of [1, 2, 3] answered '1', n.p[0] of [0.5] a Decimal)
         return True
+    if _plus_over_row_values(base, context):
+        return True  # `last(n.l + n.m)`: the element of the list the + built, typed as the row holds it
     if not isinstance(base, ast.Variable):
         return False
     name = base.name
@@ -10516,6 +10538,11 @@ def _fold_constant(expr, context=None):
         return _fold_case(expr, context)
     if isinstance(expr, ast.BooleanExpression):
         return _fold_boolean(expr, context)
+    if isinstance(expr, (ast.SubscriptExpression, ast.PropertyAccessExpression)):
+        element = _fold_element(expr, context)
+        if element is None or isinstance(element, (bool, int, float, str)):
+            return element
+        return _NOT_CONSTANT
     if not isinstance(expr, ast.FunctionCall):
         return _NOT_CONSTANT
     name = expr.function_name.lower()
@@ -10533,7 +10560,10 @@ def _fold_constant(expr, context=None):
         if x is None:
             return None
         return _FOLDED_STRING_FNS[name](x) if isinstance(x, str) else _NOT_CONSTANT
-    if not (name.startswith("__arith_") or name in ("__unary_minus__", "tostring", "tofloat", "tointeger")):
+    if not (
+        name.startswith("__arith_")
+        or name in ("__unary_minus__", "tostring", "tofloat", "tointeger", "abs", "ceil", "floor")
+    ):
         return _NOT_CONSTANT
     args = [_fold_constant(a, context) for a in expr.arguments]
     if any(a is _NOT_CONSTANT for a in args):
@@ -10560,7 +10590,24 @@ def _fold_constant(expr, context=None):
         (x,) = args
         if isinstance(x, float) and math.isfinite(x):
             return int(x)
+        if isinstance(x, str):
+            # a number's text is that number cut to an integer; any other text is null
+            try:
+                return int(x)
+            except ValueError:
+                try:
+                    f = float(x)
+                except ValueError:
+                    return None
+                return int(f) if math.isfinite(f) else None
         return x if number(x) and isinstance(x, int) else _NOT_CONSTANT
+    if name in ("abs", "ceil", "floor"):
+        (x,) = args if len(args) == 1 else (None,)
+        if not number(x):
+            return _NOT_CONSTANT
+        if name == "abs":
+            return abs(x)
+        return float(math.ceil(x) if name == "ceil" else math.floor(x)) if math.isfinite(x) else float(x)
     if len(args) != 2:
         return _NOT_CONSTANT
     a, b = args
@@ -10600,6 +10647,33 @@ def _fold_constant(expr, context=None):
         except (OverflowError, ZeroDivisionError):
             return _NOT_CONSTANT
         return p if isinstance(p, float) else _NOT_CONSTANT  # a negative base to a fraction is complex in Python
+    return _NOT_CONSTANT
+
+
+def _fold_element(expr, context):
+    """The element a subscript or a map access reads from a list or map known before the query runs (a literal, a
+    parameter, or an element of one): the element as it is, or `_NOT_CONSTANT`. A list index out of range, or a map key
+    it lacks, is null (4.8.0)."""
+    if isinstance(expr, ast.SubscriptExpression):
+        base = _fold_element(expr.expression, context)
+        index = _fold_constant(expr.index, context)
+        if base is _NOT_CONSTANT or index is _NOT_CONSTANT:
+            return _NOT_CONSTANT
+        if isinstance(base, list) and isinstance(index, int) and not isinstance(index, bool):
+            return base[index] if -len(base) <= index < len(base) else None
+        if isinstance(base, dict) and isinstance(index, str):
+            return base.get(index)
+        return _NOT_CONSTANT
+    if isinstance(expr, ast.PropertyAccessExpression):
+        base = _fold_element(expr.expression, context)
+        return base.get(expr.property_name) if isinstance(base, dict) else _NOT_CONSTANT
+    if isinstance(expr, ast.Variable) and expr.is_parameter and context is not None:
+        value = (getattr(context, "input_params", None) or {}).get(expr.name, _NOT_CONSTANT)
+        return value if isinstance(value, (list, dict)) else _NOT_CONSTANT
+    if isinstance(expr, ast.Literal) and isinstance(expr.value, (list, dict)):
+        return _constant_value(expr.value, context)
+    if isinstance(expr, ast.MapLiteral):
+        return _constant_value(expr, context)
     return _NOT_CONSTANT
 
 
@@ -14165,6 +14239,96 @@ def _translate_set_value(expr, context, target_prop: str) -> tuple:
                 return False
         return True
 
+    def _plus_leaves(e):
+        """The operands of a `+` chain (`a + b + c`), nested `+` flattened."""
+        if isinstance(e, ast.FunctionCall) and e.function_name == "__arith_+" and len(e.arguments) == 2:
+            for a in e.arguments:
+                yield from _plus_leaves(a)
+        else:
+            yield e
+
+    def _plus_cy_arith(e) -> Optional[str]:
+        """CY_ARITH over a `+` chain of stored properties, numbers and scalar parameters (4.8.0): it adds two numbers,
+        joins two strings, and puts a scalar into a list on either side, as RETURN's `+` does; null is null. None when an
+        operand is anything else."""
+        if isinstance(e, ast.FunctionCall) and e.function_name == "__arith_+" and len(e.arguments) == 2:
+            parts = [_plus_cy_arith(a) for a in e.arguments]
+            if None in parts:
+                return None
+            return f"{_fn('CY_ARITH')}({parts[0]}, '+', {parts[1]})"
+        if isinstance(e, ast.PropertyReference):
+            safe = e.property_name.replace("'", "''")
+            return (
+                f"(SELECT _upd.val FROM {_table('rdf_props')} _upd WHERE _upd.s = {_row(e)}{_row_graph(e)} "
+                f"AND _upd.\"key\" = '{safe}')"
+            )
+        value = None
+        if isinstance(e, ast.Literal):
+            value = e.value
+        elif isinstance(e, ast.Variable) and e.is_parameter and e.name in context.input_params:
+            value = context.input_params[e.name]
+        if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+            return None
+        if isinstance(value, float):
+            return f"CAST({value!r} AS DOUBLE)"
+        if isinstance(value, str):
+            return "CAST('" + value.replace("'", "''") + "' AS VARCHAR(3641144))"
+        return str(value)
+
+    def _set_plus_value(e) -> Optional[tuple]:
+        """`(sql, params)` of a `+` SET value that may join lists (4.8.0), or None for the numeric and string forms below.
+
+        `SET n.l = n.l + n.m` stored the CAST of both to NUMERIC added (3 for [1, 2] and 3), and `SET n.l = n.l + [n.m]`
+        raised TypeError. A list on either side (a list literal, with row values or not, a list parameter, a WITH column)
+        is RETURN's value, read once ahead of the write; a stored property, a number or a scalar parameter on each is
+        CY_ARITH's, as RETURN reads them; null on either side is null."""
+        leaves = list(_plus_leaves(e))
+        if any(isinstance(a, ast.Literal) and a.value is None for a in leaves):
+            return "NULL", []
+        has_str = any(
+            (isinstance(a, ast.Literal) and isinstance(a.value, str))
+            or (isinstance(a, ast.Variable) and a.is_parameter and isinstance(context.input_params.get(a.name), str))
+            for a in leaves
+        )
+        has_list = any(
+            (isinstance(a, ast.Literal) and isinstance(a.value, (list, dict)))
+            or (isinstance(a, ast.Variable) and a.is_parameter and isinstance(context.input_params.get(a.name), (list, dict)))
+            or (isinstance(a, ast.Variable) and not a.is_parameter)
+            for a in leaves
+        )
+        target = getattr(context, "_set_target", None)
+        if has_list:
+            if target is not None and target[1]:
+                return f"__PAIR_{_set_value_capture_key(context, target, e)}__[{_SET_ROW}]", []
+            if target is not None and _reads_only_own_node(e, target[0], context):
+                return _own_row_value_sql(e, context, target[0])
+            return None
+        if target is None:
+            own_rel = _own_relationship_of(e, context)
+            if own_rel is not None:
+                return _own_edge_value_sql(e, context, own_rel)
+        if has_str:
+            # a string beside a stored value: the string joins a list the value holds as an element, any other value is
+            # joined as text, and a null value stays null
+            if len(leaves) == 2 and sum(isinstance(a, ast.PropertyReference) for a in leaves) == 1:
+                left, right = (_plus_cy_arith(a) for a in e.arguments)
+                prop = left if isinstance(e.arguments[0], ast.PropertyReference) else right
+                if left is not None and right is not None:
+                    return (
+                        f"CASE WHEN {prop} IS NULL THEN NULL"
+                        f" WHEN SUBSTRING(CAST({prop} AS VARCHAR(3641144)), 1, 1) = '['"
+                        f" THEN {_fn('LIST_CONCAT')}({left}, {right})"
+                        f" ELSE (CAST({left} AS VARCHAR(3641144)) || CAST({right} AS VARCHAR(3641144))) END",
+                        [],
+                    )
+            return None
+        if not any(isinstance(a, ast.PropertyReference) for a in leaves):
+            return None
+        call = _plus_cy_arith(e)
+        if call is None:
+            return None
+        return f"NULLIF({call}, '')", []
+
     def _set_number_checked(a, sql: str, op: str) -> str:
         """`sql`, a property's `CAST((SELECT ...) AS NUMERIC)`, raising TypeError for a stored value that is no number
         (4.6.0 R297). The written row's own value (`CAST(val AS NUMERIC)`, which the INSERT branch rewrites) is left
@@ -14227,6 +14391,11 @@ def _translate_set_value(expr, context, target_prop: str) -> tuple:
             # The row's int/float type, as a RETURN reads it (4.6.0 R240): CAST(... AS NUMERIC) stored 2.0 * 2 as
             # the integer 4 and 1.5 * 3 as a decimal
             return _typed_set_arith(e), []
+
+        if isinstance(e, ast.FunctionCall) and e.function_name == "__arith_+":
+            plus = _set_plus_value(e)
+            if plus is not None:
+                return plus
 
         if isinstance(e, ast.FunctionCall) and e.function_name.startswith("__arith_"):
             op = e.function_name[len("__arith_") :]
@@ -21852,6 +22021,12 @@ def _expr_arith(expr, context, segment):
         # Cypher ^ always returns float (4^3 = 64.0 per spec)
         return f"CAST(POWER({left}, {right}) AS DOUBLE)"
     if op == "+":
+        if any(isinstance(a, ast.Literal) and a.value is None for a in expr.arguments):
+            # 4.8.0: null on either side is null (`n.l + null` answered the text '[1, 2]', `null + [1]` [null, 1]). A
+            # marker the operands hold stays in the statement, once each
+            if "?" in left + right:
+                return f"CASE WHEN {left} IS NULL AND {right} IS NULL THEN NULL ELSE NULL END"
+            return "NULL"
 
         def _is_str(arg):
             # a nested + is a string unless it concatenates lists
@@ -21928,7 +22103,21 @@ def _expr_arith(expr, context, segment):
         left_str = _is_str(expr.arguments[0])
         right_str = _is_str(expr.arguments[1])
         if left_str or right_str:
-            return f"(CAST({left} AS VARCHAR(3641144)) || CAST({right} AS VARCHAR(3641144)))"
+            joined = f"(CAST({left} AS VARCHAR(3641144)) || CAST({right} AS VARCHAR(3641144)))"
+            other, other_sql = (expr.arguments[1], right) if left_str and not right_str else (expr.arguments[0], left)
+            if (
+                not (left_str and right_str)
+                and (isinstance(other, ast.PropertyReference) or (isinstance(other, ast.Variable) and not other.is_parameter))
+                and "?" not in left + right
+            ):
+                # 4.8.0: a stored value may be a list, which a string joins as an element (`n.l + 'a'` answered the text
+                # '[1, 2]a'), and a null stays null
+                return (
+                    f"CASE WHEN {other_sql} IS NULL THEN NULL"
+                    f" WHEN SUBSTRING(CAST({other_sql} AS VARCHAR(3641144)), 1, 1) = '['"
+                    f" THEN {_fn('LIST_CONCAT')}({left}, {right}) ELSE {joined} END"
+                )
+            return joined
         left_list = _is_list(expr.arguments[0])
         right_list = _is_list(expr.arguments[1])
         if (
@@ -22010,15 +22199,10 @@ def _expr_arith(expr, context, segment):
             or _is_definitely_string(rarg)
         ):
             # Evaluate left/right once in an __arrc subquery to avoid ? appearing multiple times.
-            # String-trim array concat: trim ] from left, [ from right, join with comma.
             # Each of left/right may contain ? params; they must appear exactly once in the SQL.
-            def _rt_ensure_array_str(arg_expr, alias):
-                if isinstance(arg_expr, ast.PropertyReference) or _is_list(arg_expr):
-                    return alias
-                return f"('[' || {alias} || ']')"
-
-            la_str = _rt_ensure_array_str(larg, "__la")
-            ra_str = _rt_ensure_array_str(rarg, "__ra")
+            # 4.8.0: a list on either side is LIST_CONCAT's (a list joins the list, a scalar is appended or prepended as
+            # it is, and null on either side is null); a trim of the brackets dropped the scalar and the nulls: `n.l + n.m`
+            # of [1, 2] and 3 answered [1, 2], and `n.l + n.zz` too
             # 4.6.0 R300: two numbers add; a string (or a number beside one) concatenates as openCypher's + does, through
             # CY_ARITH, which reads each operand's own type (a stored $DOUBLE 2.0 spells '2.0'). It read 'a' as 0.
             # The raw operands are columns of their own unless one holds a marker, which must be named once.
@@ -22028,12 +22212,9 @@ def _expr_arith(expr, context, segment):
             concat = _keeps_udf_error(f"{_fn('CY_ARITH')}({lv}, '+', {rv})")
             return (
                 f"(SELECT CASE"
+                f" WHEN __la IS NULL OR __ra IS NULL THEN NULL"
                 f" WHEN SUBSTRING(__la, 1, 1) = '[' OR SUBSTRING(__ra, 1, 1) = '['"
-                f" THEN CASE"
-                f" WHEN CHAR_LENGTH({la_str}) > 2 AND CHAR_LENGTH({ra_str}) > 2"
-                f" THEN SUBSTRING({la_str}, 1, CHAR_LENGTH({la_str})-1) || ',' || SUBSTRING({ra_str}, 2)"
-                f" WHEN CHAR_LENGTH({la_str}) > 2 THEN {la_str}"
-                f" ELSE {ra_str} END"
+                f" THEN {_fn('LIST_CONCAT')}(__la, __ra)"
                 f" WHEN SUBSTRING(__la, 1, 1) = 'P' OR SUBSTRING(__ra, 1, 1) = 'P'"
                 f" THEN {_fn('CY_TEMPORAL_ARITH')}(__la, '+', __ra)"
                 f" WHEN ISNUMERIC(__la) = 1 AND ISNUMERIC(__ra) = 1 THEN (CAST(__la AS DOUBLE) + CAST(__ra AS DOUBLE))"
@@ -31977,7 +32158,9 @@ def _expr_function_body(expr, context, segment):
         static = _cmp_static_value(arg0, context)
         known = _operand_kind(arg0, context) if static is _NO_STATIC_VALUE else None
         if (static is not _NO_STATIC_VALUE and static is not None and not isinstance(static, (str, list))) or (
-            static is _NO_STATIC_VALUE and _numeric_static_type(arg0, context) is not None
+            static is _NO_STATIC_VALUE
+            and _numeric_static_type(arg0, context) is not None
+            and not _plus_over_row_values(arg0, context)
         ) or (known is not None and known[1] and known[0] not in ("str", "list")):
             # openCypher's size() takes a list or a string: size(5) and size(true) answered 1, size({k: 1}) 8
             # (4.6.0 R308)
@@ -33723,7 +33906,8 @@ def translate_with_clause(with_clause, context):
         if isinstance(item.expression, ast.PropertyReference) or (
             isinstance(item.expression, ast.Variable)
             and item.expression.name in context.prop_text_vars
-        ) or _with_list_val:
+        ) or _with_list_val or _plus_over_row_values(item.expression, context):
+            # 4.8.0: a `+` of stored values is a list, a number or a string as the row holds it, as a property is
             context.prop_text_vars.add(alias)
         else:
             context.prop_text_vars.discard(alias)

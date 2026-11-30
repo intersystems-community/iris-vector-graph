@@ -42,6 +42,13 @@ KEYS = [
     ("coalesce(null, 'x')", {}, "x"),
     ("toUpper($s)", {"s": "z"}, "Z"),
     ("'a' + 'b'", {}, "ab"),
+    ("abs(-3)", {}, 3),
+    ("ceil(1.5)", {}, 2.0),
+    ("floor(1.5)", {}, 1.0),
+    ("toInteger('7')", {}, 7),
+    ("$l[0]", {"l": [7, 8]}, 7),
+    ("{a: [1, 2]}.a[1]", {}, 2),
+    ("[1, 2][0]", {}, 1),
 ]
 
 
@@ -83,7 +90,7 @@ def test_a_relationship_merge_on_computed_endpoints_and_property(engs, route):
 
 
 @pytest.mark.parametrize("route", ns463.ROUTES)
-@pytest.mark.parametrize("expr", ["abs(-3)", "size('abc')", "[1, 2][0]"])
+@pytest.mark.parametrize("expr", ["sqrt(4)", "size('abc')", "[1, 2] + 3"])
 def test_a_constant_that_cannot_be_worked_out_is_refused_and_writes_nothing(engs, route, expr):
     e = engs[route]
     with pytest.raises(Exception, match="MERGE cannot work out"):
