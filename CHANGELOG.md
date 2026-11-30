@@ -357,6 +357,17 @@ seven}` failed with SQLCODE -29 (`Stage1.node_id`).
 
 **Fixed: the revision ledger**
 
+- **The note of the ledger's hashes now states what a verifier needs to recompute a record digest, and the Python client
+  agrees with it on an absent text.** `docs/ledger-state-root.md` lists the ten keys of a record's canonical JSON with
+  their types, the escaping rule (a quote, a backslash and the control characters only; lowercase `\u00xx`; everything
+  else as UTF-8), the default graph of a genesis statement (`"graph":"\u0000"`, where a commit writes `null`) and how a
+  SQL reader recovers it from the `ledger_records` view (`NULL` is `null`, `''` is the NUL), and that an absent chained
+  text is the empty string. `iris_vector_graph.ledger.chain.enc(None)` hashed the word `None` (`4:None`) where the
+  server hashes `0:`, so a revision with a null actor, connection user or root would have verified as altered; it is
+  `0:` now. The independent implementation in `tests/oracle/ledger_state_root.py` writes record text from the note
+  (`canonical_json`, `graph_of_view`) and is held to hand-computed digests and to every record and stored digest of a
+  live ledger, including a record with every field, ids with every character the escaping treats differently, and a
+  genesis record in the default graph.
 - **`AsOfTooLargeError` named the bound plus one, not the size.** The replay stopped at the first entity over the bound,
   so the "estimate" was always `bound + 1` (a graph of 250,000 entities over a bound of 10 said 11). It now replays to the
   revision, keeping only entities and no labels, properties or qualifiers once the bound is passed, and names the

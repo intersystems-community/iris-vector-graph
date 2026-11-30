@@ -293,18 +293,61 @@ chain_hash(k)     = SHA-256-hex( enc("ivg-ledger-chain-v1")  || enc(prev) || enc
 ```
 
 - `d_i` is the **record digest** of the revision's i-th mutation record in ordinal order: the SHA-256, lowercase hex,
-  of the record's canonical JSON (keys in alphabetical order, compact, as `Graph.KG.Ledger.CanonicalRecord` writes
-  it). A redacted record (spec 256) keeps its digest, so a redaction changes no `d_i`.
-  Every text field in it (`attr`, `entity_id`, `entity_kind`, `graph`, `new`, `prior`) is a JSON string, a
-  relationship's numeric id included (`"entity_id":"1"`), and an absent value is `null`.
+  of the UTF-8 bytes of the record's canonical JSON, defined under "The record digest" below. A redacted record (spec 256) keeps its digest, so a redaction changes no `d_i`.
 - `prev` is the previous revision's chain hash; for revision 1 it is 64 zeros.
 - `seq`, `committed_ms` and `op_count` are decimal integers with no leading zeros. `kind` is the revision kind
   (`genesis`, `changeset`, `adoption`, `redaction`, `seal`).
 - `state_root` is the revision's recorded state root in hex, or the empty string when none was recorded (a revision
   of a ledger sealed after the fact, before its seal, has none; see "Recording the root at commit" below). The chain
   hash names the field either way, so filling it changed no existing hash.
+- An absent text (an `actor`, `actor_type` or `conn_user` that is null, a `state_root` not recorded) is the empty string,
+  so `enc` of it is `0:`. It is never the word `None` or `null`. The server writes it that way and so does the Python
+  client (`iris_vector_graph.ledger.chain.enc(None)` is `b"0:"`).
 - The chain covers only what a redaction leaves in place. It does not cover `message`, `source`, `correlation_id`,
   `idempotency_key` (redaction clears them), and it does not cover the random `revision_id`.
+
+### The record digest
+
+A record is digested as the UTF-8 bytes of one line of JSON with exactly these ten keys, in this order (ascending), no
+spaces after `:` or `,`, and no other key:
+
+| Key           | JSON type        | Holds                                                                                                                                                                                   |
+| ------------- | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `attr`        | string           | The label, property key or qualifier key the operation names; `""` when it names none. An unreadable mark names what it covers: `""` (the entity), `labels`, `prop:<key>`, `qual:<key>` |
+| `entity_id`   | string           | A node's id. A relationship's statement id, as decimal digits (`"1"`, never `1`). A relationship marked unreadable by tuple: the tuple's JSON text                                      |
+| `entity_kind` | string           | `node`, `rel`, or `revision` (the audit record of a redaction)                                                                                                                          |
+| `flags`       | array of strings | The record's flags in the order they were stored, which is not sorted: `genesis`, `assigned_stmt`, `cascade`, `prior_unreadable`. `[]` when there are none                              |
+| `graph`       | string or `null` | A named graph's name. `null` for a record with no graph, which is every record of a commit in the default graph. A genesis statement in the default graph is `"\u0000"`, see below      |
+| `new`         | string or `null` | The value after the operation, always as a string (`"1"`, never `1`); `null` when the operation leaves no value                                                                         |
+| `op`          | string           | The operation: `create_node`, `set_prop`, `create_rel`, `set_qual`, `mark_unreadable`, ...                                                                                              |
+| `ordinal`     | integer          | The record's position in its revision, from 1                                                                                                                                           |
+| `prior`       | string or `null` | The value before the operation, a string; `null` when there was none                                                                                                                    |
+| `seq`         | integer          | The revision's sequence number                                                                                                                                                          |
+
+An integer is written in decimal with no sign, leading zero, fraction or exponent. A string is written between double
+quotes with this escaping and no other: a quote is `\"`, a backslash is `\\`, U+0008 is `\b`, U+000C is `\f`, U+000A is
+`\n`, U+000D is `\r`, U+0009 is `\t`, and any other character below U+0020 is `\u00` followed by two **lowercase** hex
+digits (`\u001f`, `\u000b`). Every other character is written as itself, encoded as UTF-8: the slash, U+007F, a
+no-break space, U+2028, and every non-ASCII character (a character outside the BMP is its four UTF-8 bytes, not a
+surrogate pair). The digest is of those bytes.
+
+**The default graph of a genesis.** A record a commit writes for the default graph has `"graph":null`. A genesis keeps
+the graph of an `rdf_edges` row as the table stores it, and IRIS stores SQL's empty string `''` as a single NUL
+character, so the `create_rel` and `set_qual` records of a genesis statement in the default graph carry `"graph":"\u0000"`
+(six characters in the text, one NUL in the value). The genesis records of nodes do not: they carry `null`. The text
+of such a `create_rel` record's `new` holds the statement's tuple JSON, which spells the graph the same way
+(`{"graph":"\u0000","o":...}`), and inside the record's own JSON that text is escaped like any string. The two are
+different bytes and so different digests: a verifier that reads the NUL as `null` computes a digest the server never stored.
+
+**What a SQL reader sees.** The view `ledger_records` returns the stored graph as it is, and SQL has no NUL character
+in a string: the `graph` column is SQL NULL where the record's JSON has `null`, and the empty string `''` where it has
+`"\u0000"`. A SQL reader recovers the digest's input with that rule and no other: NULL is `null`, `''` is `"\u0000"`,
+anything else is the graph's name (a graph is never named by the empty string). The columns `prior` and `new` come with
+`prior_null` and `new_null` (1 for JSON `null`; a `null` and an empty string are different bytes), and `flags` is the
+array joined by commas. `tests/oracle/ledger_state_root.py` (`canonical_json`, `record_digest`, `graph_of_view`) writes
+this out from this section alone, and `tests/e2e/test_480_record_digest_e2e.py` compares it with every stored record and
+digest of a live ledger, including a record with every field, ids with every character above, and a genesis record in the
+default graph.
 
 A ledger that was written before the chain existed gets one revision of kind `seal`, once, that computes the digests
 and hashes of the revisions it already holds and records the chain hash of the last of them. From the seal on the

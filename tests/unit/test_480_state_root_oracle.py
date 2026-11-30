@@ -173,6 +173,107 @@ def test_oracle_record_digest_and_chain():
     assert c2 == CHAIN_2
 
 
+# H. record digests, one per case the note's "The record digest" section has to cover. The text is typed out by hand from
+#    the note (keys ascending, compact, only `"`, `\` and control characters escaped) and hashed as UTF-8 by a
+#    straight-line hashlib script; nothing here came from IVG or from json.dumps.
+#    Every field: a statement's qualifier changed from "1" to "2" in a named graph, by a statement id the commit assigned.
+#      text  {"attr":"w","entity_id":"7","entity_kind":"rel","flags":["assigned_stmt"],"graph":"g1","new":"2",
+#             "op":"set_qual","ordinal":3,"prior":"1","seq":12}
+#      bytes 7b2261747472223a2277222c22656e746974795f6964223a2237222c22656e746974795f6b696e64223a2272656c222c22666c616773
+#            223a5b2261737369676e65645f73746d74225d2c226772617068223a226731222c226e6577223a2232222c226f70223a227365745f
+#            7175616c222c226f7264696e616c223a332c227072696f72223a2231222c22736571223a31327d
+RECORD_EVERY_FIELD = {
+    "attr": "w",
+    "entity_id": "7",
+    "entity_kind": "rel",
+    "flags": ["assigned_stmt"],
+    "graph": "g1",
+    "new": "2",
+    "op": "set_qual",
+    "ordinal": 3,
+    "prior": "1",
+    "seq": 12,
+}
+RECORD_EVERY_FIELD_TEXT = (
+    '{"attr":"w","entity_id":"7","entity_kind":"rel","flags":["assigned_stmt"],"graph":"g1","new":"2",'
+    '"op":"set_qual","ordinal":3,"prior":"1","seq":12}'
+)
+RECORD_EVERY_FIELD_DIGEST = "7ba179bca64e5f75d66137ea5cb727915b40674493a361276c1c6364fa1f7a13"
+#    A non-ASCII id: "Zo", U+00EB, U+65E5, then a quote, a backslash, a slash, a tab, U+001F and U+007F. The quote, the
+#    backslash and the tab are escaped (\" \\ \t), U+001F is \u001f, the slash, U+007F and both non-ASCII characters are
+#    written as themselves, and the bytes hashed are UTF-8 (U+00EB is c3ab, U+65E5 is e697a5). The id between its quotes:
+#      5a6f c3ab e697a5 5c22 5c5c 2f 5c74 5c7530303166 7f
+RECORD_NON_ASCII = {
+    "attr": "",
+    "entity_id": 'Zoë日"\\/\t\x1f\x7f',
+    "entity_kind": "node",
+    "flags": [],
+    "graph": None,
+    "new": "",
+    "op": "create_node",
+    "ordinal": 1,
+    "prior": None,
+    "seq": 2,
+}
+RECORD_NON_ASCII_TEXT = (
+    '{"attr":"","entity_id":"Zoë日\\"\\\\/\\t\\u001f\x7f","entity_kind":"node","flags":[],"graph":null,'
+    '"new":"","op":"create_node","ordinal":1,"prior":null,"seq":2}'
+)
+RECORD_NON_ASCII_DIGEST = "297d9af17d5d3333d9485a13d7327da9d5787c0c99f521b4520185e160c1a290"
+#    A genesis record of a statement in the default graph: the genesis keeps the graph as the table does, a NUL character,
+#    which the JSON writes as the six characters \u0000 (and not as null, which is what a commit writes). The graph
+#    between its quotes:  5c 7530303030
+RECORD_DEFAULT_GRAPH_GENESIS = {
+    "attr": "w",
+    "entity_id": "1",
+    "entity_kind": "rel",
+    "flags": ["genesis"],
+    "graph": "\x00",
+    "new": "1",
+    "op": "set_qual",
+    "ordinal": 5,
+    "prior": None,
+    "seq": 1,
+}
+RECORD_DEFAULT_GRAPH_GENESIS_TEXT = (
+    '{"attr":"w","entity_id":"1","entity_kind":"rel","flags":["genesis"],"graph":"\\u0000","new":"1",'
+    '"op":"set_qual","ordinal":5,"prior":null,"seq":1}'
+)
+RECORD_DEFAULT_GRAPH_GENESIS_DIGEST = "7dcdd3d7d0f17ac8d37910ff77d67d99e87db87ee47bec5facb46eb5beb1ce78"
+
+RECORD_CASES = {
+    "every_field": (RECORD_EVERY_FIELD, RECORD_EVERY_FIELD_TEXT, RECORD_EVERY_FIELD_DIGEST),
+    "non_ascii_id": (RECORD_NON_ASCII, RECORD_NON_ASCII_TEXT, RECORD_NON_ASCII_DIGEST),
+    "default_graph_genesis": (
+        RECORD_DEFAULT_GRAPH_GENESIS,
+        RECORD_DEFAULT_GRAPH_GENESIS_TEXT,
+        RECORD_DEFAULT_GRAPH_GENESIS_DIGEST,
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(RECORD_CASES))
+def test_oracle_writes_the_record_text_the_note_describes_and_its_digest_is_the_hand_computed_one(name):
+    record, text, digest = RECORD_CASES[name]
+    assert oracle.canonical_json(record) == text
+    assert oracle.record_digest(record) == digest
+
+
+def test_the_record_cases_are_three_distinct_digests():
+    assert len({d for _, _, d in RECORD_CASES.values()}) == 3
+
+
+@pytest.mark.parametrize(
+    "view, graph", [(None, None), ("", "\x00"), ("g1", "g1")], ids=["null", "empty string", "named"]
+)
+def test_a_sql_reader_recovers_the_stored_graph_from_the_view_null_is_null_and_empty_is_nul(view, graph):
+    assert oracle.graph_of_view(view) == graph
+
+
+def test_a_nul_in_the_graph_is_not_a_null_in_the_digest():
+    assert oracle.record_digest(dict(RECORD_DEFAULT_GRAPH_GENESIS, graph=None)) != RECORD_DEFAULT_GRAPH_GENESIS_DIGEST
+
+
 def test_oracle_reads_an_unreadable_node_line_that_holds_state_and_one_that_holds_nothing():
     head = '{"type":"header","format":"ivg-ledger-export","version":2}\n'
     held = head + '{"type":"node","id":"a","labels":["L"],"props":{"k":"v"},"unreadable":true}'

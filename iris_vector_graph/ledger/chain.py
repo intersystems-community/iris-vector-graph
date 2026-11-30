@@ -26,8 +26,10 @@ MAX_FAILURES = 100
 
 
 def enc(value: Any) -> bytes:
-    """The byte length of the UTF-8 text in decimal, a colon, the bytes. Unambiguous when concatenated."""
-    raw = str(value).encode("utf-8")
+    """The byte length of the UTF-8 text in decimal, a colon, the bytes. Unambiguous when concatenated. An absent value
+    (None: a revision with no actor, no connection user, no recorded state root) is the empty string, ``0:``, as the
+    server writes it and ``docs/ledger-state-root.md`` says; it is never the word ``None``."""
+    raw = ("" if value is None else str(value)).encode("utf-8")
     return str(len(raw)).encode("ascii") + b":" + raw
 
 

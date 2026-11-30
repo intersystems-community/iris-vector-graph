@@ -69,6 +69,22 @@ def test_enc_is_the_byte_length_a_colon_and_the_bytes():
     assert C.enc(12) == b"2:12"
 
 
+def test_an_absent_text_is_the_empty_string_as_the_note_says_not_the_word_None():
+    """The note: an absent value (a revision with no actor, no connection user, no recorded root) encodes as the empty
+    string, "0:". The server writes it that way, so a client that hashed `str(None)` ("4:None") would call an honest
+    revision altered."""
+    assert C.enc(None) == b"0:" == C.enc("")
+    facts = ("0" * 64, 2, "changeset", 1700000000000, None, None, None, 1, None, D1)
+    blank = ("0" * 64, 2, "changeset", 1700000000000, "", "", "", 1, "", D1)
+    assert C.chain_hash(*facts) == C.chain_hash(*blank)
+    # by hand: tag, prev, "2", kind, ms, three empty facts, "1", the empty root, the digest
+    by_hand = (
+        b"19:ivg-ledger-chain-v1" + b"64:" + b"0" * 64 + b"1:2" + b"9:changeset" + b"13:1700000000000"
+        + b"0:" + b"0:" + b"0:" + b"1:1" + b"0:" + b"64:" + D1.encode()
+    )
+    assert C.chain_hash(*facts) == hashlib.sha256(by_hand).hexdigest()
+
+
 def test_chain_hash_equals_the_independent_computation():
     facts = ("0" * 64, 1, "genesis", 1700000000000, "system:ledger", "system", "_SYSTEM", 2, "", C.records_digest([D1, D2]))
     assert C.chain_hash(*facts) == _ref_chain_hash(*facts)
