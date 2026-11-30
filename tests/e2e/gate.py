@@ -115,6 +115,9 @@ GROUPS: Dict[str, Group] = {
     "shared472a": Group("IVG_NS_IVG470S1", "472A", "name"),
     "shared472b": Group("IVG_NS_IVG470S2", "472B", "name"),
     "shared472c": Group("IVG_NS_IVG470S3", "472C", "name"),
+    # 4.8.0: the 4.7.2 ledger upgraded in place (the namespace a 4.7.2 release builds), and a fresh deploy beside it
+    "upledger480": Group("IVG_NS_IVG470UP", "480UP", "name"),
+    "upledger480fresh": Group("IVG_NS_IVG470UPL", "480UPL", "name"),
     "fx8": Group("IVG_NS_IVG262FX8", "FX8", "name"),
     "fx8d": Group("IVG_NS_IVG262FX8D", "FX8D", "name"),
     "rcd262": Group("IVG_NS_IVG262RCD", "RCD", "name"),

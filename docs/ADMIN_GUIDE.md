@@ -856,6 +856,11 @@ The details and every route are in the [HTTP server reference](ADMIN_API.md).
 3. Run `engine.initialize_schema()` once in each namespace. Until it has run, a 4.6.0 engine refuses a namespace an
    earlier release set up ([the errors](#one-ivg-schema-per-namespace)).
 
+A ledger written by 4.7.x or earlier needs one more call after step 3: `engine.ledger.seal()` gives it the hash chain
+4.8.0 adds (until then `verify()` reports `chain.status == "unsealed"` and `report.ok` is false; the first commit on
+it seals it too). The steps and what the seal does and does not vouch for are in
+[To 4.8.0](migration/upgrading-from-older-releases.md#to-480-the-ledgers-hash-chain-and-the-seal).
+
 Each release's steps, from whatever you run now, are in
 [Upgrading from an older release](migration/upgrading-from-older-releases.md); 4.6.0's are in
 [Migrating to 4.6.0](migration/v4.6.0.md). Releases whose first setup does long work (4.3.0 rebuilds the adjacency

@@ -37,7 +37,8 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "scripts" / "dev"))
 import tcp_setup  # noqa: E402  (scripts/dev/tcp_setup.py: ObjectScript over TCP, no `iris session`)
 
-RELEASES = Path.home() / ".cache" / "ivg-bench" / "releases"
+#: IVG_RELEASES_DIR moves where the tags are checked out (a run that keeps its worktrees apart from the shared cache).
+RELEASES = Path(os.environ.get("IVG_RELEASES_DIR") or Path.home() / ".cache" / "ivg-bench" / "releases")
 PORT = int(os.environ.get("IVG_PORT", "31972"))
 CONTAINER = os.environ.get("IVG_TEST_CONTAINER", "ivg-iris-enterprise")
 #: The seed's vector width (generate_old_snapshot.EMBEDDING_DIM).
@@ -376,6 +377,80 @@ def run_ledger_commits(tag: str, ns: str, schema_prefix: str = "Graph_KG") -> di
     return parse_result(out.stdout)
 
 
+def _legacy_history_child(tag: str, ns: str) -> int:
+    """Runs under the old release (4.7.2): rows written before the ledger, the ledger enabled, five revisions and an
+    erase and redaction, all through that release's own code. Prints each revision's `[seq, revision_id, kind]`.
+
+    The history, by hand (every id and value below is the answer the upgrade test checks against):
+    before the ledger: pre:a (Person) {name: Ada}, pre:b (Person) {name: Zoë}, pre:a -KNOWS-> pre:b {since: 1990}
+    seq 1 genesis (adopts those)
+    seq 2 creates t1|x, t1|y (Tenant), c:1 (Item) {v: a, e: ""}, c:1 -LINKS-> pre:a {w: 2}, pre:a -KNOWS-> c:1
+    seq 3 sets pre:a.age = 41, adds the label Employee to pre:a, removes c:1.e, sets the qualifier w = 3 on LINKS
+    seq 4 deletes the relationship pre:a -KNOWS-> c:1 and the node c:1 (detach)
+    seq 5 creates t1|z (Tenant) {k: 5}, t1|x -KNOWS-> t1|z
+    then the live rows of tenant t1 are erased and `redact(None, prefix="t1")` is seq 6
+    """
+    import iris
+    import iris_vector_graph
+    from iris_vector_graph.engine import IRISGraphEngine
+    from iris_vector_graph.ledger import Changeset
+
+    here = Path(iris_vector_graph.__file__).resolve()
+    if RELEASES.resolve() not in here.parents:
+        print(f"refusing: iris_vector_graph resolved to {here}, not the {tag} worktree", file=sys.stderr)
+        return 2
+    conn = iris.connect("localhost", PORT, ns, "_SYSTEM", "SYS")
+    try:
+        engine = IRISGraphEngine(conn, embedding_dimension=EMBEDDING_DIM, namespace=ns)
+        assert engine.create_node("pre:a", ["Person"], {"name": "Ada"})
+        assert engine.create_node("pre:b", ["Person"], {"name": "Zo\u00eb"})
+        assert engine.create_edge("pre:a", "KNOWS", "pre:b", qualifiers={"since": "1990"})
+        led = engine.ledger
+        led.enable()
+
+        def commit(build, actor="user:ada"):
+            cs = Changeset(actor=actor, actor_type="user", message=f"legacy {actor}")
+            build(cs)
+            return led.commit(cs)
+
+        commit(lambda c: (
+            c.create_node("t1|x", ["Tenant"]), c.create_node("t1|y", ["Tenant"]),
+            c.create_node("c:1", ["Item"], {"v": "a", "e": ""}),
+            c.create_relationship("c:1", "LINKS", "pre:a", {"w": "2"}),
+            c.create_relationship("pre:a", "KNOWS", "c:1"),
+        ))
+        commit(lambda c: (
+            c.set_property("pre:a", "age", "41"), c.add_label("pre:a", "Employee"), c.remove_property("c:1", "e"),
+            c.set_qualifier(("c:1", "LINKS", "pre:a"), "w", "3"),
+        ), actor="user:grace")
+        commit(lambda c: (c.delete_relationship(("pre:a", "KNOWS", "c:1")), c.delete_node("c:1", mode="detach")))
+        commit(lambda c: (
+            c.create_node("t1|z", ["Tenant"], {"k": "5"}), c.create_relationship("t1|x", "KNOWS", "t1|z"),
+        ), actor="user:grace")
+        engine.delete_nodes_by_prefix("t1|")
+        receipt = led.redact(None, prefix="t1")
+        assert receipt.complete and receipt.records_tombstoned > 0, receipt
+        report = led.verify()
+        assert (report.result, report.differences) == ("equal", []), report
+        revs = sorted(led.history(limit=50).revisions, key=lambda r: r.seq)
+        out = {"revisions": [[r.seq, r.revision_id, r.kind] for r in revs]}
+    finally:
+        conn.close()
+    emit_result(out)
+    return 0
+
+
+def run_legacy_history(tag: str, ns: str) -> dict:
+    """`_legacy_history_child` through `tag`'s own code on `ns`: `{"revisions": [[seq, revision_id, kind], ...]}`."""
+    tree = release_worktree(tag)
+    env = dict(os.environ, PYTHONPATH=str(tree))
+    args = [sys.executable, str(Path(__file__).resolve()), tag, ns, "--legacy-history"]
+    out = subprocess.run(args, env=env, capture_output=True, text=True, timeout=900, cwd=str(tree))
+    if out.returncode != 0:
+        raise RuntimeError(f"{tag} legacy history in {ns} failed ({out.returncode}):\n{out.stderr[-3000:]}")
+    return parse_result(out.stdout)
+
+
 class _InSchema:
     """A connection whose unqualified `CREATE OR REPLACE FUNCTION ivg_arno_` statements name `schema`."""
 
@@ -502,9 +577,12 @@ def main() -> int:
     ap.add_argument("--cypher", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--ledger", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--arno", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--legacy-history", action="store_true", help=argparse.SUPPRESS)
     a = ap.parse_args()
     if a.arno:
         return _arno_child(a.tag, a.namespace)
+    if a.legacy_history:
+        return _legacy_history_child(a.tag, a.namespace)
     if a.ledger:
         return _ledger_child(a.tag, a.namespace)
     if a.cypher:

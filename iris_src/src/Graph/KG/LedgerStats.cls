@@ -37,10 +37,6 @@ Property RejDisabled As %Integer [ InitialExpression = 0, SqlFieldName = rej_dis
 
 Property RejLockTimeout As %Integer [ InitialExpression = 0, SqlFieldName = rej_lock_timeout ];
 
-/// Spec 265 FR-038: commits that changed nothing and so created no revision, counted apart from commits_ok. A row
-/// written before 4.8.0 holds NULL until the first one is counted.
-Property UnchangedCommits As %Integer [ InitialExpression = 0, SqlFieldName = unchanged_commits ];
-
 Property LastVerifyMs As %Integer [ SqlFieldName = last_verify_ms ];
 
 Property LastVerifyResult As %String(MAXLEN = 32) [ SqlFieldName = last_verify_result ];
@@ -48,6 +44,14 @@ Property LastVerifyResult As %String(MAXLEN = 32) [ SqlFieldName = last_verify_r
 Property EnabledMs As %Integer [ SqlFieldName = enabled_ms ];
 
 Property DisabledMs As %Integer [ SqlFieldName = disabled_ms ];
+
+/// Last, on purpose: the class has no Storage block, so a row is laid out in the order of the Property lines, and a
+/// property added before DisabledMs shifts last_verify_ms to disabled_ms on the row an older release wrote
+/// (tests/unit/test_480_persistent_slot_order.py).
+///
+/// Spec 265 FR-038: commits that changed nothing and so created no revision, counted apart from commits_ok. A row
+/// written before 4.8.0 holds NULL until the first one is counted.
+Property UnchangedCommits As %Integer [ InitialExpression = 0, SqlFieldName = unchanged_commits ];
 
 Index LedgerIdx On LedgerName [ IdKey, Unique ];
 
