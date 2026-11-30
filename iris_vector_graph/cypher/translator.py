@@ -13868,6 +13868,65 @@ def _is_computed_list_literal(expr, context) -> bool:
     return _constant_value(_extract_literal_value(expr), context) is _NOT_CONSTANT
 
 
+def _own_relationship_of(e, context) -> Optional[str]:
+    """The one relationship variable whose properties `e` reads, when it reads those and literals or parameters only."""
+    names = {n.variable for n in _walk_expr_nodes(e) if isinstance(n, ast.PropertyReference)}
+    if len(names) != 1 or not names <= context.rel_variables:
+        return None
+    (name,) = names
+    return name if _reads_only_properties(e, context, lambda v: v == name) else None
+
+
+def _own_edge_value_sql(e, context, rel_var) -> tuple:
+    """`(sql, params)` of value `e`, which reads only properties of relationship `rel_var`, as a scalar subquery over the
+    edge's own row, for the UPDATE of rdf_edges that writes it. The RETURN translation names the MATCH's alias for the
+    edge (`e6.qualifiers`), which that UPDATE does not have (SQLCODE -23)."""
+    alias = "e_oe"
+    kept = (context.variable_aliases.get(rel_var), len(context.select_params), len(context.where_params))
+    context.variable_aliases[rel_var] = alias
+    try:
+        value_sql = translate_expression(e, context, segment="select")
+    finally:
+        context.variable_aliases[rel_var] = kept[0]
+    params = context.select_params[kept[1]:] + context.where_params[kept[2]:]
+    del context.select_params[kept[1]:], context.where_params[kept[2]:]
+    return f"(SELECT {value_sql} FROM {_table('rdf_edges')} {alias} WHERE {alias}.%ID = {_table('rdf_edges')}.%ID)", params
+
+
+def _own_row_value_sql(e, context, var) -> tuple:
+    """`(sql, params)` of ON CREATE / ON MATCH value `e`, which reads only properties of the merged node `var`, as a
+    scalar subquery over that node's `nodes` row: the UPDATE and INSERT of rdf_props write `_SET_ROW` for the row's id.
+
+    The value is the RETURN translation's (a function, CASE, coalesce, a comparison), which names the MATCH's alias for
+    the node; a MERGE has none, and the write failed with SQLCODE -23 (`ON MATCH SET n.c = coalesce(n.c, 0) + 1`). The
+    node is read through an alias of the subquery's own, so a property read can be told from the row being written."""
+    alias = "_ov"
+    kept = (context.variable_aliases.get(var), len(context.join_clauses), len(context.join_params),
+            len(context.select_params), len(context.where_params))
+    context.variable_aliases[var] = alias
+    try:
+        value_sql = translate_expression(e, context, segment="select")
+    finally:
+        if kept[0] is None:
+            context.variable_aliases.pop(var, None)
+        else:
+            context.variable_aliases[var] = kept[0]
+    joins, join_params = context.join_clauses[kept[1]:], context.join_params[kept[2]:]
+    params = context.select_params[kept[3]:] + context.where_params[kept[4]:]
+    del context.join_clauses[kept[1]:], context.join_params[kept[2]:]
+    del context.select_params[kept[3]:], context.where_params[kept[4]:]
+    # a bare `SELECT val FROM rdf_props` is rewritten by the INSERT branch of _set_node_prop_dml (it reads ` val ` as the
+    # written row's own value): give the table an alias of its own
+    value_sql = re.sub(
+        r'\(SELECT val FROM (\S*rdf_props) WHERE s = ', r'(SELECT _pv.val FROM \1 _pv WHERE _pv.s = ', value_sql
+    )
+    sql = (
+        f"(SELECT {value_sql} FROM {_table('nodes')} {alias}" + "".join(f" {j}" for j in joins)
+        + f" WHERE {alias}.node_id = {_SET_ROW} AND {alias}.graph_id = {_SET_GRAPH})"
+    )
+    return sql, params + join_params
+
+
 def _translate_set_value(expr, context, target_prop: str) -> tuple:
     """Translate a SET clause value expression for use in an UPDATE SET clause.
 
@@ -14197,6 +14256,14 @@ def _translate_set_value(expr, context, target_prop: str) -> tuple:
             return store(convert(arg_sql)), arg_params * convert("\0").count("\0")
 
         target = getattr(context, "_set_target", None)
+        if target is None:
+            own_rel = _own_relationship_of(e, context)
+            if own_rel is not None:
+                # `SET r.c = coalesce(r.c, 0) + 1`, `CASE WHEN r.c > 1 ...`: the edge's own value, read in the write
+                return _own_edge_value_sql(e, context, own_rel)
+        if target is not None and not target[1] and _reads_only_own_node(e, target[0], context):
+            # a MERGE action's value that reads the merged node through a function, CASE or coalesce
+            return _own_row_value_sql(e, context, target[0])
         if target is not None and target[1]:
             # a node's value the UPDATE cannot compute (a function, CASE, reduce, labels(n), ...): each node's own row's
             # value, read ahead of the writes (4.7.0 row 35b; the regular translation below named the MATCH's alias)
@@ -14793,8 +14860,16 @@ def _qualifier_write_sql(json_sql, k, translated, expr_json_sql=None, as_json=Fa
     adapted_sql = val_sql.replace("CAST(val AS NUMERIC)", f"CAST({edge_val} AS DOUBLE)").replace(
         "CAST(val AS VARCHAR(3641144))", edge_val
     )
+    base = expr_json_sql or json_sql
+    if "?" not in base and "?" not in json_sql:
+        # a value that is null removes the key, as SET r.k = null does: IVGJSONSET stored '' for it
+        return (
+            f"CASE WHEN ({adapted_sql}) IS NULL THEN {_fn('CypherFn_IVGJSONREMOVE')}({json_sql}, ?) "
+            f"ELSE {_fn('CypherFn_IVGJSONSET')}({base}, ?, CAST(({adapted_sql}) AS VARCHAR(256))) END",
+            list(val_params) + [k, k] + list(val_params),
+        )
     return (
-        f"{_fn('CypherFn_IVGJSONSET')}({expr_json_sql or json_sql}, ?, CAST(({adapted_sql}) AS VARCHAR(256)))",
+        f"{_fn('CypherFn_IVGJSONSET')}({base}, ?, CAST(({adapted_sql}) AS VARCHAR(256)))",
         [k] + list(val_params),
     )
 

@@ -595,6 +595,14 @@ b.id]` raised `Undefined variable: t` and `z`. The comprehension's own `MATCH` n
 - **Two pattern comprehensions added concatenate.** `RETURN [(a)-[:R]->(b) | b.id] + [(a)<-[:R]-(b) | b.id]` answered
   the number 0 (the sum of two JSON texts), and `['y'] + [(a)<--(b) | b.id]` the same; `size()` of it raised SQLCODE
   -149. They answer the joined list.
+- **`MERGE ... ON MATCH SET` / `ON CREATE SET` read the merged node through a function.** `MERGE (n:L {k: $k}) ON MATCH
+SET n.c = coalesce(n.c, 0) + 1` failed with SQLCODE -23 and wrote nothing; so did `n.x = coalesce(n.x, n.y)`, `CASE
+WHEN n.y > 3 THEN 'big' ELSE 'small' END`, `size(toString(n.c))`, a node matched by label only (`MERGE (n:L) ON MATCH
+SET n.x = coalesce(n.c, 0) + 100`, which now updates every match), and `ON CREATE SET n.c = 3, n.x = coalesce(n.c, 0)
+  - 1`(which reads the property just created). The value is read from the node's own row in the write, as`MATCH ...
+    SET`reads it. A relationship's own value works the same way:`MERGE (a)-[r:R]->(b) ON MATCH SET r.count =
+    coalesce(r.count, 0) + 1`failed with SQLCODE -23, and`ON MATCH SET r.count = r.count + 1`on an edge with no`count`stored`''`(`SET r.k = <value that is null>`removes the key, as it does on a node).`ON CREATE SET` on a
+    relationship still also writes an edge the MERGE matched (see known issues).
 - **A comprehension listed by a comprehension holds lists.** `[(a)-[:R]->(b) | [(b)-[:R]->(c) | c.id]]` answered
   `['["f"]', '[]']`, JSON text as strings; it answers `[['f'], []]`.
 - **`reduce()` over a comprehension that lists nothing answers its start.** `reduce(s = 0, v IN [(a)-[:R]->(b) | b.x] |
