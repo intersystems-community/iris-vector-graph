@@ -20958,6 +20958,12 @@ def _sql_arg(v) -> str:
 _MPT_JSON_NULL_MARK = '"\\u0001"'
 
 
+def _is_comprehension(expr) -> bool:
+    """A list comprehension or a pattern comprehension: its value is a list, so a list it is an element of holds it as
+    JSON, not as a quoted string (`[(a)-->(b) | [(b)-->(c) | c.id]]` listed '["f"]')."""
+    return isinstance(expr, (ast.PatternComprehension, ast.ListComprehension))
+
+
 def _pattern_comprehension_needs_match(expr, context) -> bool:
     """Whether `[pattern WHERE .. | ..]` says more than the single-hop reader below translates (types, direction, the
     far node's labels, bound nodes): a WHERE, a property map, a variable-length or second hop, a labelled or unbound
@@ -20979,7 +20985,11 @@ def _pattern_comprehension_match(expr, context) -> Optional[str]:
     reader keeps it. Everything is inlined (no bind), so the subquery sits in any segment."""
     pat = expr.pattern
     names = {n.variable for n in pat.nodes if n.variable} | {r.variable for r in pat.relationships if r.variable}
-    child = TranslationContext()
+    # The subquery sees the variables bound outside it (a WITH column, an UNWIND variable, another MATCH's node), as the
+    # statement around it does: it was given only the pattern's own bound names, so `WHERE b.x > t` of an UNWIND
+    # variable `t` or `z.x` of another node raised "Undefined variable", and a node a WITH stage carried (`WITH a RETURN
+    # [(a)-->(b) WHERE ... | b.id]`) named `Stage1.node_id` (SQLCODE -29). The pattern's own new names stay inside.
+    child = TranslationContext(parent=context)
     child.input_params = context.input_params
     child._alias_counter = context._alias_counter
     child._engine = getattr(context, "_engine", None)
@@ -20987,9 +20997,10 @@ def _pattern_comprehension_match(expr, context) -> Optional[str]:
     child.add_join_param = child.add_where_param = child.add_select_param = _subquery_lateral_inline_param
     for name in names & set(context.variable_aliases):
         alias = context.variable_aliases[name]
-        if not re.fullmatch(r"n\d+", alias or "") or name in context.scalar_variables:
+        if name in context.scalar_variables and name not in getattr(context, "collected_node_variables", set()):
+            return None  # a pattern node that is a plain value (an UNWIND of numbers), not a node: the single-hop reader
+        if not alias:
             return None
-        child.variable_aliases[name] = alias
     path_var = getattr(expr, "path_variable", None)
     named = [ast.NamedPath(variable=path_var, pattern=pat)] if path_var else []
     translate_match_clause(ast.MatchClause(patterns=[pat], named_paths=named), child, QueryMetadata())
@@ -21009,7 +21020,7 @@ def _pattern_comprehension_match(expr, context) -> Optional[str]:
     if _is_property_read(projection):
         # a missing property is a null element, which JSON_ARRAYAGG drops: a $Char(1) marker turned into null
         agg = f"REPLACE(JSON_ARRAYAGG(COALESCE({proj_sql}, CHAR(1))), '{_MPT_JSON_NULL_MARK}', 'null')"
-    elem_text = _list_element_text(projection, proj_sql)
+    elem_text = _list_element_text(projection, proj_sql, child if _is_comprehension(projection) else None)
     if elem_text is not None:
         agg = f"('[' || LIST({elem_text}) || ']')"
     froms, joins, wheres = list(child.from_clauses), list(child.join_clauses), list(child.where_conditions)
@@ -21058,6 +21069,8 @@ def _expr_pattern_comprehension(expr, context, segment):
         n_alias = context.variable_aliases[var]
         if var in context.scalar_variables and var not in context.collected_node_variables:
             return f"{n_alias}.{_safe_alias(var)}"
+        if n_alias in {st.split(" AS ")[0].strip() for st in getattr(context, "stages", [])}:
+            return f"{n_alias}.{_safe_alias(var)}"  # a node a WITH carried is its stage's column, not a `node_id`
         return f"{n_alias}.node_id"
 
     src_id = None
@@ -21175,7 +21188,7 @@ def _expr_pattern_comprehension(expr, context, segment):
             f"REPLACE(JSON_ARRAYAGG(COALESCE({proj_sql}, CHAR(1))), "
             f"'{_MPT_JSON_NULL_MARK}', 'null')"
         )
-    _elem_text = _list_element_text(expr.projection, proj_sql)
+    _elem_text = _list_element_text(expr.projection, proj_sql, context if _is_comprehension(expr.projection) else None)
     if _elem_text is not None:
         agg_sql = f"('[' || LIST({_elem_text}) || ']')"  # a relationship's property typed, as in a list (R253)
 
@@ -21623,6 +21636,8 @@ def _expr_arith(expr, context, segment):
                 )
             ):
                 return True
+            if _is_comprehension(arg):
+                return True  # `[(a)-->(b) | b.id] + [(a)<--(b) | b.id]` was the sum of two JSON texts, 0
             # __arith_+ that returns a list (recursively check)
             if isinstance(arg, ast.FunctionCall) and arg.function_name == "__arith_+":
                 if any(_is_list(a) for a in arg.arguments):
@@ -23530,10 +23545,12 @@ def _expr_reduce(expr, context, segment):
     _unshadow(context, expr.variable, _shadowed)
     _unshadow(context, acc, _shadowed_acc)
     init_sql = translate_expression(expr.init, context, segment=segment)
-    return (
-        f"({init_sql} + (SELECT SUM({body_sql}) FROM "
-        f"JSON_TABLE({source_sql}, '$[*]' COLUMNS({var} VARCHAR(32767) PATH '$')) {alias}))"
-    )
+    total = f"(SELECT SUM({body_sql}) FROM JSON_TABLE({source_sql}, '$[*]' COLUMNS({var} VARCHAR(32767) PATH '$')) {alias})"
+    if _is_comprehension(expr.source):
+        # a comprehension is a list, empty or not, never null: SUM of no rows is NULL, which made the sum of nothing null
+        # (`reduce(s = 0, v IN [(a)-->(b) | b.x] | s + v)` of a node with no neighbours) where openCypher answers its start
+        total = f"COALESCE({total}, 0)"
+    return f"({init_sql} + {total})"
 
 
 def _static_value_kind(e) -> Optional[str]:
