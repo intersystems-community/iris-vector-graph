@@ -1,0 +1,284 @@
+"""Ledger state root and chain head against answers computed independently of IVG's code.
+
+Part 1 proves the independent implementation in ``tests/oracle/ledger_state_root.py`` against digests that were worked
+out once, by hand, with a straight-line ``hashlib`` script written from ``docs/ledger-state-root.md`` (the bytes that
+were hashed are shown beside each constant). A few of the rows are also rows of the note's own table of vectors.
+
+Part 2 gives the same inputs to IVG's pure-Python replay and compares its roots with those constants.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from tests.oracle import ledger_state_root as oracle
+from tests.oracle.ledger_state_root import UNREADABLE
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Hand-computed digests. Notation: H = SHA-256; E = H(0x01) = 4bf5122f...459a; u32 = four bytes big-endian.
+# A node is  H(01 || u32(1) "l" labels || u32(1) "p" props).  A bucket child is  u32(len name) name hash.
+# A key's path is the first four hex digits of H(key); a bucket at depth 4 holds the key, depth 3..1 hold one digit.
+# root = H(01 || u32(1) "n" KN || u32(1) "r" KR)
+# ---------------------------------------------------------------------------------------------------------------------
+
+# A. the empty graph.  root = H(01 | 00000001 "n" | E | 00000001 "r" | E)           (also the note's vector 1)
+EMPTY = "97651bee772402dc59a6161209d172b045cd0395a0460fc2bd30da2155fba437"
+
+# B. one node  a: [L] {k: "v"}.  H("a") = ca97..., so the path is c/a/9/7.
+#    labels = H(01 | u32(1) "L" | H(00))          props = H(01 | u32(1) "k" | H(00 "v"))
+#    node   = bcb8cda0...b4fd
+#    B4 = H(01 | u32(1) "a" | node); B3 = H(01 | u32(1) "7" | B4); B2 = H(01 | u32(1) "9" | B3);
+#    B1 = H(01 | u32(1) "a" | B2); KN = H(01 | u32(1) "c" | B1) = 90aae89e...3491; KR = E.   (also the note's vector 3)
+ONE_NODE = "654756f003533ecc15e4632273e9ecb21d0fc215ff84f2ebdd4f5c00d1458ff4"
+
+# C. two nodes in different buckets:  a: [] {}  (path ca97)  and  b: [L] {k: "v"}  (H("b") = 3e23..., path 3/e/2/3).
+#    KN = H(01 | u32(1) "3" B1(b) | u32(1) "c" B1(a)): the depth-1 digits are sorted as bytes, "3" before "c".
+TWO_NODES = "eaf7f8ebeb9624158492f1b22b6e33df8c72209877525fd09ecb914f0134b074"
+
+# D. nodes a, b (both [] {}) and the tuple (a, KNOWS, b, default graph) held by two statements, {w: "1"} and {}.
+#    key = "1:a" "5:KNOWS" "1:b" "-"  (bytes 313a61 353a4b4e4f5753 313a62 2d), path 46de.
+#    rel1 = H(01 | u32(1) "q" | H(01 | u32(1) "w" | H(00 "1")))  = aa3ed325...2a9a
+#    rel2 = H(01 | u32(1) "q" | E)                               = 90ced4f1...1446   (sorts first as bytes)
+#    m = H(01 | u32(4) 00000000 rel2 | u32(4) 00000001 rel1); rel_all = H(01 | u32(1) "m" | m)
+PARALLEL = "a5f841633bed9cbbf934a66d29a7d4ac88dce01f1212712f058bc96ff66bedbb"
+#    D2: the same graph with only the statement {w: "1"}: the lone statement hashes as rel1 itself.
+LONE_STATEMENT = "855fc822d61323e94c74dd31162d3e2c473194f4283a398a584dbe70a6728168"
+#    D3: two statements with the same (empty) qualifiers are two entries: m = H(01 | u32(4) 0 rel2 | u32(4) 1 rel2).
+IDENTICAL_PARALLEL = "eed40b179eca6e26932657c4032d1bcff3413b2535167daff74fac8aa19cd267"
+
+# E. a node whose property changed: a: [] {k: "v1"} at revision 1, a: [] {k: "v2"} at revision 2.
+#    props = H(01 | u32(1) "k" | H(00 "v1"))  or  H(00 "v2"); node = H(01 | u32(1) "l" E | u32(1) "p" props).
+PROP_V1 = "3b8439b07143824514346c59528399af20afc8a43911c1d93b3985272a26dbcc"
+PROP_V2 = "81b1b4a2cef555c68ffc1d932a716ff97182bf55cd384c8acb9ac74f7c05d19c"
+
+# F. chain. Revision 1: prev = 64 zeros, seq 1, kind genesis, committed_ms 1000, actor alice, actor_type human,
+#    conn_user svc, op_count 0, state_root = EMPTY, no records (records_digest = 64 zeros).
+#    bytes hashed: "19:ivg-ledger-chain-v1" "64:" 64*"0" "1:1" "7:genesis" "4:1000" "5:alice" "5:human" "3:svc" "1:0"
+#    "64:" EMPTY "64:" 64*"0"      (each as decimal-length ":" text, concatenated, no separators)
+CHAIN_1 = "713a422ac66b9e02cf18a6d0d203ace05cf768b3fa65f0e8a2d7d468df12d003"
+#    Revision 2: one record, canonical JSON
+#    {"attr":"k","entity_id":"a","entity_kind":"node","flags":[],"graph":null,"new":"v","op":"set_prop","ordinal":1,
+#     "prior":null,"seq":2}    (one line, no spaces; the note does not list the key set, see the e2e file's header)
+#    d_1 = SHA-256 hex of those bytes; records_digest = SHA-256 hex of (64 zeros || d_1) as ASCII.
+#    state_root = ROOT_A_V (a: [] {k: "v"}); seq 2, kind changeset, committed_ms 2000, op_count 1.
+RECORD_1 = (
+    '{"attr":"k","entity_id":"a","entity_kind":"node","flags":[],"graph":null,"new":"v","op":"set_prop",'
+    '"ordinal":1,"prior":null,"seq":2}'
+)
+RECORD_1_DIGEST = "b04aa4ca64a6631f06eb403ba78c516a825f8173058f2cfb26167e015be2a73b"
+RECORDS_DIGEST_1 = "e7e652082fa38a327beb389ac92367f22b1cca90d9bf0521aad96fc336b2e3b6"
+ROOT_A_V = "36d26471862826f864f0fddb5d817bf2b1934eed597befeace1c63709d7044a6"  # a: [] {k: "v"}
+CHAIN_2 = "c24086e36919994b5725ad7f2471aeafc50eb76abd2e0e5b419852270c54d13b"
+
+# Rows of the note's own table of vectors that need no multi-statement rule (checked against the oracle only).
+NOTE_VECTORS = {
+    2: ("8881e9fd8b066e7c81a7f86c49bc3f6d81a24eed1f587a085edac43f8da0ec93", {"a": ([], {})}, []),
+    4: ("84ab939cc9f6e92606f1ff23c1cf92e0c540f503759fa6872ee2194f991ee390", {"a": (["L"], {"k": ""})}, []),
+    5: ("b3a9963c67f82526cc05fb60e1d6a919e065e7e4e9ca2910a6e9361d46123d61", {"a": (["L"], {"k": UNREADABLE})}, []),
+    6: ("b2c40431bf1ecbad2a46c1ecb51944231d67ace234160d3ef1637cd835da1378", {"a": (["L"], {})}, []),
+    7: ("a6f1b1108cdeaff8bee1c7c0735631f5f37f2824b22cbfe3f429ea67f25e276f", {"a": (UNREADABLE, {"k": "v"})}, []),
+    8: ("17220dec0647c64bc1e1332dc802a3a7c3efb4549438dce5c0a6ad955bae62a7", {"a": UNREADABLE}, []),
+    11: (
+        "3356ca1a2a46a32f811271df05426c6e616026c0d21861ab4d081f669b8c3f03",
+        {"a": ([], {}), "b": ([], {})},
+        [
+            ("a", "KNOWS", "b", None, {"w": "1.0"}),
+            ("a", "KNOWS", "b", "g1", {}),
+            ("b", "KNOWS", "a", None, {"w": UNREADABLE, "x": ""}),
+            ("a", "LIKES", "b", None, UNREADABLE),
+        ],
+    ),
+}
+
+
+def _a_b():
+    return {"a": ([], {}), "b": ([], {})}
+
+
+def _knows(quals):
+    return ("a", "KNOWS", "b", None, quals)
+
+
+CASES = {
+    "empty": (EMPTY, {}, []),
+    "one_node": (ONE_NODE, {"a": (["L"], {"k": "v"})}, []),
+    "two_nodes_two_buckets": (TWO_NODES, {"a": ([], {}), "b": (["L"], {"k": "v"})}, []),
+    "parallel_statements": (PARALLEL, _a_b(), [_knows({"w": "1"}), _knows({})]),
+    "parallel_statements_reversed": (PARALLEL, _a_b(), [_knows({}), _knows({"w": "1"})]),
+    "lone_statement": (LONE_STATEMENT, _a_b(), [_knows({"w": "1"})]),
+    "identical_parallel": (IDENTICAL_PARALLEL, _a_b(), [_knows({}), _knows({})]),
+    "property_v1": (PROP_V1, {"a": ([], {"k": "v1"})}, []),
+    "property_v2": (PROP_V2, {"a": ([], {"k": "v2"})}, []),
+    "node_with_value": (ROOT_A_V, {"a": ([], {"k": "v"})}, []),
+}
+
+
+@pytest.mark.parametrize("name", sorted(CASES))
+def test_oracle_reproduces_hand_computed_root(name):
+    expected, nodes, statements = CASES[name]
+    assert oracle.state_root(nodes, statements) == expected
+
+
+@pytest.mark.parametrize("number", sorted(NOTE_VECTORS))
+def test_oracle_reproduces_the_notes_own_vector(number):
+    expected, nodes, statements = NOTE_VECTORS[number]
+    assert oracle.state_root(nodes, statements) == expected
+
+
+def test_the_cases_are_four_distinct_states_not_one_digest_repeated():
+    digests = {EMPTY, ONE_NODE, TWO_NODES, PARALLEL, LONE_STATEMENT, IDENTICAL_PARALLEL, PROP_V1, PROP_V2, ROOT_A_V}
+    assert len(digests) == 9
+
+
+def test_oracle_property_change_is_history_free():
+    """The root after v1 -> v2 is the root of a graph that only ever held v2 (FR-009: a function of the state)."""
+    assert oracle.state_root({"a": ([], {"k": "v1"})}) == PROP_V1
+    assert oracle.state_root({"a": ([], {"k": "v2"})}) == PROP_V2
+    assert PROP_V1 != PROP_V2
+
+
+def test_oracle_record_digest_and_chain():
+    import json
+
+    assert oracle.record_digest(json.loads(RECORD_1)) == RECORD_1_DIGEST
+    assert oracle.records_digest([RECORD_1_DIGEST]) == RECORDS_DIGEST_1
+    c1 = oracle.chain_hash(
+        prev="0" * 64, seq=1, kind="genesis", committed_ms=1000, actor="alice", actor_type="human",
+        conn_user="svc", op_count=0, state_root_hex=EMPTY, digests=[],
+    )
+    assert c1 == CHAIN_1
+    c2 = oracle.chain_hash(
+        prev=c1, seq=2, kind="changeset", committed_ms=2000, actor="alice", actor_type="human",
+        conn_user="svc", op_count=1, state_root_hex=ROOT_A_V, digests=[RECORD_1_DIGEST],
+    )
+    assert c2 == CHAIN_2
+
+
+def test_oracle_export_reader_matches_constructed_state():
+    text = "\n".join(
+        [
+            '{"type":"header","format":"ivg-ledger-export","version":1}',
+            '{"type":"node","id":"a","labels":[],"props":{}}',
+            '{"type":"node","id":"b","labels":[],"props":{}}',
+            '{"type":"rel","s":"a","p":"KNOWS","o":"b","graph":null,"quals":{"w":"1"},"stmt_id":"7"}',
+            '{"type":"rel","s":"a","p":"KNOWS","o":"b","graph":null,"quals":{},"stmt_id":"9"}',
+        ]
+    )
+    assert oracle.state_root_from_export_text(text) == PARALLEL
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Part 2: the same states, built as ledger records and folded by IVG's pure-Python replay
+# ---------------------------------------------------------------------------------------------------------------------
+
+from iris_vector_graph.ledger.replay import MutationRecord  # noqa: E402
+from iris_vector_graph.ledger.state_root import StateRootTracker, replay_with_roots  # noqa: E402
+
+_REASON = '{"reason":"error"}'
+_KNOWS = '{"graph":null,"o":"b","p":"KNOWS","s":"a"}'
+
+
+class _Rows:
+    """Builds records in (seq, ordinal) order."""
+
+    def __init__(self):
+        self.records = []
+        self._ordinal = {}
+
+    def add(self, seq, op, kind, eid, attr="", prior=None, new=None, graph=None):
+        self._ordinal[seq] = self._ordinal.get(seq, 0) + 1
+        self.records.append(
+            MutationRecord(
+                seq=seq, ordinal=self._ordinal[seq], op=op, entity_kind=kind, entity_id=eid,
+                attr=attr, prior=prior, new=new, graph=graph,
+            )
+        )
+        return self
+
+    def node(self, seq, nid, labels=(), props=None):
+        self.add(seq, "create_node", "node", nid)
+        for label in labels:
+            self.add(seq, "add_label", "node", nid, attr=label)
+        for k, v in (props or {}).items():
+            self.add(seq, "set_prop", "node", nid, attr=k, new=v)
+        return self
+
+    def rel(self, seq, sid, tuple_json, quals=None):
+        self.add(seq, "create_rel", "rel", sid, new=tuple_json)
+        for k, v in (quals or {}).items():
+            self.add(seq, "set_qual", "rel", sid, attr=k, new=v)
+        return self
+
+
+def _root_after_all(rows):
+    tracker = StateRootTracker()
+    for r in rows.records:
+        tracker.apply(r)
+    return tracker.root_hex()
+
+
+def _ab():
+    return _Rows().node(1, "a").node(1, "b")
+
+
+def _ivg_cases():
+    return {
+        "empty": (EMPTY, _Rows()),
+        "one_node": (ONE_NODE, _Rows().node(1, "a", ["L"], {"k": "v"})),
+        "two_nodes_two_buckets": (TWO_NODES, _Rows().node(1, "a").node(1, "b", ["L"], {"k": "v"})),
+        "parallel_statements": (PARALLEL, _ab().rel(2, "7", _KNOWS, {"w": "1"}).rel(2, "9", _KNOWS)),
+        "parallel_statements_reversed": (PARALLEL, _ab().rel(2, "9", _KNOWS).rel(2, "7", _KNOWS, {"w": "1"})),
+        "lone_statement": (LONE_STATEMENT, _ab().rel(2, "7", _KNOWS, {"w": "1"})),
+        "identical_parallel": (IDENTICAL_PARALLEL, _ab().rel(2, "7", _KNOWS).rel(2, "9", _KNOWS)),
+        "node_with_value": (ROOT_A_V, _Rows().node(1, "a", props={"k": "v"})),
+    }
+
+
+@pytest.mark.parametrize("name", sorted(_ivg_cases()))
+def test_ivg_replay_root_equals_the_hand_computed_root(name):
+    expected, rows = _ivg_cases()[name]
+    assert _root_after_all(rows) == expected
+
+
+def test_ivg_replay_root_after_a_property_change_per_revision():
+    rows = _Rows().node(1, "a", props={"k": "v1"})
+    rows.add(2, "set_prop", "node", "a", attr="k", prior="v1", new="v2")
+    _state, roots, _redacted = replay_with_roots(rows.records)
+    assert roots == {1: PROP_V1, 2: PROP_V2}
+
+
+def test_ivg_replay_root_for_the_notes_unreadable_rows():
+    # vector 5: the property could not be read
+    r5 = _Rows().node(1, "a", ["L"]).add(2, "mark_unreadable", "node", "a", attr="prop:k", new=_REASON)
+    assert _root_after_all(r5) == NOTE_VECTORS[5][0]
+    # vector 8: the node could not be read
+    r8 = _Rows().add(1, "mark_unreadable", "node", "a", new=_REASON)
+    assert _root_after_all(r8) == NOTE_VECTORS[8][0]
+    # vector 7: the label set could not be read, the property has a value
+    r7 = _Rows().node(1, "a", ["L"], {"k": "v"}).add(2, "mark_unreadable", "node", "a", attr="labels", new=_REASON)
+    assert _root_after_all(r7) == NOTE_VECTORS[7][0]
+
+
+def test_ivg_chain_functions_equal_the_hand_computed_chain():
+    from iris_vector_graph.ledger import chain as ivg_chain
+
+    assert ivg_chain.records_digest([RECORD_1_DIGEST]) == RECORDS_DIGEST_1
+    c1 = ivg_chain.chain_hash("0" * 64, 1, "genesis", 1000, "alice", "human", "svc", 0, EMPTY, "0" * 64)
+    assert c1 == CHAIN_1
+    c2 = ivg_chain.chain_hash(c1, 2, "changeset", 2000, "alice", "human", "svc", 1, ROOT_A_V, RECORDS_DIGEST_1)
+    assert c2 == CHAIN_2
+
+
+def test_ivg_replay_root_for_the_notes_vector_11():
+    g1 = '{"graph":"g1","o":"b","p":"KNOWS","s":"a"}'
+    ba = '{"graph":null,"o":"a","p":"KNOWS","s":"b"}'
+    likes = '{"graph":null,"o":"b","p":"LIKES","s":"a"}'
+    rows = (
+        _ab()
+        .rel(2, "1", _KNOWS, {"w": "1.0"})
+        .rel(2, "2", g1)
+        .rel(2, "3", ba, {"x": ""})
+        .add(2, "mark_unreadable", "rel", "3", attr="qual:w", new=_REASON)
+        .add(2, "mark_unreadable", "rel", likes, new=_REASON)
+    )
+    assert _root_after_all(rows) == NOTE_VECTORS[11][0]
