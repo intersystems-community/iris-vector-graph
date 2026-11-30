@@ -781,7 +781,9 @@ def commit_checked(ledger, changeset: Changeset):
         try:
             with open_txn(ledger._engine.conn, ledger._schema()) as txn:
                 result = ledger._commit(pinned, "changeset", txn)
-                if report is not None and not result.replayed:
+                # a replay or an unchanged answer names a revision that already has its entry (or none): the unchanged
+                # one is the old head, never validated against this digest (FR-034, spec 265 story 6)
+                if report is not None and not result.replayed and not result.unchanged:
                     answer = str(
                         _class_value(txn.native(), SHAPELOG_CLASS, "Record", result.revision.revision_id, shape_set.digest)
                     )

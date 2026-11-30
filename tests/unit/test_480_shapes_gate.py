@@ -406,3 +406,30 @@ def test_the_shape_warnings_ride_on_the_result_not_on_the_error():
     with Rig([Shape("email", warn)]) as r:
         res = r.ledger.commit(cs_of(lambda c: person(c, "ada")))
     assert res.validation.conforms and [w.focus for w in res.validation.warnings] == ["ada"]
+
+
+# --------------------------------------------------------------------------- #
+# FR-034 x spec 265 story 6: an unchanged commit records no shape entry
+# --------------------------------------------------------------------------- #
+
+
+def _unchanged_wire(seq):
+    w = _wire(seq)
+    w.raw_resp["unchanged"] = True
+    w.unchanged = True
+    return w
+
+
+def test_an_unchanged_commit_records_no_shape_entry_and_raises_nothing():
+    """Shapes registered, the same state committed again: the call answers the head and says unchanged. The head's
+    revision was validated against the digest it had, and an unchanged answer neither adds an entry (a second Record
+    on it is refused, taking the commit back) nor rewrites which digest it was validated against."""
+    shapes = [Shape("names", PERSON_NAME)]
+    with Rig(shapes, head_seq=5) as r:
+        r.ledger._send_changeset = MagicMock(side_effect=lambda cs, *, kind="changeset", via=None: _unchanged_wire(5))
+        # Record answers "ok" for a first entry and refuses a second one, as Graph.KG.LedgerShapeLog does
+        r.host.classMethodValue = MagicMock(return_value="refused: already recorded")
+        res = r.ledger.commit(cs_of(lambda c: person(c, "ada", name="Ada")))
+    assert res.unchanged is True and res.revision.revision_id == "rev5"
+    assert r.host.classMethodValue.call_count == 0, "an unchanged commit records no validation entry"
+    assert r.txn.events == ["begin", "commit"]
