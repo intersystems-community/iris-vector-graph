@@ -75,11 +75,12 @@ def w(world):  # noqa: F811
 
 
 def _reset(world):
-    world.reset()
+    world.reset(keep="ivg:shape:")  # the shapes' own nodes are this file's: deleted next, then the namespace is checked
     s = world.schema
     for table, col in (("rdf_props", "s"), ("rdf_labels", "s"), ("nodes", "node_id")):
         world.sql(f"DELETE FROM {s}.{table} WHERE {col} LIKE 'ivg:shape:%'")
     world.conn.commit()
+    world.assert_clean()
     world.native.classMethodValue("Graph.KG.LedgerShapeLog", "Clear")
     world.engine.ledger.shape_scope_limit = 20_000
 

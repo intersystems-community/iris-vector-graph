@@ -79,13 +79,13 @@ def _change_one_row(w, sql, params):
 def bw(world):  # noqa: F811
     """The 472 world, reset before and after, with the `v472` edges (bulk-loaded rows included) deleted and checked by
     a data scan on both sides of each case."""
+    _purge_edges(world)  # before the reset: its guard fails on any row left, and a bulk row is left until this runs
     world.reset()
-    _purge_edges(world)
     try:
         yield world
     finally:
-        world.reset()
         _purge_edges(world)
+        world.reset()
 
 
 def _bulk_load(w, edges=BULK, graph=None):

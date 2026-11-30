@@ -16,9 +16,12 @@ reset before and after every case (`Graph.KG.Ledger.PurgeAll`); the ids are all 
 from __future__ import annotations
 
 import json
+import os
+import warnings
 
 import pytest
 
+from iris_vector_graph.bulk_loader import BulkLoader
 from tests.e2e import ns460alt as alt
 
 pytestmark = [pytest.mark.e2e, *alt.requires_namespace]
@@ -80,10 +83,66 @@ class World:
             self.sql(f"DELETE FROM {s}.{table} WHERE {_like(col)}")
         self.conn.commit()
 
-    def reset(self):
+    #: The last test whose reset found the namespace empty: when the next one finds rows, they are likely its.
+    last_clean = "(none yet in this run)"
+
+    #: (table, columns that name a row): every row of these, `v472` or not, is a leftover once a test has reset.
+    OWNED = (
+        ("rdf_edges", "s, p, o_id, graph_id", "s"),
+        ("rdf_labels", "s, label, graph_id", "s"),
+        ("rdf_props", 's, "key", graph_id', "s"),
+        ("nodes", "node_id, graph_id", "node_id"),  # last: the other three reference it
+    )
+
+    def leftovers(self, keep=""):
+        """{table: [row, ...]} of every row the namespace's four graph tables hold, read from the data and no index
+        (`%IGNOREINDEX *`: a `%NOINDEX` bulk-loaded row is in none of the indexes a `DELETE ... WHERE` goes through),
+        except the rows whose id starts with `keep` (a file that owns rows of its own passes their prefix and deletes
+        them itself, then asks for a clean namespace without it)."""
+        out = {}
+        for table, cols, idcol in self.OWNED:
+            rows = self.sql(f"SELECT {cols} FROM %IGNOREINDEX * {self.schema}.{table}")
+            rows = [r for r in rows if not (keep and str(r[0]).startswith(keep))]
+            if rows:
+                out[table] = sorted(tuple("" if v is None else str(v) for v in r) for r in rows)
+        return out
+
+    def assert_clean(self, keep="", strict=True):
+        """After a reset the namespace holds no node, edge, label or property. A test that leaves some behind fails at
+        its own teardown (this runs in every `reset`, and each test resets before and after), naming itself; the rows
+        are then deleted, so the cases after it start from an empty graph and one failure names the one owner.
+        `strict=False` (the first reset of a file) deletes the rows and warns instead of failing: the file did not
+        leave them, and a file that did is named by its own last teardown when it uses this world."""
+        who = os.environ.get("PYTEST_CURRENT_TEST", "(outside a test)")
+        found = self.leftovers(keep)
+        if not found:
+            World.last_clean = who
+            return
+        shown = {t: rows[:8] + [f"... {len(rows) - 8} more"] if len(rows) > 8 else rows for t, rows in found.items()}
+        loader = BulkLoader(self.conn, schema=self.schema)
+        rebuilt = loader.rebuild_all_indices()  # a DELETE reaches a row through its indexes
+        assert all(rebuilt.values()), f"the leftovers {shown} could not be deleted: {rebuilt}"
+        for table, _, idcol in self.OWNED:
+            if keep:
+                self.sql(f"DELETE FROM {self.schema}.{table} WHERE NOT COALESCE({idcol}, '') LIKE ?", [f"{keep}%"])
+            else:
+                self.sql(f"DELETE FROM {self.schema}.{table}")
+        self.conn.commit()
+        message = (
+            f"the namespace held rows after a reset ({who}); the rows are deleted now.\n"
+            f"  owner: this test, or the one that ran before it and left a clean state last: {World.last_clean}\n"
+            f"  rows: {shown}"
+        )
+        if not strict:
+            warnings.warn(message, UserWarning, stacklevel=2)
+            return
+        pytest.fail(message, pytrace=False)
+
+    def reset(self, keep="", strict=True):
         self.native.classMethodValue("Graph.KG.Ledger", "PurgeAll")
         self.engine.ledger._refresh_guard()
         self.wipe()
+        self.assert_clean(keep, strict)
 
 
 def diffs(report):
@@ -102,7 +161,7 @@ def world():
     schema = native.get("^IVG.Deploy", "schema") or "Graph_KG"
     engine = IRISGraphEngine(conn, namespace=alt.NS, schema_prefix=schema)
     w = World(engine, conn, native, schema)
-    w.reset()
+    w.reset(strict=False)  # rows another file left are deleted with a warning; the cases below are held to a clean start
     yield w
     try:
         w.reset()
