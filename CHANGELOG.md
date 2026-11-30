@@ -4,6 +4,24 @@
 
 ### Unreleased
 
+**Changed: the ledger's NDJSON export is byte-stable**
+
+- **`ledger.export_reconstruction` writes the same bytes for the same graph.** The relationship lines carried
+  `stmt_id`, a counter the ledger assigns, so two ledgers holding the same graph wrote different files, and a diff of
+  two exports showed ids instead of changes. The export no longer writes `stmt_id`: a relationship is identified by
+  `(s, p, o, graph)`. The relationships are ordered by subject, predicate, object, graph (the default graph first) and
+  canonical qualifiers, by Unicode code point; the order no longer falls back on the counter. The file is opened as
+  UTF-8 with `\n` line ends, so the same graph no longer differs between operating systems (on Windows each line
+  ended in `\r\n`).
+- **The first line is a header**, `{"format":"ivg-ledger-export","type":"header","version":1}`, naming the format and
+  its version (version 2 when the state holds an item that could not be read; see the unreadable-value entry below).
+  It holds no time, host, namespace, revision id or actor. A graph with no nodes or relationships exports as the header
+  alone. `ExportSummary.nodes` and `.rels` do not count it.
+- **`import_graph_ndjson` reads the header** without a warning and counts it nowhere. A header of another format, or
+  of a version it does not know, raises `ValueError` naming it, and nothing is written (before, an unknown line was
+  skipped with a warning). Files written by 4.7.1 and earlier, with no header and a `stmt_id` on each relationship,
+  import as before. It reads the file as UTF-8 (it used the platform's default encoding).
+
 **Added: the revision ledger chain**
 
 - **A hash chain over the ledger's revisions, and a `verify()` that names what fails.** Every revision now carries a
