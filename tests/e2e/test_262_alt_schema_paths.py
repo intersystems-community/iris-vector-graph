@@ -15,7 +15,7 @@ import re
 
 import pytest
 
-from tests.e2e import ns262, scratch_vars
+from tests.e2e import ledger_free_archive, ns262, scratch_vars
 
 pytestmark = [pytest.mark.e2e, ns262.requires_container, scratch_vars.requires("IVG_NS_IVG262ALT")]
 
@@ -424,6 +424,12 @@ def test_snapshot_save_restore(alt, tmp_path):
     e, conn = alt["engine"], alt["conn"]
     path = str(tmp_path / "alt.zip")
     e.save_snapshot(path, layers=["sql", "globals"])
+    # This test is about the IVGALT paths of save and restore, not the ledger. test_ledger_commit_verify, earlier in this
+    # module, left two revisions in the ledger (disable keeps the history), and a restore never writes an archive's ledger
+    # over a ledger that has history (spec 265 story 7, LedgerHistoryExistsError). So the archive is taken without its
+    # ledger; both layers are still saved and restored.
+    dropped = ledger_free_archive.without_ledger(path)
+    assert dropped, "the archive held no ledger files: the schema's ledger storage was not saved"
     before = _one(conn, f"SELECT COUNT(*) FROM {SCHEMA}.rdf_edges")
     e.restore_snapshot(path, merge=False)
     assert _one(conn, f"SELECT COUNT(*) FROM {SCHEMA}.rdf_edges") == before
