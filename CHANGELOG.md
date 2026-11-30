@@ -4,6 +4,20 @@
 
 ### Unreleased
 
+**Fixed: `+` over a value only the row types (4.8.0 gate)**
+
+- **`WITH a.k AS x CALL (x) { RETURN x + 'z' AS y }` answers `'a1z'`, not the list `["a1","z"]`.** The run-time `+` of a
+  text value and a string tested the value with a `CASE` whose first branch was `x IS NULL`; IRIS (2026.3) answered the
+  list branch for that `CASE` when it ran inside a correlated `CALL` subquery. The test is one branch now, and a null
+  stays null through `||`.
+- **`+` decides on the value for every operand the translation cannot type.** A map element (`m.a + m.b`), a list element
+  (`l[0] + l[1]`), a `CASE`, `coalesce`, `head` and `last` answered SQL's numeric sum: two strings added to `0`, `'a' + 1`
+  to `1`, `[1, 2] + 3` to `3`, and `1.5 + 2` through a map to `4`. `$a + $b` of two text parameters answered `0`. A
+  `COLLECT { }` list beside a string was the text `'["a"]b'`. Each now answers as the row's values say: text joins text,
+  numbers add (a float keeps its type), a list takes the other value as an element, null is null. A `CALL` column read
+  through `CY_TYPED` inside the subquery put the type mark in the column (`2 + 3` answered `'\x01N2\x01N3'`); the
+  column is plain and the outer query reads it as it reads a `WITH` column of a stored value.
+
 **Changed: the ledger's NDJSON export is byte-stable**
 
 - **`ledger.export_reconstruction` writes the same bytes for the same graph.** The relationship lines carried
