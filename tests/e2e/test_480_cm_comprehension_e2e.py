@@ -159,3 +159,15 @@ def test_a_comprehension_listing_a_comprehension_holds_lists_not_strings(graph, 
     assert _run(e, q) == [[[["f"]]]]
     q = "MATCH (a:CMA {id: 'b'}) RETURN [(a)-[:R]->(b) | [(b)-[:R]->(c) | c.id]] AS l"
     assert _run(e, q) == [[[[]]]]
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_a_two_hop_comprehension_after_a_with_and_a_start_bound_by_where(engs, route):
+    e = engs[route]
+    _run(e, "CREATE (:CMA {id: 'p', a: 1})-[:T]->(:CMA {id: 'q', a: 2})-[:T]->(:CMA {id: 'r', a: 3})")
+    two = "MATCH (n:CMA {id: 'p'}) WITH n RETURN [(n)-->(k)-->(j) | j.a]"
+    assert _run(e, two) == [[[3]]]
+    free = "MATCH (n:CMA {id: $id}) RETURN [(a)-->(m) WHERE a = n | m.a]"
+    assert _run(e, free, {"id": "p"}) == [[[2]]]
+    assert _run(e, free, {"id": "q"}) == [[[3]]]
+    assert _run(e, free, {"id": "r"}) == [[[]]]

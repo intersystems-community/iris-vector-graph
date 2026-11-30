@@ -69,11 +69,6 @@ ROOT_CAUSES = [
         "MATCH (n), (m), (c) SET c.v = n.a - m.a",
     ),
     (
-        "pattern-comprehension-two-hops-after-with",
-        "unknown-variable-or-type-conflict",
-        "MATCH (n) WITH n RETURN [(n)-->(k)-->(j) | j.a]",
-    ),
-    (
         "pattern-comprehension-bound-to-path",
         "unknown-variable-or-type-conflict",
         "MATCH (n) RETURN [q = (n)-->(k) | length(q)]",
@@ -107,11 +102,6 @@ ROOT_CAUSES = [
         "with-order-by-parameter",
         "unknown-variable-or-type-conflict",
         "MATCH (c:L) WITH c ORDER BY $pint RETURN c",
-    ),
-    (
-        "pattern-comprehension-free-start",
-        "unknown-variable-or-type-conflict",
-        "MATCH (n) RETURN [(a)-->(m) WHERE a = n | m.a]",
     ),
 ]
 
