@@ -855,6 +855,28 @@ WHERE z.val_key = 'q')"}) SET n.f = 1` answered the node and wrote nothing, and 
 - `Graph.KG.Adjacency`'s class comment names every writer that goes on without a refused lock (`Put`, `PutShadow`,
   `Remove`, `PutKeyed`, `RemoveKeyed`, `RemoveSource`, `RowUpdate`); it said "the row writers".
 
+**Added: PROV-O export of the revision ledger**
+
+- **`ledger.export_prov(path, *, nodes=None, since=None, until=None, format="nt")`** writes the ledger's history as W3C
+  PROV-O and returns the counts (`revisions`, `entities`, `triples`). Until now PROV-O covered temporal edges only
+  (`prov_export`), and anyone who wanted "the history of this requirement" as provenance had to build it from
+  `history()` and `get_revision()`. Each revision is a `prov:Activity` with its `prov:Agent` (commit time, kind,
+  message, source, correlation id, idempotency key; never the connection user). Each node or relationship a revision
+  created or deleted is linked to it (`prov:wasGeneratedBy`, `prov:wasInvalidatedBy`), and one whose label, property
+  or qualifier it changed is linked with `prov:wasInfluencedBy`. Nodes have the IRI `prov_export` gives them,
+  `urn:ivg:entity/<id>`; a relationship is `urn:ivg:rel:<s>:<p>:<o>:<graph>` with each part percent-encoded, never the
+  ledger's statement counter. The export only reads.
+- **No value leaves the ledger.** Property values, labels and qualifier values are not exported, so the file cannot show
+  content that `ledger.redact` later removes. A revision whose records a redaction replaced by tombstones stays in the
+  file, without its message, source, correlation id and idempotency key, and carries `ivg:redacted true`.
+- **The default format is sorted N-Triples,** the same bytes on every platform: UTF-8, `\n` line ends, lines in Unicode
+  code point order, no blank nodes, no duplicates, no header; it needs no `rdflib`. `format="turtle"` writes a readable
+  copy, needs the `[rdf]` extra and promises no layout. `nodes` (one id or a list) keeps the revisions that touched a
+  node or a relationship with it as an endpoint; `since` and `until` (revision ids, both inclusive) bound the range. A
+  bad range, an empty `nodes` list or an unknown format raises `ValueError` and writes nothing; an empty ledger writes
+  an empty file. `prov_export` is unchanged.
+
+
 ### v4.7.1 (2026-11-14)
 
 Fixes for the wrong answers a code review of 4.7.0 found, each checked against the 4.7.0 release.

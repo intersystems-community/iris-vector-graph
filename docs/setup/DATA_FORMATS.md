@@ -157,6 +157,10 @@ format and its version (1, or 2 when the graph holds an item that could not be r
 counts it nowhere. It raises `ValueError`, before writing anything, for a header of another format or a version it does not read. A
 file with no header, as older IVG wrote, imports as before, and so does a `stmt_id` on a `rel` line (it is ignored).
 
+`ledger.export_prov(path)` writes the ledger's history, not a graph, as sorted N-Triples in W3C PROV-O (one
+`prov:Activity` per revision, with its agent and the nodes and relationships it touched, and no values). It is not read
+back by `import_graph_ndjson`. The mapping is in the [User Guide](../USER_GUIDE.md#10-export-and-snapshots).
+
 The edge's `confidence` is a relationship property, and reads back as the number it was written as:
 
 ```python

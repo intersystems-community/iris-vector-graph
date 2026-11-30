@@ -923,6 +923,89 @@ class GraphLedger:
             raise LedgerVerificationReadError(f"could not read the unreadable items: the server answered {raw[:200]!r}")
         return items
 
+    def _range_seq(self, argument: str, revision_id: Optional[str]) -> Optional[int]:
+        if revision_id is None:
+            return None
+        try:
+            return self._seq_of(revision_id)
+        except UnknownRevisionError as e:
+            raise ValueError(f"{argument}: unknown revision {revision_id!r}") from e
+
+    def export_prov(
+        self,
+        path: str,
+        *,
+        nodes=None,
+        since: Optional[str] = None,
+        until: Optional[str] = None,
+        format: str = "nt",
+    ):
+        """Write the ledger's history as W3C PROV-O to ``path`` (spec 264): read-only, and returns the counts.
+
+        Each revision is a ``prov:Activity`` with its ``prov:Agent`` (its commit time, kind, message, source,
+        correlation id and idempotency key; the connection user never). Each node or relationship it created
+        or deleted is linked to it (``prov:wasGeneratedBy``, ``prov:wasInvalidatedBy``), and one whose label,
+        property or qualifier it changed is linked with ``prov:wasInfluencedBy``. No value, label or qualifier
+        value is exported. A revision whose records a redaction removed stays, marked ``ivg:redacted true``,
+        without its free text.
+
+        Args:
+            path: The file to write.
+            nodes: One node id or a list. Keeps the revisions that created, deleted or changed one of them or a
+                relationship with one of them as an endpoint, and exports those entities from them.
+            since, until: Revision ids that bound the range, both inclusive. ``None`` is the start or the head.
+            format: ``"nt"`` (default), sorted N-Triples, byte-stable, no extra needed; or ``"turtle"``, a readable
+                copy that needs the ``[rdf]`` extra and promises no layout.
+
+        Returns:
+            :class:`iris_vector_graph.ledger.prov.ProvExportSummary` (``path``, ``revisions``, ``entities``,
+            ``triples``).
+
+        Raises:
+            ValueError: ``since`` or ``until`` is not a revision, ``since`` is after ``until``, ``nodes`` is an empty
+                list, or ``format`` is not known. Nothing is written.
+            RedactionInProgressError: a redaction has not finished.
+        """
+        from . import prov as _prov
+        from .replay import iter_records_sql
+
+        _prov.check_format(format)
+        _prov.normalize_nodes(nodes)
+        self._refuse_while_redacting()
+        lo = self._range_seq("since", since)
+        hi = self._range_seq("until", until)
+        if lo is not None and hi is not None and lo > hi:
+            raise ValueError(f"since: revision {since!r} (seq {lo}) comes after until {until!r} (seq {hi})")
+
+        revisions: List[RevisionInfo] = []
+        after = (lo - 1) if lo else 0
+        while True:
+            page = self.history(after_seq=after, limit=_prov.HISTORY_PAGE)
+            past_until = False
+            for rev in page.revisions:
+                if hi is not None and rev.seq > hi:
+                    past_until = True
+                    break
+                revisions.append(rev)
+            if past_until or page.next_after_seq is None:
+                break
+            after = page.next_after_seq
+
+        conn, schema = self._engine.conn, self._schema()
+        records: list = []
+        stmt_tuples: Dict[str, Any] = {}
+        if revisions:
+            first, last = revisions[0].seq, revisions[-1].seq
+            records = list(iter_records_sql(conn, schema, first, last))
+            # a qualifier changed here names a relationship created before the range: its create_rel is read from
+            # the history before it, one pass that stops at the last statement wanted (no state is rebuilt)
+            wanted = _prov.unresolved_stmt_ids(records)
+            if wanted and first > 1:
+                stmt_tuples = _prov.collect_stmt_tuples(iter_records_sql(conn, schema, 1, first - 1), wanted)
+        return _prov.export_prov_file(
+            path, revisions, records, nodes=nodes, stmt_tuples=stmt_tuples, format=format
+        )
+
     def verify(self, *, adopt: bool = False, actor: str = "system:ledger-verify", anchor=None):
         """Check the history against itself (the hash chain) and the store against the history (the replay).
 

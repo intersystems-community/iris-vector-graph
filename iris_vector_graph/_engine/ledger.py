@@ -23,9 +23,9 @@ class LedgerMixin:
         IVG to prove the history was not cut short, and ``state_root(revision_id)`` is the published state root
         (docs/ledger-state-root.md). ``diff_report(from_id, to_id)`` is ``diff`` in review terms: ``added``,
         ``changed``, ``missing``, ``unreadable`` and ``resolved``, with the count of redacted records in the range.
+        ``export_prov(path)`` writes the history as PROV-O (spec 264).
 
-        Making it reads nothing from the database; its methods (``enable``, ``commit``, ``history``,
-        ``verify`` and the rest) call the server.
+        Making it reads nothing from the database; its methods call the server.
         """
         obj = self.__dict__.get("_ledger_obj")
         if obj is None:
