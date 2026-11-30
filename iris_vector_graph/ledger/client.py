@@ -1116,11 +1116,17 @@ class GraphLedger:
             )
         return Anchor(seq=int(resp["seq"]), hash=str(resp["hash"]))
 
-    def verify_chain(self, *, anchor=None):
-        """Only the chain half of :meth:`verify`: a :class:`~iris_vector_graph.ledger.chain.ChainReport`."""
+    def verify_chain(self, *, anchor=None, through: Optional[int] = None):
+        """Only the chain half of :meth:`verify`: a :class:`~iris_vector_graph.ledger.chain.ChainReport`.
+
+        ``through``: judge the chain as it stood at that seq, the head the caller read. A commit that lands while the
+        chain is being read (its revision row, chain entry and recorded root exist before the head pointer moves, or
+        after the caller read the head) is then not a revision beyond the head, and is not read."""
         from .chain import check_chain
 
         summary = self._chain_call("Summary")
+        if through is not None:
+            summary = self._summary_through(summary, int(through))
 
         def revisions():
             start = 1
@@ -1130,10 +1136,26 @@ class GraphLedger:
                 nxt = resp.get("next")
                 if nxt is not None and (not page or int(nxt) <= start):
                     raise LedgerVerificationReadError(f"the chain read did not advance past revision {start}")
-                yield from page
+                for entry in page:
+                    if through is not None and int(entry["seq"]) > through:
+                        return
+                    yield entry
                 start = int(nxt) if nxt is not None else 0
 
         return check_chain(summary, revisions(), anchor=anchor)
+
+    def _summary_through(self, summary: Dict[str, Any], through: int) -> Dict[str, Any]:
+        """``summary`` as of the head ``through``, which the caller read before the summary was: a head that has moved
+        on is ``through`` and nothing is beyond it; a revision row stored past ``through`` while the head is still
+        there is an extra revision only if the head stays where it is (a commit in flight has written its row before it
+        moves the pointer; a row nothing names is there when the pointer never moves)."""
+        head = int(summary.get("head") or 0)
+        summary = dict(summary)
+        if head > through:
+            summary["head"], summary["extra"] = through, None
+        elif head == through and summary.get("extra") and self.head().seq > through:
+            summary["extra"] = None
+        return summary
 
     def state_root(self, revision_id: str) -> str:
         """The state root (docs/ledger-state-root.md) of the graph as it stood after ``revision_id``, computed from its

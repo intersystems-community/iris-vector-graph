@@ -1332,7 +1332,9 @@ def verify(
     conn = ledger._engine.conn
     schema = ledger._schema()
     # the chain first: it carries the state roots the replay below is asked to reproduce
-    chain = ledger.verify_chain(anchor=anchor)
+    # held to the head read above: a commit landing while the chain is read is after the history this verifies, not a
+    # revision beyond its head
+    chain = ledger.verify_chain(anchor=anchor, through=head.seq)
     recorded_roots = dict(chain.state_roots)
     # the same pass holds each tombstone to the redaction revision that accounts for it (spec 265 story 7, FR-042)
     account = RedactionAccount()
