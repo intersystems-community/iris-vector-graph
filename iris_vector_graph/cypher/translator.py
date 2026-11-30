@@ -13226,6 +13226,41 @@ def translate_merge_clause(merge, context, metadata):
                 context.dml_statements.append(stmt)
         return f"__IDS_{_merge_caps[sig][0]}__"
 
+    _new_edge_ids: list = []
+
+    def _rel_action_gate(is_create):
+        """SQL (and its params) to add to the WHERE of a relationship action's UPDATE of rdf_edges.
+
+        ON CREATE writes only the edges this MERGE creates: the UPDATE runs after the edge insert, which cannot tell the
+        edge it made from one it matched, so the pairs the insert will create are read first (a capture placed ahead
+        of the insert) and the UPDATE is limited to them (4.8.0: `MERGE (a)-[r:R]->(b) ON CREATE SET r.count = 1`
+        reset the count of an edge it matched). ON MATCH writes are moved ahead of the insert (`_pre_edge_insert`)
+        and need no gate."""
+        if not is_create or not _edge_contexts:
+            return "", []
+        if not _new_edge_ids:
+            src_a, tgt_a, rel_type = _edge_contexts[0]
+            from_parts = context.from_clauses[:_pre_from_len]
+            join_parts = context.join_clauses[:_pre_join_len]
+            where_parts = context.where_conditions[:_pre_where_len]
+            params = context.join_params[:_pre_join_params_len] + context.where_params[:_pre_where_params_len]
+            exists_sql, exists_params = _merge_edge_exists_sql(_edge_rels[0], src_a, tgt_a, rel_type, context)
+            seq = getattr(context, "_merge_capture_seq", 0)
+            context._merge_capture_seq = seq + 1
+            _pre_edge_insert.append(len(context.dml_statements))
+            context.dml_statements.append(
+                (
+                    f"__capture_ids__ m{seq}\nSELECT {src_a}.node_id || CHAR(1) || {tgt_a}.node_id FROM "
+                    + ", ".join(from_parts)
+                    + "".join(" " + j for j in join_parts)
+                    + (" WHERE " + " AND ".join(where_parts) + " AND" if where_parts else " WHERE")
+                    + f" NOT EXISTS ({exists_sql})",
+                    params + exists_params,
+                )
+            )
+            _new_edge_ids.append(f"__IDS_m{seq}__")
+        return f" AND (s || CHAR(1) || o_id) IN ({_new_edge_ids[0]})", []
+
     # A node MERGE names by its id (`MERGE (n:OM {id: 'om'})`) has no generated id to tell the node it made from one
     # it matched: ON CREATE wrote every node lacking the key (its node alias read as the whole table) and ON MATCH
     # wrote nothing (the alias read as an id) (4.6.0 R212 / R214). Both now write the ids read before the inserts.
@@ -13342,13 +13377,15 @@ def translate_merge_clause(merge, context, metadata):
                         if not isinstance(v, ast.Literal):
                             # an expression (`ON MATCH SET r.w = r.w + 1`), or a parameter: written as `MATCH ...
                             # SET r.w = <v>` writes it; its AST was bound, and its repr stored (4.7.0)
+                            _gate_sql, _ = _rel_action_gate(is_create)
                             if not is_create:
                                 _pre_edge_insert.append(len(context.dml_statements))
                             _q_sql, _q_params = _merge_rel_value_sql(context, var_name, k, v)
                             context.add_dml(
                                 f'UPDATE {_table("rdf_edges")} SET qualifiers = {_q_sql} '
                                 f"WHERE s IN (SELECT {src_a}.node_id FROM {from_sql}{join_sql}{where_sql}) "
-                                f"AND p = ? AND o_id IN (SELECT {tgt_a}.node_id FROM {from_sql}{join_sql}{where_sql})",
+                                f"AND p = ? AND o_id IN (SELECT {tgt_a}.node_id FROM {from_sql}{join_sql}{where_sql})"
+                                f"{_gate_sql}",
                                 _q_params + all_params + [rel_type] + all_params,
                             )
                             continue
@@ -13359,6 +13396,7 @@ def translate_merge_clause(merge, context, metadata):
                             json_val = prop_text(val)
                         else:
                             json_val = str(val)
+                        _gate_sql, _ = _rel_action_gate(is_create)
                         if not is_create:
                             _pre_edge_insert.append(len(context.dml_statements))
                         if json_val is None:
@@ -13366,7 +13404,8 @@ def translate_merge_clause(merge, context, metadata):
                                 f'UPDATE {_table("rdf_edges")} SET qualifiers = '
                                 f"{_fn('CypherFn_IVGJSONREMOVE')}(qualifiers, ?) "
                                 f"WHERE s IN (SELECT {src_a}.node_id FROM {from_sql}{join_sql}{where_sql}) "
-                                f"AND p = ? AND o_id IN (SELECT {tgt_a}.node_id FROM {from_sql}{join_sql}{where_sql})",
+                                f"AND p = ? AND o_id IN (SELECT {tgt_a}.node_id FROM {from_sql}{join_sql}{where_sql})"
+                                f"{_gate_sql}",
                                 [k] + all_params + [rel_type] + all_params,
                             )
                         else:
@@ -13374,7 +13413,8 @@ def translate_merge_clause(merge, context, metadata):
                                 f'UPDATE {_table("rdf_edges")} SET qualifiers = '
                                 f"{_fn('CypherFn_IVGJSONSET')}(COALESCE(qualifiers, CAST('{{}}' AS VARCHAR(256))), ?, ?, ?) "
                                 f"WHERE s IN (SELECT {src_a}.node_id FROM {from_sql}{join_sql}{where_sql}) "
-                                f"AND p = ? AND o_id IN (SELECT {tgt_a}.node_id FROM {from_sql}{join_sql}{where_sql})",
+                                f"AND p = ? AND o_id IN (SELECT {tgt_a}.node_id FROM {from_sql}{join_sql}{where_sql})"
+                                f"{_gate_sql}",
                                 [k, json_val, _json_set_type(val)] + all_params + [rel_type] + all_params,
                             )
                         continue
@@ -13514,8 +13554,11 @@ def translate_merge_clause(merge, context, metadata):
                         join_sql = (" " + " ".join(join_parts)) if join_parts else ""
                         where_sql = (" WHERE " + " AND ".join(where_parts)) if where_parts else ""
                         all_params = join_params_parts + where_params_parts
+                        _gate_sql, _ = _rel_action_gate(is_create)
                         # Build the qualifiers JSON for each key in the map
                         for mk, mv in item.value.entries.items():
+                            if not is_create:
+                                _pre_edge_insert.append(len(context.dml_statements))
                             json_val = (
                                 mv.value
                                 if isinstance(mv, ast.Literal)
@@ -13530,7 +13573,8 @@ def translate_merge_clause(merge, context, metadata):
                                     f'UPDATE {_table("rdf_edges")} SET qualifiers = '
                                     f"{_fn('CypherFn_IVGJSONREMOVE')}(qualifiers, ?) "
                                     f"WHERE s IN (SELECT {src_a}.node_id FROM {from_sql}{join_sql}{where_sql}) "
-                                    f"AND p = ? AND o_id IN (SELECT {tgt_a}.node_id FROM {from_sql}{join_sql}{where_sql})",
+                                    f"AND p = ? AND o_id IN (SELECT {tgt_a}.node_id FROM {from_sql}{join_sql}{where_sql})"
+                                    f"{_gate_sql}",
                                     [mk] + all_params + [rel_type] + all_params,
                                 )
                             else:
@@ -13538,7 +13582,8 @@ def translate_merge_clause(merge, context, metadata):
                                     f'UPDATE {_table("rdf_edges")} SET qualifiers = '
                                     f"{_fn('CypherFn_IVGJSONSET')}(COALESCE(qualifiers, CAST('{{}}' AS VARCHAR(256))), ?, ?, ?) "
                                     f"WHERE s IN (SELECT {src_a}.node_id FROM {from_sql}{join_sql}{where_sql}) "
-                                    f"AND p = ? AND o_id IN (SELECT {tgt_a}.node_id FROM {from_sql}{join_sql}{where_sql})",
+                                    f"AND p = ? AND o_id IN (SELECT {tgt_a}.node_id FROM {from_sql}{join_sql}{where_sql})"
+                                    f"{_gate_sql}",
                                     [mk, str(json_val), _json_set_type(json_val)] + all_params + [rel_type] + all_params,
                                 )
                         continue
@@ -13572,10 +13617,14 @@ def translate_merge_clause(merge, context, metadata):
                         )
                         _new_q = f"COALESCE({_obj}, CAST('{{}}' AS VARCHAR(256)))"
                         if not getattr(item, "merge", False):
+                            _gate_sql, _ = _rel_action_gate(is_create)
+                            if not is_create:
+                                _pre_edge_insert.append(len(context.dml_statements))
                             context.add_dml(
                                 f'UPDATE {_table("rdf_edges")} SET qualifiers = {_new_q} '
                                 f"WHERE s IN (SELECT {src_a}.node_id FROM {from_sql}{join_sql}{where_sql}) "
-                                f"AND p = ? AND o_id IN (SELECT {tgt_a}.node_id FROM {from_sql}{join_sql}{where_sql})",
+                                f"AND p = ? AND o_id IN (SELECT {tgt_a}.node_id FROM {from_sql}{join_sql}{where_sql})"
+                                f"{_gate_sql}",
                                 all_params + all_params + [rel_type] + all_params,
                             )
                         continue

@@ -149,7 +149,6 @@ def test_on_create_sets_a_new_relationship_and_on_match_counts_the_next_runs_up(
         assert _run(e, "MATCH (:CMA)-[r:R]->(:CMB) RETURN r.count") == [[expected]]
 
 
-@pytest.mark.xfail(strict=True, reason="ON CREATE SET on a relationship also writes the edges the MERGE matched")
 @pytest.mark.parametrize("route", ns463.ROUTES)
 def test_on_create_does_not_write_a_matched_relationship(engs, route):
     e = engs[route]
