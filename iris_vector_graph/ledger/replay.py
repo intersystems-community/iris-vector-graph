@@ -254,6 +254,29 @@ class GraphState:
     def entity_count(self) -> int:
         return len(self.nodes) + len(self.graph_nodes) + len(self.statements) + len(self.unreadable_rels)
 
+    def shed_content(self) -> None:
+        """Drop the labels, properties and qualifiers held, keeping every entity (and an implicit node's content, which
+        decides whether the node stays). What is left counts the entities and nothing else."""
+        for node in list(self.nodes.values()) + list(self.graph_nodes.values()):
+            if not node.implicit:
+                node.labels = set()
+                node.props = {}
+        for st in self.statements.values():
+            st.quals = {}
+
+    def apply_counting(self, r: MutationRecord) -> None:
+        """``apply`` after ``shed_content``: a record that only changes content (a label, a property, a qualifier) of an
+        entity that is there changes no count and is not kept. Every other record is applied as it is."""
+        if contributes(r):
+            if r.entity_kind == "rel" and r.op in ("set_qual", "remove_qual"):
+                return
+            if r.entity_kind == "node" and r.op in ("add_label", "remove_label", "set_prop", "remove_prop"):
+                graph = _graph_key(r.graph)
+                node = self.nodes.get(r.entity_id) if graph is None else self.graph_nodes.get((graph, r.entity_id))
+                if node is not None and not node.implicit:
+                    return
+        self.apply(r)
+
     def stmt_for_tuple(self, t: Tuple[str, str, str, Optional[str]]) -> Optional[str]:
         """The latest live statement of the tuple (the one a record that names the tuple means)."""
         return self._stmt_by_tuple.get(t)
@@ -884,11 +907,21 @@ def reconstruct(records: Iterable[MutationRecord], bound: Optional[int], stream:
     """
     state = GraphState()
     peak = 0
+    shed = False
     for r in records:
-        state.apply(r)
+        if shed:
+            state.apply_counting(r)
+        else:
+            state.apply(r)
         peak = max(peak, state.entity_count)
-        if bound is not None and not stream and state.entity_count > bound:
-            raise ReconstructionTooLargeError(bound=bound, estimate=state.entity_count)
+        if bound is not None and not stream and not shed and state.entity_count > bound:
+            # Past the bound the answer is a refusal. The replay goes on to learn how large the graph really got (the
+            # estimate the refusal names), and keeps only what that count needs: no more labels, properties or
+            # qualifiers.
+            shed = True
+            state.shed_content()
+    if shed:
+        raise ReconstructionTooLargeError(bound=bound, estimate=peak)
     if not stream:
         return state
 

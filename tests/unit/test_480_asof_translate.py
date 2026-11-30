@@ -108,7 +108,7 @@ def test_the_gate_names_a_live_data_table():
     assert AR.live_names_in(sql, LIVE) == ["rdf_props"]
 
 
-@pytest.mark.parametrize("fn", ["kg_PPR", "kg_KNN_VEC", "CY_VLP_PATHS", "MatchEdges", "Prop_Set", "SomethingNew"])
+@pytest.mark.parametrize("fn", ["kg_PPR", "kg_KNN_VEC", "MatchEdges", "Prop_Set", "SomethingNew"])
 def test_the_gate_names_a_live_function_that_reads_the_live_graph_or_is_not_known_to_be_pure(fn):
     assert AR.live_names_in(f"SELECT {LIVE}.{fn}(1)", LIVE) == [fn]
 
@@ -116,6 +116,28 @@ def test_the_gate_names_a_live_function_that_reads_the_live_graph_or_is_not_know
 @pytest.mark.parametrize("fn", ["CY_TYPED", "CY_PROPS_MAP", "CY_REL_PROP", "JSON_VALUE", "JSON_ARRAYLENGTH", "JSON_KEYS", "CY_SORT_KEY"])
 def test_the_gate_lets_the_pure_functions_through(fn):
     assert AR.live_names_in(f"SELECT {LIVE}.{fn}(1)", LIVE) == []
+
+
+def _vlp(fn, table):
+    return f"SELECT 1 FROM {SCRATCH}.nodes n JOIN JSON_TABLE({LIVE}.{fn}(n.node_id, '[]', 'out', 1, 3, 0, n.graph_id, '{table}', 'x'), '$[*]' COLUMNS(t VARCHAR(512) PATH '$.t')) v ON 1=1"
+
+
+@pytest.mark.parametrize("fn", ["CY_VLP_PATHS", "CY_VLP_ENDS", "CY_VLP_CHAIN"])
+def test_a_variable_length_walk_passes_the_gate_when_the_table_it_reads_is_the_scratch_one(fn):
+    assert AR.live_names_in(_vlp(fn, f"{SCRATCH}.rdf_edges"), LIVE) == []
+
+
+@pytest.mark.parametrize("fn", ["CY_VLP_PATHS", "CY_VLP_ENDS", "CY_VLP_CHAIN"])
+def test_a_variable_length_walk_of_the_live_edge_table_is_refused_by_the_gate(fn):
+    # the table named is a live one: the walk would read the present (and CY_VLP_ENDS answers from ^KG for it)
+    assert AR.live_names_in(_vlp(fn, f"{LIVE}.rdf_edges"), LIVE) == [fn, "rdf_edges"]
+    with pytest.raises(AsOfUnsupportedError):
+        AR.refuse_live_names(_vlp(fn, f"{LIVE}.rdf_edges"), LIVE)
+
+
+@pytest.mark.parametrize("fn", ["CY_VLP_PATHS", "CY_VLP_ENDS", "CY_VLP_CHAIN"])
+def test_a_variable_length_walk_whose_table_is_neither_is_refused_not_trusted(fn):
+    assert fn in AR.live_names_in(_vlp(fn, "Other.rdf_edges"), LIVE)
 
 
 def test_the_gate_refusal_says_which_names_and_that_the_read_was_not_run():

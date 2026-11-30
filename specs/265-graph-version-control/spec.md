@@ -493,12 +493,15 @@ back; filter history by instance; export PROV-O for the range and find the field
   resolves to the head. The result MUST report the revision that served the read.
 - **FR-019**: A write clause in an as-of statement MUST be refused before anything is written.
 - **FR-020**: The reconstruction size bound (213 FR-036) applies. Over it, the read is refused with the bound and the
-  estimate. It MUST NOT answer from a truncated graph.
+  estimate, which is the largest the replayed graph got (a count of its entities, not the bound plus one). It MUST NOT
+  answer from a truncated graph.
 - **FR-021**: An as-of read MUST NOT modify the head, the history, the live graph or the staleness signal, and MUST NOT
   require the ledger to be enabled for reads without the scope.
 - **FR-022**: As-of reads use transaction time. The temporal graph (event time, spec 213 FR-044) is not read through the
   scope; a statement that touches temporal edges under an as-of scope MUST be refused with a clear error rather than
-  mixing the two times.
+  mixing the two times. Temporal edges are not in the ledger (temporal writes create no revision), so a statement that
+  reads any relationship, in any form (`r.ts`, `r['ts']`, `properties(r)`, `count(r)`, a bare pattern), is refused when
+  the namespace holds a temporal edge; a statement that reads nodes only is answered.
 
 #### Diff (story 4)
 
@@ -697,6 +700,14 @@ back; filter history by instance; export PROV-O for the range and find the field
 - Cross-instance replication of the chain, or a service that holds anchors.
 - Bitemporal valid time; event time through as-of scopes (FR-022).
 - Serving as-of reads from checkpoints for graphs above the reconstruction bound.
+- A procedure call (`CALL db.labels()`, `CALL ivg.vector.search(...)`) in an as-of statement. Procedures run in the
+  engine over the live graph (its `^KG` indexes, its vector indexes, its Python code); the scratch tables hold only the
+  four data tables and the translator is given no procedures, so no procedure can be pointed at them. They are refused
+  by name. A subquery `CALL { ... }` is not a procedure and is answered.
+- A shortest-path pattern (`shortestPath`, `allShortestPaths`) and a `DISTINCT` aggregate over a variable-length walk in
+  an as-of statement. The engine answers them by a walk over the live adjacency indexes. They are refused by name. A
+  variable-length pattern that SQL expands over the reconstruction (`CY_VLP_PATHS` reads the edge table it is given,
+  which is the scratch one) is answered.
 - Version-aware graph algorithms and as-of reads through interfaces other than `execute_cypher` and its engine call.
 - A user interface.
 - SHACL beyond Core; shapes over temporal edges.

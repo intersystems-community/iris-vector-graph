@@ -121,9 +121,17 @@
   the first one committed after it, a time before the first revision raises `NoGraphYetError`, and an unknown revision
   raises `UnknownRevisionError`.
 - **An as-of read is one read statement and says what it cannot answer.** A write raises `AsOfWriteRefusedError` (a
-  `PermissionError`) before anything is read; a procedure call, a variable-length or shortest-path pattern, a temporal
-  edge (`r.ts`) and a mapped label raise `AsOfUnsupportedError`, and a graph larger than the reconstruction bound raises
-  `AsOfTooLargeError`. None is answered from the live graph.
+  `PermissionError`) before anything is read; a procedure call, a shortest-path pattern, a `DISTINCT` aggregate over a
+  variable-length walk, a statement that reads relationships in a namespace that holds temporal edges and a mapped label
+  raise `AsOfUnsupportedError`, and a graph larger than the reconstruction bound raises `AsOfTooLargeError`. None is
+  answered from the live graph. A variable-length pattern (`*1..3`, `*`, `*2`, undirected, optional, with a path
+  variable) is answered: SQL expands it over the reconstruction. A procedure call stays out: procedures run in the
+  engine over the live graph, which the scratch tables are not.
+- **A temporal edge is not in the ledger, so a statement that reads relationships is refused when the namespace holds
+  one.** Temporal writes create no revision, so an as-of read of `r['ts']`, `properties(r).ts`, `count(r)` or a bare
+  `(a)-[:T]->(b)` would leave the edge out and call the rest the graph as of the revision; only `r.ts` was refused
+  before. Now any relationship pattern is, when `^KG("tout")` holds an edge (`engine.has_temporal_edges()`); a statement
+  that reads nodes only is answered.
 - **A read that depends on an item the ledger could not read fails naming it.** `AsOfUnreadableError` lists the items;
   `unreadable="marker"` returns `UNREADABLE` where the item was instead. A statement that does not read the item runs.
 - **`ledger.resolve_as_of(at)`, `ledger.read_as_of(at)` and `ledger.prepare_as_of()`.** The first names the serving
@@ -348,6 +356,12 @@ seven}` failed with SQLCODE -29 (`Stage1.node_id`).
   no `WITH` inside the parentheses of a branch), so the branches' CTEs now lead the statement.
 
 **Fixed: the revision ledger**
+
+- **`AsOfTooLargeError` named the bound plus one, not the size.** The replay stopped at the first entity over the bound,
+  so the "estimate" was always `bound + 1` (a graph of 250,000 entities over a bound of 10 said 11). It now replays to the
+  revision, keeping only entities and no labels, properties or qualifiers once the bound is passed, and names the
+  largest size the replay reached. A graph that grew over the bound and shrank back is still refused, with the size it
+  reached.
 
 - **A ledger enabled over edges that `BulkLoader.load_edges` wrote verifies `equal` when nobody has touched it.**
   Symptom: `enable()` over bulk-loaded edges, then `verify()` straight away, answered `diverges` and listed every

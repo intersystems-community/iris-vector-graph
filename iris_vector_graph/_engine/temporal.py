@@ -497,6 +497,12 @@ class TemporalMixin:
             # commit ended a caller's open transaction
         return TemporalWriteCount(count, collisions=collisions, skipped=skipped)
 
+    def has_temporal_edges(self) -> bool:
+        """True when the namespace holds a temporal edge in any graph (a graph key under ``^KG("tout")``). A temporal edge
+        is not in the ledger, so an as-of read that reads relationships asks this first."""
+        key = self._iris_obj().nextSubscript(False, "^KG", "tout", "")
+        return key is not None and key != ""
+
     def get_edges_in_window(
         self,
         source: str = "",

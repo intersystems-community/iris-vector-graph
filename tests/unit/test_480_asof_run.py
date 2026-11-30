@@ -81,11 +81,16 @@ class Engine:
     _schema_prefix = "Graph_KG"
     _store_capabilities = {"native_sql": True}
 
-    def __init__(self, state, store):
+    def __init__(self, state, store, temporal=False):
         self.ledger = FakeLedger(state)
         self._store = store
         self.conn = MagicMock()
         self.live_reads = []
+        self.temporal, self.temporal_probes = temporal, 0
+
+    def has_temporal_edges(self):
+        self.temporal_probes += 1
+        return self.temporal
 
     def get_table_mapping(self, label):
         return None
@@ -127,7 +132,10 @@ def test_a_write_is_refused_before_the_ledger_is_read_or_anything_loaded(text, s
 
 @pytest.mark.parametrize(
     "text",
-    ["MATCH (a)-[:KNOWS*1..3]->(b) RETURN b.id", "CALL db.labels() YIELD label RETURN label"],
+    [
+        "MATCH p = shortestPath((a {id:'x'})-[*]-(b {id:'y'})) RETURN p",
+        "CALL db.labels() YIELD label RETURN label",
+    ],
 )
 def test_what_a_reconstruction_cannot_answer_is_refused_before_anything_is_read(text, scratch):
     eng = Engine(_state(), FakeStore())
@@ -213,6 +221,67 @@ def test_a_typed_relationship_with_no_mapping_runs(scratch):
     eng = Engine(_state(), FakeStore(rows=[(1,)]))
     res = run(eng, "MATCH (p:Person)-[:WORKS_AT]->(c:Company) RETURN count(p) AS n_name")
     assert res.rows == [[1]]
+
+
+# A temporal edge is not in the ledger (temporal writes create no revisions), so a statement that reads any relationship
+# of a namespace that holds one would answer without it and call that the graph as of the revision. Refused up front.
+REL_READS = [
+    "MATCH (a)-[r:KNOWS]->(b) RETURN r['ts'] AS n_name",
+    "MATCH (a)-[r:KNOWS]->(b) RETURN properties(r).ts AS n_name",
+    "MATCH (a)-[r:KNOWS]->(b) RETURN count(r) AS n_name",
+    "MATCH (a)-[:KNOWS]->(b) RETURN b.name AS n_name",
+    "MATCH (a:Person) WHERE EXISTS { (a)-[:KNOWS]->() } RETURN a.name AS n_name",
+    "MATCH (a:Person) RETURN [(a)-[:KNOWS]->(x) | x.name] AS n_name",
+]
+
+
+@pytest.mark.parametrize("text", REL_READS)
+def test_a_statement_that_reads_a_relationship_is_refused_when_the_namespace_holds_temporal_edges(text, scratch):
+    eng = Engine(_state(), FakeStore(rows=[(1,)]), temporal=True)
+    with pytest.raises(AsOfUnsupportedError, match="temporal"):
+        run(eng, text)
+    assert eng.ledger.calls == [] and scratch.log == [] and eng._store.sqls == []
+
+
+@pytest.mark.parametrize("text", REL_READS[2:4])
+def test_the_same_statement_runs_when_the_namespace_holds_no_temporal_edge(text, scratch):
+    eng = Engine(_state(), FakeStore(rows=[(1,)]), temporal=False)
+    assert run(eng, text).rows == [[1]]
+    assert eng.temporal_probes == 1
+
+
+def test_a_statement_that_reads_only_nodes_runs_even_when_the_namespace_holds_temporal_edges(scratch):
+    eng = Engine(_state(), FakeStore(rows=[("Ann",), ("Bo",)]), temporal=True)
+    assert run(eng, Q).rows == [["Ann"], ["Bo"]]
+    assert eng.temporal_probes == 0  # a node-only statement never asks
+
+
+def test_a_probe_that_cannot_tell_refuses_the_statement_it_does_not_answer_from_a_guess(scratch):
+    eng = Engine(_state(), FakeStore(rows=[(1,)]))
+
+    def broken():
+        raise RuntimeError("no native connection")
+
+    eng.has_temporal_edges = broken
+    with pytest.raises(AsOfUnsupportedError, match="could not be checked"):
+        run(eng, REL_READS[3])
+    assert eng.ledger.calls == [] and scratch.log == []
+
+
+@pytest.mark.parametrize(
+    "first_graph, held",
+    [(None, False), ("", False), (0, True), ("g1", True)],
+    ids=["none", "empty string", "default graph key 0", "named graph"],
+)
+def test_the_engine_says_a_namespace_holds_temporal_edges_when_the_first_graph_key_of_tout_exists(first_graph, held):
+    from iris_vector_graph.engine import IRISGraphEngine
+
+    native = MagicMock()
+    native.nextSubscript.return_value = first_graph
+    eng = IRISGraphEngine.__new__(IRISGraphEngine)
+    eng._iris_obj = lambda: native
+    assert eng.has_temporal_edges() is held
+    native.nextSubscript.assert_called_once_with(False, "^KG", "tout", "")
 
 
 def test_a_statement_whose_sql_would_name_a_live_table_is_refused_before_loading(scratch, monkeypatch):

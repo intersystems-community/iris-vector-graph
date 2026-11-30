@@ -1366,14 +1366,23 @@ now.as_of.revision_id == result.revision.revision_id, now.as_of.selector
   The first as-of read in a namespace creates the four tables; where the users who read may not create tables, run
   `engine.ledger.prepare_as_of()` once as one who may (it writes: it creates them). The reconstruction is bounded
   (spec 213, 250,000 entities unless `enable(recon_bound=...)` said otherwise): a graph over it raises
-  `AsOfTooLargeError` with the bound and the size reached, and is never read truncated. Each call loads the whole
+  `AsOfTooLargeError` with the bound and the largest size the replay reached (a count of its entities), and is never read
+  truncated. Each call loads the whole
   reconstruction, about 150,000 rows a second, so reading one revision many times costs more than reading it once.
 - **What an as-of read refuses.** It runs one read statement. A statement with `CREATE`, `MERGE`, `SET`, `DELETE`,
   `REMOVE` or `FOREACH` raises `AsOfWriteRefusedError` (a `PermissionError`) before anything is read or written.
-  `AsOfUnsupportedError` names what a reconstruction cannot answer: a `CALL` of a procedure, a variable-length or
-  shortest-path pattern (a fixed number of hops is fine), a temporal edge (`r.ts`, read at event time, not
-  transaction time), a label mapped to a SQL table, and anything whose translated SQL would name a live table. It is
-  never answered from the live graph instead. `ledger.resolve_as_of(at)` names the serving revision without reading
+  `AsOfUnsupportedError` names what a reconstruction cannot answer: a `CALL` of a procedure (procedures run in the
+  engine over the live graph, and the scratch tables are not theirs to read), a shortest-path pattern or a `DISTINCT`
+  aggregate over a variable-length walk (the engine walks the live adjacency indexes for them), a label mapped to a
+  SQL table, and anything whose translated SQL would name a live table. A variable-length pattern (`*1..3`, `*`,
+  `*2`, in either direction, optional, with a path variable) is answered: SQL expands it over the reconstruction. It
+  is never answered from the live graph instead.
+- **Temporal edges.** A temporal edge is read at event time from the temporal store, and a temporal write creates no
+  revision, so the ledger never holds one. A statement that reads any relationship (`r.ts`, `r['ts']`,
+  `properties(r)`, `count(r)`, a bare pattern, `EXISTS`, a pattern comprehension) raises `AsOfUnsupportedError` when
+  the namespace holds a temporal edge, because its answer would leave the edge out and call that the graph as of the
+  revision. A statement that reads nodes only is answered. `engine.has_temporal_edges()` says whether the namespace
+  holds one. `ledger.resolve_as_of(at)` names the serving revision without reading
   it, and `ledger.read_as_of(at)` returns the reconstructed `GraphState` and the same description.
 - **Redaction and unreadable items.** Content a redaction removed is absent, as in `reconstruct`, and
   `result.as_of.redaction_touched` and `redacted_seqs` say that a redaction touched revisions at or before the one
