@@ -29705,12 +29705,14 @@ def _statement_now(fn, context):
 def _scalar_numeric_and_datetime(fn, args, args_exprs, context):
     if fn in ("isnan", "isinfinite"):
         # 4.8.0: null in, null out; 1 or 0, which the column reads as the boolean. NaN is the one value that is not equal
-        # to itself, so `x = x` is its test (`x = NaN` was never true). An argument that holds a parameter marker is
-        # named once, in a derived table: written three times it would take three parameters for one.
+        # to itself, so a computed one fails `x = x` (`x = NaN` is false for it). A NaN stored as text ('NAN', which a
+        # relationship weight of NaN is, as `SET r.weight = 0.0 / 0` writes it) is equal to itself and equal to NaN as
+        # IRIS reads the text (4.7.2's test): `x = x` alone answered false for it. An argument that holds a parameter
+        # marker is named once, in a derived table: written three times it would take three parameters for one.
         if not args:
             return "NULL"
         test = (
-            "CASE WHEN {v} IS NULL THEN NULL WHEN {v} = {v} THEN 0 ELSE 1 END"
+            "CASE WHEN {v} IS NULL THEN NULL WHEN {v} = {v} AND NOT {v} = CAST('NaN' AS DOUBLE) THEN 0 ELSE 1 END"
             if fn == "isnan"
             else "CASE WHEN {v} IS NULL THEN NULL WHEN {v} = CAST('Infinity' AS DOUBLE) "
             "OR {v} = CAST('-Infinity' AS DOUBLE) THEN 1 ELSE 0 END"

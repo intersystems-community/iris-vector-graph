@@ -4,6 +4,13 @@
 
 ### Unreleased
 
+**Fixed: `isNaN` of a stored NaN (4.8.0 gate)**
+
+- **`isNaN(r.weight)` is true for a relationship whose weight is NaN.** `set_edge_weight(a, 'R', b, nan)` (and `SET
+r.weight = 0.0 / 0`) stores the weight as the text `NAN`. The 4.8.0 test was `x = x`, which is true for text, so the
+  stored NaN answered false; 4.7.2 compared with NaN as IRIS reads the text. A value is NaN now when it equals NaN that
+  way or is not equal to itself (a computed NaN); null is still null.
+
 **Fixed: MERGE of a temporal value (4.8.0 gate)**
 
 - **`MERGE (n {p: duration('P1D')})` and `MERGE (a)-[:R {p: date('2020-01-01')}]->(b)` write the value again.** The 4.8.0
