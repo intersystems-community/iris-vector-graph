@@ -13,6 +13,7 @@ it would do without writing.
 
 | The namespace runs | Do                                                                                                     |
 | ------------------ | ------------------------------------------------------------------------------------------------------ |
+| 4.7.0 to 4.7.2     | [To 4.8.0](#to-480-the-ledgers-hash-chain-and-the-seal)                                                |
 | 4.6.0 to 4.6.3     | [To 4.6.4](#to-464-numbers-the-python-api-writes)                                                      |
 | 4.5.x              | [To 4.6.0](#to-460-the-ivg-schema), then 4.6.4                                                         |
 | 4.3.x or 4.4.x     | [To 4.4 and 4.5](#to-44-and-45-redeploy-the-classes), then 4.6.0                                       |
@@ -52,6 +53,39 @@ Answers that change in 4.6.0, with no action needed beyond the redeploy:
 
 `initialize_schema()` also builds the new index `idx_edges_graph_oid` on `rdf_edges` (a single pass, 0.3 s for
 300,000 rows when measured).
+
+## To 4.8.0: the ledger's hash chain and the seal
+
+A namespace that has no ledger needs one step: `pip install -U iris-vector-graph`, then `engine.initialize_schema()`
+once in each namespace, outside a transaction. A namespace whose ledger 4.7.x wrote needs one more call.
+
+1. `engine.initialize_schema(dry_run=True)` writes nothing and reports what setup would do.
+2. `engine.initialize_schema()` compiles three new classes (`Graph.KG.LedgerChain`, `Graph.KG.LedgerState` and
+   `Graph.KG.LedgerShapeLog`), recompiles the ledger's others, and adds columns to two tables: `ledger_revisions`
+   gains `obs_instance`, `obs_connection` and `obs_read_ms`, and `ledger_stats` gains `unchanged_commits`. Every row
+   that was there keeps its values, the new columns read empty on it, and nothing in `nodes`, `rdf_edges`, `rdf_props`,
+   `rdf_labels` or `^IVG.Ledger` changes. `^IVG.LedgerShapes` appears when the first shape set is recorded.
+3. Until the ledger is sealed, `engine.ledger.verify()` reports `report.chain.status == "unsealed"` and `report.ok` is
+   false. The ledger is not broken: it has no hash chain yet, because 4.7.x wrote none. `report.result` still says
+   whether the store equals its history, `history()`, `reconstruct()` and every read work as they did, and
+   `engine.ledger.anchor()` raises `LedgerNotSealedError` until the seal.
+4. `engine.ledger.seal()` gives the ledger its chain. It commits one revision of kind `seal` that computes the record
+   digests and chain hashes of the revisions already there and records the state root of the graph at that point. It
+   edits no earlier revision's recorded fields. It is idempotent: a second call finds a chain and writes nothing
+   (`created` is false). The first commit or redaction on an unsealed ledger seals it in the same transaction, so you
+   can skip the call; `seal()` is for sealing now and keeping an anchor.
+5. `engine.ledger.verify()` now says `intact`, with `report.chain.sealed_through` (the last revision hashed after the
+   fact) and `report.chain.original_from` (the seal's `seq`). Keep `engine.ledger.anchor()` outside IVG.
+
+What the seal does and does not vouch for: from the seal on, any edit to a revision or a record is found, and a rewrite
+of the whole chain is found by an anchor. The revisions up to `sealed_through` were hashed from the records as they were
+at the seal, so an edit made before it cannot be told from the original. If you doubt the history, read `verify()`'s
+`result` and compare the ledger with a backup before you seal. Revisions before the seal record no state root
+(`ledger.state_root(revision_id)` still computes one from the records that remain). The ledger gains one revision, of
+kind `seal`, at the upgrade: code that counts revisions or compares a ledger across the upgrade sees one more.
+
+`tests/e2e/test_480_upgrade_ledger_e2e.py` runs these steps against a ledger built by 4.7.2's own code: six revisions
+with edges, property changes, a deletion, an erase and a redaction, upgraded in place.
 
 ## To 4.7.2: redeploy the classes; a ledger's first verify
 

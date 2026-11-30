@@ -33,6 +33,16 @@
   (`report.chain.sealed_through`, `report.chain.original_from`): the span the seal hashed after the fact proves
   nothing about edits made before it. A ledger gains one revision, of kind `seal`, at the upgrade. `Graph.KG.Ledger`,
   `Graph.KG.LedgerRedact` and the new `Graph.KG.LedgerChain` changed: run `initialize_schema()` once in each namespace.
+- **A 4.7.x ledger upgrades in place, and the upgrade is tested against one 4.7.2 wrote.** `initialize_schema()` over a
+  namespace holding a 4.7.2 ledger adds the new classes and the new columns of `ledger_revisions` and `ledger_stats`,
+  and `ledger.seal()` then gives the ledger its one `seal` revision (`docs/migration/upgrading-from-older-releases.md`,
+  "To 4.8.0"). Testing it found that the new columns were declared before `stmt_first` and `stmt_last`, and
+  `ledger_stats`'s `unchanged_commits` before `last_verify_ms`: the classes have no storage block, so the compiler laid
+  each row out in property order, and every row 4.7.2 had written then read its `stmt_first` and `stmt_last` as
+  `obs_instance` and `obs_connection` (`history()` raised on the integer where a JSON text belonged, `stmt_first` read
+  NULL) and its verify time as the disabled time. The new properties now come last, and
+  `tests/unit/test_480_persistent_slot_order.py` holds every persistent class to the property order 4.7.2 shipped. No
+  release carried the faulty order.
 - **The state root of a graph is published.** `docs/ledger-state-root.md` is the whole construction (a tagged SHA-256
   Merkle tree over graph state only, children sorted by UTF-8 bytes, entities placed by the hash of their key, one
   defined value for an item that could not be read) with test vectors and a worked example, precise enough to

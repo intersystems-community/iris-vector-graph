@@ -1,0 +1,45 @@
+{
+ "Graph.KG.LedgerRevision": {
+  "explicit_storage": false,
+  "properties": [
+   "Seq",
+   "RevisionId",
+   "ParentId",
+   "Kind",
+   "Actor",
+   "ActorType",
+   "ConnUser",
+   "CommittedMs",
+   "Message",
+   "Source",
+   "CorrelationId",
+   "IdempotencyKey",
+   "OpCount",
+   "StmtFirst",
+   "StmtLast"
+  ]
+ },
+ "Graph.KG.LedgerStats": {
+  "explicit_storage": false,
+  "properties": [
+   "LedgerName",
+   "State",
+   "Strict",
+   "HeadSeq",
+   "CommitsOk",
+   "RejStaleHead",
+   "RejUnknownHead",
+   "RejIdemConflict",
+   "ReplaysIdem",
+   "RejFailedOp",
+   "RejStrictBlock",
+   "RejSizeLimit",
+   "RejDisabled",
+   "RejLockTimeout",
+   "LastVerifyMs",
+   "LastVerifyResult",
+   "EnabledMs",
+   "DisabledMs"
+  ]
+ }
+}

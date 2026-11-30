@@ -37,6 +37,15 @@ Property IdempotencyKey As %String(MAXLEN = 256) [ SqlFieldName = idempotency_ke
 
 Property OpCount As %Integer [ SqlFieldName = op_count ];
 
+Property StmtFirst As %Integer [ SqlFieldName = stmt_first ];
+
+Property StmtLast As %Integer [ SqlFieldName = stmt_last ];
+
+/// These three come after StmtLast on purpose. The class has no Storage block, so the compiler lays a row out in the
+/// order of the Property lines, one slot each; a property added before StmtLast moves it, and every row an older release
+/// wrote then reads its stmt_first and stmt_last as obs_instance and obs_connection (tests/unit/
+/// test_480_persistent_slot_order.py, tests/e2e/test_480_upgrade_ledger_e2e.py). A new property goes at the end.
+///
 /// Spec 265 story 8: where the recorded state was read from, as the caller said. Revision metadata like message and
 /// source: not chained, not state. A redaction empties all three (ClearRevision). The connection descriptor is a short
 /// flat JSON object the client has checked for credentials; read_ms is the caller's read time, never used to order.
@@ -45,10 +54,6 @@ Property ObsInstance As %String(MAXLEN = 256) [ SqlFieldName = obs_instance ];
 Property ObsConnection As %String(MAXLEN = 1024) [ SqlFieldName = obs_connection ];
 
 Property ObsReadMs As %Integer [ SqlFieldName = obs_read_ms ];
-
-Property StmtFirst As %Integer [ SqlFieldName = stmt_first ];
-
-Property StmtLast As %Integer [ SqlFieldName = stmt_last ];
 
 Index SeqIdx On Seq [ IdKey, Unique ];
 
