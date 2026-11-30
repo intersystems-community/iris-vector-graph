@@ -41,9 +41,10 @@ def test_minus_is_unchanged():
 ])
 def test_other_sums_keep_their_form(q):
     stage = _t(q).sql.partition(")\nSELECT ")[0]
-    # 4.6.0 R300: the one CY_ARITH such a sum may hold is the branch for a row's string (ISNUMERIC 0): concatenation
+    # 4.6.0 R300: the one CY_ARITH such a sum may hold is the branch for a row's string: concatenation; 4.8.0: and for
+    # two numbers a row holds, whose own types it keeps (a stored 2 and 1.5 are 3.5; no ISNUMERIC branch rounds them)
     assert stage.count("CY_ARITH(") == stage.count("COALESCE(Graph_KG.CY_ARITH("), stage
-    assert "CY_ARITH" not in stage or "ISNUMERIC(" in stage, stage
+    assert "CY_ARITH" not in stage or "'+'" in stage, stage
 
 
 def test_a_return_sum_keeps_its_form():

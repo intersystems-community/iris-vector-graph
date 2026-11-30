@@ -77,10 +77,17 @@ def test_a_node_reads_the_rows_relationship(q):
     assert "NOT IN ('integer', 'float', 'unassigned', 'null')" in inserts[2], inserts
 
 
+def test_a_sum_of_the_relationships_own_properties_is_written_from_its_own_row():
+    # 4.8.0 (a relationship SET of a sum of its own properties; answers: tests/e2e/test_480_cs_list_plus_e2e.py): it
+    # was refused with SyntaxError, as the three below still are
+    (update,) = [s for s, _ in _stmts("MATCH ()-[r:T]->() SET r.p = r.q + 1") if s.startswith("UPDATE rdf_edges")]
+    assert "JSON_VALUE(e_oe.qualifiers, '$.q')" in update and "e_oe.%ID = rdf_edges.%ID" in update, update
+    assert "CY_ARITH(" in update and "'+'" in update, update
+
+
 @pytest.mark.parametrize(
     "q",
     [
-        "MATCH ()-[r:T]->() SET r.p = r.q + 1",
         "MATCH (n)-[r:T]->() SET r.p = n.x + 1",
         "MATCH (n)-[r:T]->() SET n.p = r.w + 1",
         "MATCH (n)-[r:T]->(m), ()-[s:T]->() SET r.p = s.q",

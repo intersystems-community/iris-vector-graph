@@ -47,7 +47,8 @@ MOVED = {
 #: What may sit at docs/ top level: reader docs and the folders that hold them. `dev/` is the one contributor
 #: folder. API_REFERENCE.md is R025's; inventory.json is generated from ADMIN_GUIDE's inventory (spec 262 T062).
 READER_TOP_LEVEL = {
-    "ADMIN_API.md", "ADMIN_GUIDE.md", "API_REFERENCE.md", "BENCHMARKS.md", "COMMUNITIES.md", "FHIR_GRAPH.md",
+    "ADMIN_API.md", "ADMIN_GUIDE.md", "API_REFERENCE.md", "BENCHMARKS.md", "COMMUNITIES.md", "CYPHER_FUNCTIONS.md",
+    "FHIR_GRAPH.md",
     "KNOWN_ISSUES.md", "SEMANTIC_LAYER.md", "inventory.json", "USER_GUIDE.md", "iris-sql-quirks.md",
     "ledger-prometheus-hook.md", "ledger-state-root.md",
     "adr", "architecture", "demos", "migration", "notebooks", "performance", "releases", "setup",

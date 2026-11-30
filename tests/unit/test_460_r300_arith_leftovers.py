@@ -56,13 +56,20 @@ def test_cy_temporal_arith_raises_type_error_for_a_string_that_is_no_duration():
     [
         "MATCH (n) WHERE n.id + 1 = 'a1' RETURN n",
         "MATCH (n) RETURN n.id + 1.5",
-        "MATCH (n) RETURN n.id + n.id",
     ],
 )
 def test_plus_over_a_stored_value_concatenates_through_cy_arith(q):
     sql = _sql(q)
     assert re.search(r"CY_ARITH\(.*?, '\+', ", sql), sql
     assert "ISNUMERIC(" in sql, sql
+
+
+def test_plus_over_two_stored_values_is_cy_arith_over_the_raw_values():
+    # 4.8.0: no ISNUMERIC branch (it added a stored 2 and 1.5 as DOUBLEs and the column rounded them to 4): CY_ARITH
+    # reads each row's own types and joins two strings (live: n.id2 + n.id2 of 'ab' answers 'abab', 2 + 1.5 answers 3.5)
+    sql = _sql("MATCH (n) RETURN n.id + n.id")
+    assert "CY_ARITH(__lv, '+', __rv)" in sql and "%EXACT(p1.val) AS __lv" in sql, sql
+    assert "ISNUMERIC(" not in sql, sql
 
 
 def test_plus_of_two_number_literals_is_sql_arithmetic():

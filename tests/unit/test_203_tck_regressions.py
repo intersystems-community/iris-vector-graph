@@ -2733,12 +2733,15 @@ class TestUnwindCreateThenLaterStages:
         assert s2.count("Graph_KG.LIST_CONCAT(") == 2, s2
         assert "||  CAST(JSON_ARRAY(b)" not in s2 and ") || CAST(JSON_ARRAY(b)" not in s2, s2
 
-    @pytest.mark.parametrize(
-        "q",
-        ["RETURN 'a' + 'b' + 'c' AS s", "WITH 'x' AS x RETURN x + 'b' + 'c' AS s"],
-    )
-    def test_chained_string_concat_still_concatenates(self, q):
-        assert "LIST_CONCAT" not in _sql(q)
+    def test_chained_string_concat_of_literals_still_concatenates(self):
+        assert "LIST_CONCAT" not in _sql("RETURN 'a' + 'b' + 'c' AS s")
+
+    def test_chained_string_concat_over_a_column_concatenates_unless_the_column_holds_a_list(self):
+        # 4.8.0: a WITH column may hold a list, so `x + 'b'` reads LIST_CONCAT for a row whose x starts with '[' and
+        # joins the strings for every other row (live: WITH 'x' AS x RETURN x + 'b' + 'c' answers 'xbc')
+        sql = _sql("WITH 'x' AS x RETURN x + 'b' + 'c' AS s")
+        assert "SUBSTRING(CAST(Stage1.x AS VARCHAR(3641144)), 1, 1) = '[' THEN" in sql, sql
+        assert "ELSE (CAST(Stage1.x AS VARCHAR(3641144)) || " in sql, sql
 
 
 class TestTypeOfStageRelationship:

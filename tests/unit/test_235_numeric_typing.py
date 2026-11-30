@@ -75,7 +75,9 @@ class TestIntegerValuedExpressionsTagged:
         assert int_tagged("MATCH (a) RETURN a.num % a.num2 AS mod") == set()
 
     def test_property_plus_property_tagged(self):
-        assert int_tagged("MATCH (a) RETURN a.num + a.num2 AS sum") == {"sum"}
+        # 4.8.0: the sum of two stored values is CY_ARITH's, read through CY_TYPED: a stored 2 and 1.5 are 3.5, which an
+        # integer-tagged column rounded to 4
+        assert int_tagged("MATCH (a) RETURN a.num + a.num2 AS sum") == set()
 
     def test_tointeger_tagged(self):
         assert int_tagged("RETURN toInteger(3.9) AS a") == {"a"}
@@ -114,7 +116,8 @@ class TestFloatValuedExpressionsTagged:
 
     def test_mixed_int_and_float_operand_is_float(self):
         assert float_tagged("RETURN 1 + 2.0 AS a") == {"a"}
-        assert float_tagged("MATCH (a) RETURN a.num + 2.0 AS s") == {"s"}
+        # 4.8.0: a stored value plus a float is CY_ARITH's too, typed by CY_TYPED (live: a stored 2 + 2.0 answers 4.0)
+        assert float_tagged("MATCH (a) RETURN a.num + 2.0 AS s") == set()
 
 
 class TestUnknownPropertyLeftUntagged:
