@@ -177,3 +177,13 @@ def test_two_clauses_are_still_sequential(engs, route):
     _run(e, "MATCH (n:CMA) SET n.a = n.b SET n.b = n.a")
     assert _abc(e) == [[2, 2, 3]]
 
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+def test_a_plus_equals_of_a_map_only_the_row_knows_is_refused_as_before_and_writes_nothing(engs, route):
+    e = engs[route]
+    _run(e, SEED)
+    # it raised AttributeError ('Variable' object has no attribute 'variable') while the snapshot looked for a property
+    with pytest.raises(SyntaxError, match="not known before the query runs"):
+        _run(e, "MATCH (n:CMA) SET n.a = 9, n += properties(n)")
+    assert _abc(e) == [[1, 2, 3]]

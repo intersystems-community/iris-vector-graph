@@ -689,7 +689,7 @@ MATCH SET n.x = coalesce(n.c, 0) + 100`, which now updates every match) and `ON 
 coalesce(n.c, 0) + 1`, which reads the property just created. The value is read from the node's own row in the
   write, as `MATCH ... SET` reads it. A relationship's own value works the same way: `MERGE (a)-[r:R]->(b) ON MATCH SET
 r.count = coalesce(r.count, 0) + 1` failed with SQLCODE -23. `SET r.k = <value that is null>` removes the key, as it
-  does on a node. `ON CREATE SET` on a relationship still also writes an edge the MERGE matched (see known issues).
+  does on a node.
 - **`UNWIND ... MERGE ... WITH m, row` writes what a loop of single rows writes.** `UNWIND $rows AS row MERGE (m:L
 {id: row.id}) WITH m, row SET m.q = row.t` failed with SQLCODE -23 ("Label 'U3' is not listed among the applicable
   tables") and wrote nothing, as did a MATCH or CREATE after the WITH and `... WITH m RETURN count(*)`. A list the
@@ -700,6 +700,51 @@ r.count = coalesce(r.count, 0) + 1` failed with SQLCODE -23. `SET r.k = <value t
   `['["f"]', '[]']`, JSON text as strings; it answers `[['f'], []]`.
 - **`reduce()` over a comprehension that lists nothing answers its start.** `reduce(s = 0, v IN [(a)-[:R]->(b) | b.x] |
 s + v)` of a node with no neighbours answered null (the sum of no rows); it answers 0.
+
+**Fixed: Cypher MERGE, SET and `+` of lists**
+
+- **`MERGE (a)-[r:R]->(b) ON CREATE SET r.count = 1` writes only a relationship the MERGE made.** On a pair already
+  joined by `R {count: 5}` it set `count` to 1, and with `ON MATCH SET r.count = r.count + 1` beside it the count never
+  grew (every run wrote 1). `ON CREATE` now writes the edges the MERGE created and `ON MATCH` the ones it found, on a
+  relationship and on a node, and an `ON MATCH SET` does not fire on an object the same MERGE created.
+- **`MERGE (m:L {id: toString(1)}) SET m.q = 2` writes `q`.** The node was made under `'1'`, but the lookup that found it
+  for the SET read the expression's text (`FunctionCall(function_name='tostring' ...)`), so `q` stayed null and the next
+  run made the node again. A key that is a computation over literals and parameters is worked out before the MERGE is
+  translated (`1 + 1`, `$p * 2`, `CASE`, `coalesce`, `toUpper`, `abs`, `ceil`, `floor`, `toInteger('7')`, `$list[0]`,
+  `{a: [1, 2]}.a[1]`), so the lookup, the create and every later clause read one value. A key over rows (`MATCH (n)
+MERGE (m:L {k: n.k + 1}) SET m.q = 2`) runs one row at a time when a SET follows. A computation IVG cannot work out
+  before the write (`size('abc')`, `sqrt(4)`) is refused by name, with the `WITH` that computes it, where it had been
+  stored under its text.
+- **`UNWIND` of a list the statement does not hold runs `MERGE ... WITH m, i SET ...` row by row.** `UNWIND range(1, $n)
+AS i MERGE (m:L {k: i}) WITH m, i SET m.q = i` failed with SQLCODE -23, and `MATCH (s:S) WITH collect(s.k) AS ks
+UNWIND ks AS i MERGE (m:L {k: i}) WITH m, i SET m.q = i * 2` wrote the node under a stringified key and left `q` null
+  (or failed with SQLCODE -119, by how many nodes were collected). Both now act like the literal list: a `range()` whose
+  bounds come from parameters, and a list a read-only `MATCH ... WITH collect(...)` returns. The loop is capped at 10,000
+  rows; a longer list raises `ValueError` naming the limit, and writes nothing. Pass the rows as a `$parameter` list, or
+  write them in batches.
+- **One `SET` clause reads the graph as it was before the clause.** `SET n.a = n.b, n.b = n.a` stored `b`'s value in both
+  (`a = 2, b = 2` of `a = 1, b = 2`); it swaps. `SET n += {a: 1, b: n.a}` read the `a` it had just written, and `SET n.a =
+5, n.b = n.a` read 5. The rule is openCypher's: a clause is one update of the graph it receives (Green et al.,
+  "Updating graph databases with Cypher", PVLDB 12(12), 2019); the openCypher TCK has no scenario for it (Set2 [2]
+  reads the same way for a removed property). It holds for property `SET`, `+=` with a map the query knows and label
+  `SET`, in `MATCH ... SET`, `MERGE ... SET`, `ON CREATE SET` and `ON MATCH SET`, on nodes and relationships. `MERGE ... ON
+CREATE SET n.c = 3, n.x = coalesce(n.c, 0) + 1` now stores `x = 1` (it read the `c` it had just written, 4).
+  Two separate `SET` clauses are still one after the other.
+- **`+` with a list on either side joins lists.** `[1,2] + 3` is `[1,2,3]`, `[1,2] + [3]` is `[1,2,3]`, `1 + [2]` is
+  `[1,2]` and null on either side is null, for stored properties, parameters, literals and WITH columns, in `RETURN`,
+  `WITH` and `SET`, on the default and the SQL route. Before: `RETURN n.l + n.m` of `[1, 2]` and 3 answered `[1, 2]`
+  (the scalar dropped), `n.l + null` the text `'[1, 2]'`, `n.l + 'a'` the text `'[1, 2]a'`, `[1] + null` `[1, null]` and
+  `null + [1]` `[null, 1]`; `MATCH (n) SET n.l = n.l + n.m` stored the number 3, and `SET n.l = n.l + [n.m]` raised
+  `TypeError: Object of type PropertyReference is not JSON serializable`. `SET` of a sum of stored values is CY_ARITH,
+  as `RETURN` reads it, so `SET n.c = n.a + n.f` of 2 and 1.5 stores 3.5, and `n.s + n.s` of strings joins them (it
+  stored 0). A list built from row values (`[n.m]`, `[0] + n.l + [n.m]`), a list parameter or a WITH column is read
+  per row ahead of the write. `size()`, `head()`, `last()`, `[x IN ... | ...]`, `UNWIND` and `=` read the list a `+`
+  builds from stored values.
+- **`RETURN n.a + n.f` keeps the float.** A stored 2 and 1.5 answered 4, a stored integer plus a stored float rounded to
+  an integer; it answers 3.5.
+- **A relationship `SET` of a sum of its own properties works.** `MATCH ()-[r:T]->() SET r.total = r.a + r.b` was
+  refused ("a relationship's value can read only its own `total`"); it adds the two, joins two strings and joins lists
+  (`SET r.l = r.l + r.m`). `*`, `-` and `/` of two properties of a relationship are still refused.
 
 ### v4.7.2 (2026-11-29)
 

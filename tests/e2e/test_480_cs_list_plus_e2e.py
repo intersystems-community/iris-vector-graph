@@ -19,7 +19,7 @@ pytestmark = [pytest.mark.e2e, *ns463.requires_namespace]
 
 CLEAN = "MATCH (n) WHERE n:CMA OR n:CMB OR n:CMC DETACH DELETE n"
 SEED = "CREATE (:CMA {k: 1, l: [1, 2], l2: [7, 8], m: 3, s: 'x', f: 1.5}), (:CMA {k: 2, m: 4})"
-PARAMS = {"x": 9, "xs": [5, 6], "str": "q"}
+PARAMS = {"x": 9, "xs": [5, 6], "str": "q", "five": "5"}
 
 
 @pytest.fixture(scope="module")
@@ -59,6 +59,13 @@ CASES = [
     ("[5] + n.l", [5, 1, 2]),
     ("n.l + 'a'", [1, 2, "a"]),
     ("'a' + n.l", ["a", 1, 2]),
+    # a string that spells a number is still a string
+    ("n.l + '5'", [1, 2, "5"]),
+    ("'5' + n.l", ["5", 1, 2]),
+    ("n.l + $five", [1, 2, "5"]),
+    ("$xs + $five", [5, 6, "5"]),
+    ("$xs + '5'", [5, 6, "5"]),
+    ("n.l + toString(n.m)", [1, 2, "3"]),
     ("n.l + [n.m + 1]", [1, 2, 4]),
     ("[0] + n.l + [n.m]", [0, 1, 2, 3]),
     # a stored list and a parameter
@@ -98,6 +105,9 @@ CASES = [
     ("n.s + 'y'", "xy"),
     ("n.s + n.s", "xx"),
     ("n.f + 1", 2.5),
+    ("n.m + n.f", 4.5),
+    ("n.f + n.m", 4.5),
+    ("n.f + n.f", 3.0),
     ("1 + 2", 3),
     # a list that was built, then read
     ("(n.l + n.m)[2]", 3),

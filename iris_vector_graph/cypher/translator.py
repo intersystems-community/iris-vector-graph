@@ -14294,6 +14294,8 @@ def _translate_set_value(expr, context, target_prop: str) -> tuple:
             (isinstance(a, ast.Literal) and isinstance(a.value, (list, dict)))
             or (isinstance(a, ast.Variable) and a.is_parameter and isinstance(context.input_params.get(a.name), (list, dict)))
             or (isinstance(a, ast.Variable) and not a.is_parameter)
+            # a string function's answer (`toString(n.m)`) beside a stored value, which may be a list: RETURN's `+`
+            or (isinstance(a, ast.FunctionCall) and _is_string_valued(a, context))
             for a in leaves
         )
         target = getattr(context, "_set_target", None)
@@ -14317,7 +14319,8 @@ def _translate_set_value(expr, context, target_prop: str) -> tuple:
                     return (
                         f"CASE WHEN {prop} IS NULL THEN NULL"
                         f" WHEN SUBSTRING(CAST({prop} AS VARCHAR(3641144)), 1, 1) = '['"
-                        f" THEN {_fn('LIST_CONCAT')}({left}, {right})"
+                        f" THEN {_fn('LIST_CONCAT')}({_string_element(e.arguments[0], left, context)}, "
+                        f"{_string_element(e.arguments[1], right, context)})"
                         f" ELSE (CAST({left} AS VARCHAR(3641144)) || CAST({right} AS VARCHAR(3641144))) END",
                         [],
                     )
@@ -15600,7 +15603,9 @@ def _snapshot_set_items(items, context) -> list:
         return list(items)
     snap, final, clean = [], [], []
     for i, item in enumerate(flat):
-        if i not in hazard:
+        if i not in hazard or not isinstance(item.expression, ast.PropertyReference):
+            # no property of its own to read ahead into (`n += properties(n)`, a `+=` of a map only the row knows, which
+            # translate_set_clause refuses by name): left as it is
             final.append(item)
             continue
         var, key = item.expression.variable, item.expression.property_name
@@ -21950,6 +21955,28 @@ def _row_list_element_arith(expr, op, left, right, context) -> Optional[str]:
     return f"CASE WHEN {cond} THEN {_fn('CY_TEMPORAL_ARITH')}({left}, '{op}', {right}) ELSE {call} END"
 
 
+def _string_element(arg, sql, context) -> str:
+    """Operand `sql` of a `+` as LIST_CONCAT must read it when the other side is a list. A string known before the query
+    runs (a literal, a parameter) is a one-element list of that string: LIST_CONCAT reads text that spells a number as the
+    number, so `n.l + '5'` of [1, 2] answered [1, 2, 5] (4.8.0). Any other operand is as it is."""
+    value = None
+    if isinstance(arg, ast.Literal):
+        value = arg.value
+    elif isinstance(arg, ast.Variable) and arg.is_parameter:
+        value = (getattr(context, "input_params", None) or {}).get(arg.name)
+    if not isinstance(value, str):
+        if _is_string_valued(arg, context) and "?" not in sql:
+            # a string function's answer (`toString(n.m)`): its one-element JSON list, null staying null
+            return f"CASE WHEN {sql} IS NULL THEN NULL ELSE JSON_ARRAY({sql}) END"
+        return sql
+    import json as _json
+
+    literal = "'" + _json.dumps([value]).replace("'", "''") + "'"
+    if "?" in sql or "SELECT" in sql.upper():
+        return f"CASE WHEN {sql} IS NULL THEN NULL ELSE {literal} END"
+    return literal
+
+
 def _expr_arith(expr, context, segment):
     op = expr.function_name[len("__arith_") :]
     if op in ("-", "*", "/", "%", "^"):
@@ -22099,7 +22126,10 @@ def _expr_arith(expr, context, segment):
         if any(_held_list_value(a, context) is not None for a in expr.arguments) and not (
             _is_fully_literal(expr.arguments[0]) and _is_fully_literal(expr.arguments[1])
         ):
-            return f"{_fn('LIST_CONCAT')}({left}, {right})"
+            return (
+                f"{_fn('LIST_CONCAT')}({_string_element(expr.arguments[0], left, context)}, "
+                f"{_string_element(expr.arguments[1], right, context)})"
+            )
         left_str = _is_str(expr.arguments[0])
         right_str = _is_str(expr.arguments[1])
         if left_str or right_str:
@@ -22115,7 +22145,8 @@ def _expr_arith(expr, context, segment):
                 return (
                     f"CASE WHEN {other_sql} IS NULL THEN NULL"
                     f" WHEN SUBSTRING(CAST({other_sql} AS VARCHAR(3641144)), 1, 1) = '['"
-                    f" THEN {_fn('LIST_CONCAT')}({left}, {right}) ELSE {joined} END"
+                    f" THEN {_fn('LIST_CONCAT')}({_string_element(expr.arguments[0], left, context)}, "
+                    f"{_string_element(expr.arguments[1], right, context)}) ELSE {joined} END"
                 )
             return joined
         left_list = _is_list(expr.arguments[0])
@@ -22214,10 +22245,10 @@ def _expr_arith(expr, context, segment):
                 f"(SELECT CASE"
                 f" WHEN __la IS NULL OR __ra IS NULL THEN NULL"
                 f" WHEN SUBSTRING(__la, 1, 1) = '[' OR SUBSTRING(__ra, 1, 1) = '['"
-                f" THEN {_fn('LIST_CONCAT')}(__la, __ra)"
+                f" THEN {_fn('LIST_CONCAT')}({_string_element(larg, '__la', context)}, "
+                f"{_string_element(rarg, '__ra', context)})"
                 f" WHEN SUBSTRING(__la, 1, 1) = 'P' OR SUBSTRING(__ra, 1, 1) = 'P'"
                 f" THEN {_fn('CY_TEMPORAL_ARITH')}(__la, '+', __ra)"
-                f" WHEN ISNUMERIC(__la) = 1 AND ISNUMERIC(__ra) = 1 THEN (CAST(__la AS DOUBLE) + CAST(__ra AS DOUBLE))"
                 f" ELSE {concat} END"
                 f" FROM (SELECT CAST({left} AS VARCHAR(3641144)) AS __la,"
                 f" CAST({right} AS VARCHAR(3641144)) AS __ra{raw_cols}) __arrc)"
@@ -33568,6 +33599,10 @@ def translate_return_clause(ret, context):
                 # 4.6.0 R311: a mathematical function answers a FLOAT (5.4.0 read sqrt(12.96) as Decimal('3.6')). Only the
                 # column: as an operand it keeps its check (its SQL answers a number for a bad argument, R308)
                 _num_t = "float"
+            if _typed and _plus_over_row_values(item.expression, context):
+                # 4.8.0: CY_TYPED reads the sum's own type (CY_ARITH adds a stored 2 and 1.5 as 3.5); the 'int' default
+                # of a bare property rounded it to 4
+                _num_t = None
             if _is_min_max_of_rel_prop(item.expression, context):
                 _num_t = None  # 4.6.0 R307: typed by the rel-prop decode; 'int' rounded min(r.w) of 0.95 to 1
             if _typed and _is_min_max_of_node_value(item.expression, context):
