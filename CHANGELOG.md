@@ -363,6 +363,20 @@ seven}` failed with SQLCODE -29 (`Stage1.node_id`).
   them as an adoption, once, and the ledger verifies `equal` after. Rows loaded `%NOINDEX` are still absent from an
   index until `BulkLoader.rebuild_all_indices()` runs, as `load_edges` documents; run it after a bulk load so an
   indexed read (a Cypher `MATCH`, a ledger commit that names one of those edges) sees them too.
+- **A ledger delete or qualifier change by statement id acts on that statement's row when statements share a tuple.**
+  Symptom: with two parallel statements (one source, predicate and target, told apart by `ekey`), deleting statement 2
+  removed the row of statement 1; the ledger recorded statement 1 as live, the table held the 2021 row, and `verify()`
+  said `diverges`. A qualifier set on statement 2 landed on statement 1's row the same way, and a detaching
+  `delete_node` over both rows closed one statement, tried to delete the node and failed on the row left behind.
+  Cause: a statement was found in the table by its tuple, which names the first row. Now the genesis binds each
+  statement to its row (a seventh value of `^IVG.Ledger("stmt", id)`), a statement id resolves to that row, a delete
+  moves the tuple index to a parallel statement that is still live, and a detaching node delete closes each row's own
+  statement. A relationship named by its tuple when the tuple holds several statements is refused
+  (`ambiguous_relationship`, "name one with stmt_id") instead of acting on the first row. The engine's `delete_edge`
+  stays a tuple-level delete (it removes every statement of the tuple), Cypher `DELETE r` removes the row `r` is bound
+  to, and `erase_graph` removes every statement of the graph; a test holds each to the rows the table holds after the
+  call. A ledger enabled before this fix has no row bound to its statements and falls back to the first row of the
+  tuple, as before (`Graph.KG.LedgerApply`, `Graph.KG.LedgerGenesis`: run `initialize_schema()` once in each namespace).
 
 **Fixed: Cypher functions and expressions**
 

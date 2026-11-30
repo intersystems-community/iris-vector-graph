@@ -60,7 +60,7 @@ ClassMethod Capture(pSeq As %Integer, pSchema As %String, ByRef pRecords, ByRef 
         Do ##class(Graph.KG.LedgerApply).Rec(.pRecords, "set_prop", "node", $ListGet(tRow, 1), tKey, "N", "S" _ $ListGet(tRow, 3), ..GraphOf($ListGet(tRow, 4)), "genesis")
     }
     // relationships: ordered by s, p, o_id, graph_id
-    Set tErr = ..Scan("SELECT s, p, o_id, graph_id, qualifiers FROM " _ pSchema _ ".rdf_edges", $ListBuild(1, 2, 3, 4), "edge")
+    Set tErr = ..Scan("SELECT s, p, o_id, graph_id, qualifiers, %ID FROM " _ pSchema _ ".rdf_edges", $ListBuild(1, 2, 3, 4), "edge")
     If tErr '= "" {
         Kill ^||IVG.GenesisScan
         Return tErr
@@ -75,7 +75,7 @@ ClassMethod Capture(pSeq As %Integer, pSchema As %String, ByRef pRecords, ByRef 
         If ..TemporalMarked($ListGet(tRow, 5)) Continue
         Set tS = $ListGet(tRow, 1), tP = $ListGet(tRow, 2), tO = $ListGet(tRow, 3), tG = $ListGet(tRow, 4)
         Set tQuals = ##class(Graph.KG.LedgerApply).ParseQuals($ListGet(tRow, 5))
-        Set tStmt = ##class(Graph.KG.LedgerApply).AllocStmt(pSeq, tS, tP, tO, tG, .pFirst, .pLast)
+        Set tStmt = ##class(Graph.KG.LedgerApply).AllocStmt(pSeq, tS, tP, tO, tG, .pFirst, .pLast, $ListGet(tRow, 6))
         Do ##class(Graph.KG.LedgerApply).Rec(.pRecords, "create_rel", "rel", tStmt, "", "N", "S" _ ##class(Graph.KG.LedgerApply).TupleJson(tS, tP, tO, tG), tG, "genesis")
         Kill tKeys
         Set tIter = tQuals.%GetIterator()

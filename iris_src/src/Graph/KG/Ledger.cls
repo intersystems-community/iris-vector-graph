@@ -5,7 +5,7 @@
 ///   ^IVG.Ledger("head") = seq            ^IVG.Ledger("stmtNext") = next statement id
 ///   ^IVG.Ledger("revById", id) = seq     ^IVG.Ledger("idBySeq", seq) = id
 ///   ^IVG.Ledger("rec", seq, ordinal) = $LB(op, entityKind, entityId, attr, priorEnc, newEnc, graph, flags)
-///   ^IVG.Ledger("stmt", stmtId) = $LB(s, p, o, graph, createdSeq, deletedSeq)
+///   ^IVG.Ledger("stmt", stmtId) = $LB(s, p, o, graph, createdSeq, deletedSeq, edgeId)  (edgeId: the rdf_edges row bound)
 ///   ^IVG.Ledger("tuple", s, p, o, graphKey) = stmtId          (live statements only)
 ///   ^IVG.Ledger("idem", key) = $LB(seq, fingerprint)
 ///   Spec 256 (Graph.KG.LedgerRedact): a redacted record is $LB("redacted", digest, flags, op, entityKind)

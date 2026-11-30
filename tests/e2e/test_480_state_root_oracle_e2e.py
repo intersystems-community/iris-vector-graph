@@ -384,11 +384,6 @@ def test_7_one_changed_byte_of_a_stored_record_names_the_revision_and_the_record
     assert w.engine.ledger.verify().chain.intact
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="finding: deleting statement 2 of two parallel statements removes the live row of statement 1 "
-    "(by tuple, the first ekey), so the store and the replay disagree; the root and chain are right, the store is not",
-)
 def test_8_deleting_one_of_two_parallel_statements_deletes_that_statement_in_the_store(world):  # noqa: F811
     w = world
     w.reset()
