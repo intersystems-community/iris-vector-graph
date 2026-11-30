@@ -6,6 +6,7 @@ what it refuses to. The live cases are tests/e2e/test_480_shacl_e2e.py.
 
 from __future__ import annotations
 
+import json
 import sys
 from unittest.mock import MagicMock, patch
 
@@ -16,6 +17,7 @@ from iris_vector_graph.ledger.changeset import Changeset
 from iris_vector_graph.ledger.client import GraphLedger, RevisionInfo, _CommitWireResult
 from iris_vector_graph.ledger.errors import (
     CouldNotValidateError,
+    LedgerError,
     LedgerNotEnabledError,
     ShapeViolationError,
     StaleHeadError,
@@ -117,7 +119,7 @@ class Rig:
         self.heads += 1
         return _info(self.head_seq)
 
-    def _send(self, cs, *, kind="changeset", via=None):
+    def _send(self, cs, *, kind="changeset", via=None, unshaped=False):
         self.sent.append((cs, kind, via))
         return _wire(self.head_seq + 1)
 
@@ -187,11 +189,32 @@ def test_the_cost_of_the_opt_in_is_one_indexed_probe_a_commit_when_no_shape_is_r
     assert LiveShapeReader  # the reader the probe belongs to
 
 
-def test_the_other_kinds_of_revision_are_never_gated():
+def test_an_adoption_is_never_gated_and_goes_by_the_system_path_alone():
     with Rig([Shape("names", PERSON_NAME)]) as r:
-        for kind in ("adoption", "genesis", "seal", "redaction"):
+        r.ledger._commit_adoption(cs_of(lambda c: c.create_node("p", ["Person"])))
+    assert r.reader.probes == 0 and r.reader.reads == 0 and [k for _, k, _ in r.sent] == ["adoption"]
+
+
+@pytest.mark.parametrize("kind", ["adoption", "genesis", "seal", "redaction", "bogus", ""])
+def test_a_caller_cannot_name_a_kind_of_revision_the_system_alone_writes(kind):
+    """FR-032 exempts the system's own revisions from the shapes; it does not let a caller call its changeset one."""
+    with Rig([Shape("names", PERSON_NAME)]) as r:
+        with pytest.raises(LedgerError, match="kind"):
             r.ledger.commit(cs_of(lambda c: c.create_node("p", ["Person"])), kind=kind)
-    assert r.reader.probes == 0 and r.reader.reads == 0 and len(r.sent) == 4
+    assert r.sent == [] and r.reader.probes == 0
+
+
+def test_the_transport_sends_an_adoption_to_its_own_entry_point_and_a_caller_changeset_to_commit():
+    eng = MagicMock()
+    eng._schema_prefix = "Graph_KG"
+    gl = GraphLedger(eng)
+    answered = json.dumps({"ok": True, "revision": {"revision_id": "r"}})
+    with patch.object(gl, "_call", return_value=answered) as call:
+        gl._send_changeset(cs_of(lambda c: c.create_node("p")), kind="adoption")
+        gl._send_changeset(cs_of(lambda c: c.create_node("p")))
+        gl._send_changeset(cs_of(lambda c: c.create_node("p")), unshaped=True)
+    assert [c.args[0] for c in call.call_args_list] == ["CommitAdoption", "Commit", "Commit"]
+    assert [json.loads(c.args[2]).get("unshaped", False) for c in call.call_args_list] == [False, False, True]
 
 
 # --------------------------------------------------------------------------- #
@@ -433,3 +456,67 @@ def test_an_unchanged_commit_records_no_shape_entry_and_raises_nothing():
     assert res.unchanged is True and res.revision.revision_id == "rev5"
     assert r.host.classMethodValue.call_count == 0, "an unchanged commit records no validation entry"
     assert r.txn.events == ["begin", "commit"]
+
+
+# --------------------------------------------------------------------------- #
+# FR-030: a shape registered between the probe and the commit
+# --------------------------------------------------------------------------- #
+
+
+def test_a_shape_registered_between_the_probe_and_the_commit_is_checked_and_a_violation_refused():
+    """The probe said no shape; a registration lands before the changeset reaches the server. The server holds the
+    head lock and knows the shape is there: it refuses the unchecked commit and the gate checks it, as it would have
+    had the probe seen the shape. The violating changeset is never recorded."""
+    shapes = [Shape("names", PERSON_NAME)]
+    with Rig() as r:  # no shape when the probe runs
+        def probe():
+            r.reader.probes += 1
+            r.reader.set = ShapeSet(tuple(shapes))  # ... a registration lands right after the answer
+            return False
+
+        r.reader.has_shapes = probe
+
+        def send(cs, *, kind="changeset", via=None, unshaped=False):
+            r.sent.append((cs, kind, via))
+            if unshaped and r.reader.set:
+                return _CommitWireResult(ok=False, revision_id=None, replayed=False, stmt_ids={},
+                                         error_code="shapes_registered", reason="a shape is registered",
+                                         raw_resp={"ok": False, "error": "shapes_registered", "reason": "a shape is registered"})
+            return _wire(6)
+
+        r.ledger._send_changeset = send
+        with pytest.raises(ShapeViolationError):
+            r.ledger.commit(cs_of(lambda c: person(c, "ada")))  # no name: breaks PERSON_NAME
+    assert [(k, s.expected_head) for s, k, _ in r.sent] == [("changeset", None)], "only the refused attempt was sent"
+    assert r.host.calls == []
+
+
+def test_a_shape_registered_between_the_probe_and_the_commit_lets_a_conforming_commit_through_recorded():
+    shapes = [Shape("names", PERSON_NAME)]
+    with Rig() as r:
+        def probe():
+            r.reader.set = ShapeSet(tuple(shapes))
+            return False
+
+        r.reader.has_shapes = probe
+
+        def send(cs, *, kind="changeset", via=None, unshaped=False):
+            r.sent.append((cs, kind, via))
+            if unshaped and r.reader.set:
+                return _CommitWireResult(ok=False, revision_id=None, replayed=False, stmt_ids={},
+                                         error_code="shapes_registered", reason="x",
+                                         raw_resp={"ok": False, "error": "shapes_registered", "reason": "x"})
+            return _wire(6)
+
+        r.ledger._send_changeset = send
+        res = r.ledger.commit(cs_of(lambda c: person(c, "ada", name="Ada")))
+    assert res.validation.shape_set_digest == ShapeSet(tuple(shapes)).digest
+    assert r.host.calls == [("Graph.KG.LedgerShapeLog", "Record", ("rev6", ShapeSet(tuple(shapes)).digest))]
+
+
+def test_with_no_shape_the_plain_commit_tells_the_server_it_was_sent_unshaped():
+    with Rig() as r:
+        sent = []
+        r.ledger._send_changeset = lambda cs, *, kind="changeset", via=None, unshaped=False: (sent.append(unshaped), _wire(6))[1]
+        r.ledger.commit(cs_of(lambda c: c.create_node("p")))
+    assert sent == [True]

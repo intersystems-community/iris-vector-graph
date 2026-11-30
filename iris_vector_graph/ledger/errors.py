@@ -276,6 +276,12 @@ class UnknownShapeError(LedgerError):
     """The ledger holds no shape of that name."""
 
 
+class ShapesRegisteredError(LedgerError):
+    """A commit sent as made with no shape registered reached a ledger where one has been registered since (spec 265
+    FR-030). Nothing was recorded; ``commit()`` checks the changeset against the shapes and sends it again, so a caller
+    of ``commit()`` does not see this."""
+
+
 # How Graph.KG.LedgerApply spells "the relationship pointed at a node that is not there".
 _MISSING_NODE_PREFIX = "node_not_found: '"
 
@@ -295,6 +301,7 @@ _WIRE_MAP = {
     "target_live": RedactionTargetLiveError,
     "redaction_in_progress": RedactionInProgressError,
     "invalid_target": InvalidRedactionTargetError,
+    "shapes_registered": ShapesRegisteredError,
 }
 
 
@@ -360,5 +367,6 @@ __all__ = [
     "ValidatorNotInstalledError",
     "ShapeMalformedError",
     "UnknownShapeError",
+    "ShapesRegisteredError",
     "from_commit_error",
 ]

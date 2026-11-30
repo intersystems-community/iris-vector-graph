@@ -58,6 +58,16 @@ ClassMethod MetaGet(pObj As %DynamicObject, pKey As %String, pDefault As %String
     Return pObj.%Get(pKey)
 }
 
+/// Whether a shape is registered in pSchema: a node labelled IvgShape in the default graph, the probe Python's
+/// LiveShapeReader.has_shapes makes (ledger/shapes.py SHAPE_LABEL).
+ClassMethod ShapesRegistered(pSchema As %String) As %Boolean
+{
+    Set tRS = ##class(Graph.KG.LedgerApply).Run("SELECT TOP 1 1 FROM " _ pSchema _ ".rdf_labels WHERE label = ? AND COALESCE(graph_id, '') = ''", "IvgShape")
+    // a probe that failed is not "no shape": Commit's catch answers it as inconsistent and nothing is recorded
+    If tRS.%SQLCODE < 0 Throw ##class(%Exception.General).%New("ShapesRegistered", tRS.%SQLCODE, , tRS.%Message)
+    Return tRS.%Next()
+}
+
 ClassMethod Err(pCode As %String, pReason As %String, pHead As %String = "", pOpIndex As %String = "") As %String
 {
     Set tObj = {}
@@ -476,11 +486,24 @@ ClassMethod SetStrict(pFlag As %Boolean) As %String
 /// head the caller may still roll back.
 ClassMethod Commit(pPayload As %String, pMetaJson As %String) As %String
 {
+    Quit ..CommitAs(pPayload, pMetaJson, 0)
+}
+
+/// The system's own adoption revision (verify(adopt=True)): the one revision kind besides a changeset that a commit
+/// writes. Commit refuses every kind but "changeset" (spec 265 FR-032 exempts the system's revisions from the shapes,
+/// not a caller's changeset that names one), so a caller cannot make its changeset an adoption by naming the kind.
+ClassMethod CommitAdoption(pPayload As %String, pMetaJson As %String) As %String
+{
+    Quit ..CommitAs(pPayload, pMetaJson, 1)
+}
+
+ClassMethod CommitAs(pPayload As %String, pMetaJson As %String, pAdoption As %Boolean) As %String
+{
     Set tResult = "", tBump = "", tOk = 0, tToken = ""
     Set tTxnLevel = $TLevel
     Try {
         TSTART
-        Set tResult = ..CommitInTxn(pPayload, pMetaJson, .tBump, .tOk, .tToken)
+        Set tResult = ..CommitInTxn(pPayload, pMetaJson, .tBump, .tOk, .tToken, pAdoption)
         Lock -^IVG.Ledger("head")
         If tOk { TCOMMIT } Else { TROLLBACK 1 }
     } Catch ex {
@@ -496,12 +519,18 @@ ClassMethod Commit(pPayload As %String, pMetaJson As %String) As %String
 
 /// Body of Commit, executed inside TSTART. Sets pOk=1 only when everything was applied
 /// and written. Returns the response JSON (success, replay, or error).
-ClassMethod CommitInTxn(pPayload As %String, pMetaJson As %String, ByRef pBump As %String, ByRef pOk As %Boolean, ByRef pToken As %String) As %String
+ClassMethod CommitInTxn(pPayload As %String, pMetaJson As %String, ByRef pBump As %String, ByRef pOk As %Boolean, ByRef pToken As %String, pAdoption As %Boolean = 0) As %String
 {
     Set pOk = 0, pBump = ""
     Set tMeta = {}.%FromJSON(pMetaJson)
     Set tSchema = ..MetaGet(tMeta, "schema", "Graph_KG")
-    Set tKind = ..MetaGet(tMeta, "kind", "changeset")
+    // The kind is the entry point's, not the caller's: Commit writes a changeset, CommitAdoption an adoption. A kind the
+    // system alone writes (genesis, seal, redaction) or one nobody does is refused, so naming one cannot skip the shapes.
+    Set tKind = $Select(pAdoption: "adoption", 1: "changeset")
+    Set tAsked = ..MetaGet(tMeta, "kind", tKind)
+    If tAsked '= tKind {
+        Return ..Err("invalid_kind", "kind '" _ tAsked _ "' cannot be committed here: this entry point writes '" _ tKind _ "' revisions (genesis, seal and redaction are written by the ledger itself)")
+    }
     Set tStaged = (..MetaGet(tMeta, "staged", 0) = 1) || (..MetaGet(tMeta, "staged", "") = "true")
     If tStaged {
         Set pToken = pPayload
@@ -563,6 +592,12 @@ ClassMethod CommitInTxn(pPayload As %String, pMetaJson As %String, ByRef pBump A
             Set pBump = "rej_stale_head"
             Return ..Err("stale_head", "expected_head " _ tExp _ " but head is " _ tHeadId, tHeadId)
         }
+    }
+
+    // Spec 265 FR-030: a commit its caller sent as made with no shape registered (meta.unshaped) is not recorded on that
+    // strength once one has been: the registration is a revision, and this is the head it moved. The caller checks it.
+    If (tKind = "changeset") && ..MetaGet(tMeta, "unshaped", 0) && ..ShapesRegistered(tSchema) {
+        Return ..Err("shapes_registered", "a shape has been registered since the commit was sent as unchecked", tHeadId)
     }
 
     // 3. size / empty (caller changesets only)

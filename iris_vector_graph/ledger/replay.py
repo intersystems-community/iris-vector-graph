@@ -1396,7 +1396,7 @@ def verify(
         from .shape_gate import adoption_note
 
         cs.source = adoption_note(ledger, entries)
-        res = ledger.commit(cs, kind="adoption")
+        res = ledger._commit_adoption(cs)
         report.adoption_revision = res.revision
     return report
 

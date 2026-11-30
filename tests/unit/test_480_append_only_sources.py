@@ -141,14 +141,14 @@ def test_the_one_python_insert_into_a_ledger_table_copies_into_an_empty_one_and_
 #: Every server method the ledger client calls, and what it does to the history.
 SERVER_CALLS = {
     # appends a revision
-    "Commit": "append", "Enable": "append (the genesis)", "Seal": "append (a seal revision)", "Redact": "redaction",
+    "Commit": "append", "CommitAdoption": "append (an adoption)", "Enable": "append (the genesis)", "Seal": "append (a seal revision)", "Redact": "redaction",
     # state, not history
     "Disable": "state", "SetStrict": "state", "RecordVerify": "counters",
     # reads
     "Anchor": "read", "Head": "read", "InProgress": "read", "Inspect": "read", "Meta": "read", "SeqOf": "read",
     "Summary": "read", "UnreadableItems": "read", "StmtForTuple": "read", "GetNKG": "read",
 }
-APPENDS = {"Commit", "Enable", "Seal", "Redact"}
+APPENDS = {"Commit", "CommitAdoption", "Enable", "Seal", "Redact"}
 
 
 def test_every_server_method_the_ledger_client_calls_is_classified_and_only_four_append():
