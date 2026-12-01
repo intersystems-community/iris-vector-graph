@@ -34087,8 +34087,9 @@ def translate_return_clause(ret, context):
                         f"ELSE {_fn('CY_TYPED')}({sql}) END AS {safe}"
                     )
                 context.typed_value_aliases.append(safe)
-            elif _typed or _arith_col:
+            elif (_typed or _arith_col) and not (_reads_unwound_json_value(item.expression, context) and not _typed_elem):
                 # R218: read as the type it is stored with, under any driver; GROUP BY below keeps the plain `sql`
+                # (an unwound element of a list a row holds, or arithmetic over one, reads through CY_JSON_TYPED below: R310)
                 context.select_items.append(f"{_fn('CY_TYPED')}({sql}) AS {safe}")
                 context.typed_value_aliases.append(safe)
             elif not _typed_elem and _unwound_known_text(item.expression, sql, context) is not None:
