@@ -110,8 +110,8 @@ def test_a_map_projection_of_every_property(engs, route):
         [{"k": "a", "name": "x", "n": 3, "extra": "e"}]
     ]
     assert _run(e, "MATCH (n:PF {k: 'a'}) RETURN n {.*, n: 99}") == [[{"k": "a", "name": "x", "n": 99}]]
-    # a node with one property: the star adds that one key and no stray comma
-    assert _run(e, "MATCH (n:PF {k: 'b'}) RETURN n {.*, k: 1}") == [[{"k": "b", "k": 1}]]
+    # a node with one property: the star adds that one key and no stray comma, and the explicit key wins
+    assert _run(e, "MATCH (n:PF {k: 'b'}) RETURN n {.*, k: 1}") == [[{"k": 1}]]
     assert _run(e, "MATCH (n:PF {k: 'a'}) WITH n {.*} AS m RETURN m.name") == [["x"]]
 
 
