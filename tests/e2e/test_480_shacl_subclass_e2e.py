@@ -9,8 +9,9 @@ after each case). The rows these cases own are the class nodes and imported inst
 
 The hierarchy is Technician < IndividualContributor < Employee < Person, loaded with import_rdf: rdfs:subClassOf edges
 between nodes named by the class IRIs. The shape says an Employee has a badge. The answers are written by hand from
-what each case built. The cases marked xfail(strict=True) state what the release branch answered before the fix
-(e32c6652): a subclass instance named in node_ids, or written by a commit, was not checked.
+what each case built. Before the fix (release-4.8.0 at e32c6652) a3, a5, b1 and c2 failed and were committed first as
+xfail(strict=True): a subclass instance named in node_ids, or written by a commit, was not checked. The rest passed then
+and pass now; d1 is a documented limit (docs/KNOWN_ISSUES.md).
 """
 
 from __future__ import annotations
@@ -69,21 +70,21 @@ def w(world):  # noqa: F811
     _reset(world)
 
 
-def _delete_owned(world):
-    s = world.schema
+def _delete_owned(wd):
+    s = wd.schema
     for table, cols in (("rdf_edges", ("s", "o_id")), ("rdf_props", ("s",)), ("rdf_labels", ("s",)), ("nodes", ("node_id",))):
         where = " OR ".join(f"{c} LIKE ?" for c in cols for _ in OWNED)
-        world.sql(f"DELETE FROM {s}.{table} WHERE {where}", [p for _ in cols for p in OWNED])
-    world.conn.commit()
+        wd.sql(f"DELETE FROM {s}.{table} WHERE {where}", [p for _ in cols for p in OWNED])
+    wd.conn.commit()
 
 
-def _reset(world):
-    world.native.classMethodValue("Graph.KG.Ledger", "PurgeAll")
-    world.engine.ledger._refresh_guard()
-    _delete_owned(world)
-    world.native.classMethodValue("Graph.KG.LedgerShapeLog", "Clear")
-    world.engine.ledger.shape_scope_limit = 20_000
-    world.reset()  # the ledger purged again, the v472 ids wiped, and the namespace checked empty
+def _reset(wd):
+    wd.native.classMethodValue("Graph.KG.Ledger", "PurgeAll")
+    wd.engine.ledger._refresh_guard()
+    _delete_owned(wd)
+    wd.native.classMethodValue("Graph.KG.LedgerShapeLog", "Clear")
+    wd.engine.ledger.shape_scope_limit = 20_000
+    wd.reset()  # the ledger purged again, the v472 ids wiped, and the namespace checked empty
 
 
 def _import(w, tmp_path, ttl, name="h.ttl"):
@@ -151,7 +152,6 @@ def test_a2_validating_the_whole_graph_finds_the_labelled_technician_without_a_b
     assert [v.path for v in rep.violations] == ["urn:ivg:prop/badge"]
 
 
-@pytest.mark.xfail(strict=True, reason="before the fix: node_ids left the class nodes' subClassOf edges out")
 def test_a3_validating_node_ids_finds_the_labelled_technician_without_a_badge(w, tmp_path):
     _import(w, tmp_path, HIERARCHY_TTL)
     w.engine.create_node(f"{P}t1", labels=[TECH])
@@ -166,7 +166,6 @@ def test_a4_validating_node_ids_of_conforming_technicians_conforms(w, tmp_path):
     assert w.engine.validate_shacl(EMPLOYEE_BADGE, node_ids=[f"{P}t2"]).conforms
 
 
-@pytest.mark.xfail(strict=True, reason="before the fix: node_ids left the class nodes' subClassOf edges out")
 def test_a5_a_short_label_meets_a_hierarchy_named_by_urn_ivg_iris(w, tmp_path):
     _import(w, tmp_path, SHORT_HIERARCHY_TTL)
     w.engine.create_node(f"{P}t1", labels=["Technician"])
@@ -193,7 +192,6 @@ def _ledger_with_shape(w, tmp_path, ttl=HIERARCHY_TTL):
     return led
 
 
-@pytest.mark.xfail(strict=True, reason="before the fix: the gate never read the hierarchy, the commit was accepted")
 def test_b1_a_commit_creating_a_technician_without_a_badge_is_rejected_and_nothing_is_written(w, tmp_path):
     _ledger_with_shape(w, tmp_path)
     before = _snapshot(w)
@@ -230,7 +228,6 @@ def test_c1_imported_type_edges_whole_graph_finds_t1(w, tmp_path):
     assert _focus(w.engine.validate_shacl(EMPLOYEE_BADGE)) == [EX + "t1"]
 
 
-@pytest.mark.xfail(strict=True, reason="before the fix: node_ids left the class nodes' subClassOf edges out")
 def test_c2_imported_type_edges_node_ids_finds_t1(w, tmp_path):
     _import(w, tmp_path, HIERARCHY_TTL)
     _import(w, tmp_path, INSTANCES_TTL, "i.ttl")

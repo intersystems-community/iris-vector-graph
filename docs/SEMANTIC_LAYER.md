@@ -199,6 +199,35 @@ engine.validate_shacl(shapes, node_ids=["crizotinib"]).conforms
 # → True
 ```
 
+### A shape on a class applies to its subclasses
+
+SHACL counts a node as an instance of a class when it is typed with the class or with a subclass of it, following
+`rdfs:subClassOf` edges up as many steps as there are (`sh:targetClass` and `sh:class` alike). IVG reads the hierarchy
+from the graph itself: the `rdfs:subClassOf` edges between class nodes, which is what `import_rdf` writes for an
+ontology file. No inference runs; the edges are given to the validator with the data. With `node_ids`, the
+`rdfs:subClassOf` edges of every graph are read as well (one indexed read), so a shape on `Employee` checks a node
+typed `Technician` when `Technician rdfs:subClassOf IndividualContributor` and
+`IndividualContributor rdfs:subClassOf Employee` are in the graph. Every graph's hierarchy applies to every node,
+because `validate_shacl` checks the rows of every graph together. Over 10,000 `rdfs:subClassOf` edges a call with
+`node_ids` raises `CouldNotValidateError` (`reason="hierarchy_too_large"`) and validates nothing, rather than check
+with part of the hierarchy. `rdfs:subPropertyOf` is not read: SHACL paths do not follow it.
+
+A label and a class node agree when they name the same IRI. By the rule above, a label that is an absolute IRI
+(`http://example.org/Technician`) is used as it is, and a short label (`Technician`) is `urn:ivg:Technician`. A class
+loaded with `import_rdf` is a node named by its IRI. So:
+
+- label `http://example.org/Technician` with `ex:Technician rdfs:subClassOf ex:Employee` imported: the hierarchy
+  applies, and the shape names `ex:Employee`;
+- label `Technician` with `<urn:ivg:Technician> rdfs:subClassOf <urn:ivg:Employee>` imported: the hierarchy
+  applies, and the shape names `<urn:ivg:Employee>`;
+- label `Technician` with `ex:Technician rdfs:subClassOf ex:Employee`: the hierarchy does not apply, because
+  `urn:ivg:Technician` is not `http://example.org/Technician`. Use full IRIs for labels when the ontology has its own
+  namespace.
+
+A node typed by an `rdf:type` edge (as `import_rdf` writes it) is matched the same way.
+`materialize_inference("rdfs")` reads only `rdf:type` edges, not labels, so it adds no type to a labelled node; the
+shapes do not need it to.
+
 A pattern for an ingestion step that refuses bad data (IVG has no FHIR bundle importer; `load_bundle` is yours and
 returns the node IDs it wrote):
 

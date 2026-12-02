@@ -283,6 +283,8 @@ class GraphLedger:
         self._hooks: List[Callable[[Dict[str, Any]], None]] = []
         #: Most nodes the shape gate reads for one commit; over it the commit is refused (could not validate).
         self.shape_scope_limit: int = 20_000
+        #: Most rdfs:subClassOf edges the shape gate reads as the class hierarchy; over it the commit is refused.
+        self.shape_hierarchy_limit: int = 10_000
 
     # -- transport -------------------------------------------------------------
 

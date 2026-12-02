@@ -4,6 +4,21 @@
 
 ### Unreleased
 
+**Fixed: a SHACL shape on a class did not check the nodes of its subclasses (4.8.0 gate)**
+
+- **`validate_shacl(shapes, node_ids=...)` and the ledger's commit-time shape gate follow `rdfs:subClassOf`.** SHACL
+  targets a class's instances through `rdf:type/rdfs:subClassOf*`, and the validator runs without inference, so it
+  follows the hierarchy only when the hierarchy is in the data it checks. Both read part of the graph (the nodes named,
+  or the nodes a changeset reaches) and left the class nodes' `rdfs:subClassOf` edges out: a node labelled
+  `Technician` passed a shape on `Employee` when the graph said a `Technician` is an `Employee`, and the gate accepted
+  a commit that created one without the required property. `sh:class` had the same gap, and the gate refused a
+  relationship to a labelled subclass instance that conforms. The `rdfs:subClassOf` edges of every graph are now read
+  once per check (one indexed read, only when a shape uses `sh:targetClass` or `sh:class`) and put in the data the
+  validator checks. Over 10,000 such edges the check raises `CouldNotValidateError` with the new reason
+  `hierarchy_too_large` instead of checking with part of the hierarchy (`ledger.shape_hierarchy_limit` sets the
+  gate's limit). `validate_shacl` without `node_ids` already read the whole graph and is unchanged. A commit that
+  adds an `rdfs:subClassOf` edge is still checked only on the entities it reaches (Known issues).
+
 **Fixed: `BulkLoader.rebuild_all_indices()` in a schema other than `Graph_KG`**
 
 - **It rebuilt the indexes of `Graph.KG.*` whatever the loader's schema.** In a namespace whose IVG Schema is `RAG` (or

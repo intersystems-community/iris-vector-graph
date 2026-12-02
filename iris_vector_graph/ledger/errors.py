@@ -251,7 +251,7 @@ class CouldNotValidateError(LedgerError):
     recorded. Not a violation: "could not look" is never "conforms" (story 2).
 
     ``reason`` is one of ``validator_not_installed``, ``validator_error``, ``malformed_shape``, ``unreadable``,
-    ``scope_too_large``, ``read_failed``, ``unresolved_reference``. ``items`` names what the check needed and could not
+    ``scope_too_large``, ``hierarchy_too_large``, ``read_failed``, ``unresolved_reference``. ``items`` names what the check needed and could not
     get (for ``unreadable``, the ``(kind, id, attr)`` triples ``ledger.unreadable_items()`` gives).
     """
 

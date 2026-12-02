@@ -1512,6 +1512,13 @@ except ShapeViolationError as e:
   that a later operation of the same changeset repairs is not one: only the end state is checked, and `operation_index`
   on a violation is the last operation of the changeset that named its focus (else one that named an entity tied to it). A violation of severity `Warning` or `Info` does not
   refuse; it comes back in `result.validation.warnings`.
+- **Subclasses.** When a shape uses `sh:targetClass` or `sh:class`, the `rdfs:subClassOf` edges of every graph are
+  read with the scope (one indexed read), so a shape on `Employee` checks a node labelled `Technician` when the graph
+  says `Technician` is a subclass of `Employee`, however many steps away. The changeset's own operations on those
+  edges are applied first. Labels and class nodes meet by IRI (see
+  [A shape on a class applies to its subclasses](SEMANTIC_LAYER.md#a-shape-on-a-class-applies-to-its-subclasses)).
+  A changeset that adds an `rdfs:subClassOf` edge is checked on the entities it reaches, not on every node of the
+  class it moves (see [Known issues](KNOWN_ISSUES.md)).
 - **The shape set recorded with a commit.** A commit that was checked records the digest of the set it was checked
   against: `ledger.validated_against(revision_id)` returns it, or `None` for a revision made with no shape in force and
   for the system's own revisions. The digest is written in the commit's transaction, and the commit is pinned to the
@@ -1524,8 +1531,9 @@ except ShapeViolationError as e:
   `ShapeViolationError`, never a pass), with a `reason`: `validator_not_installed`, `read_failed` (the live tables
   or the registered shapes could not be read), `malformed_shape` (the validator cannot load a shape), `validator_error`
   (the validator failed for another reason), `scope_too_large` (more than `ledger.shape_scope_limit` nodes, 20,000 by
-  default, would have to be read), `unresolved_reference` (a relationship named only by a statement id, which the
-  gate cannot resolve) or `unreadable`. The last is the ledger's own "could not look" (see `mark_*_unreadable`
+  default, would have to be read), `hierarchy_too_large` (more than `ledger.shape_hierarchy_limit` `rdfs:subClassOf`
+  edges, 10,000 by default, for a shape that follows classes), `unresolved_reference` (a relationship named only by
+  a statement id, which the gate cannot resolve) or `unreadable`. The last is the ledger's own "could not look" (see `mark_*_unreadable`
   above): a shape that needs an item recorded as unreadable cannot be shown satisfied, so a commit that depends on
   it is refused naming the item (`e.items`), unless the shape was registered with `allow_unreadable=True`, which
   says an unreadable item counts as satisfying that shape. The allowance is part of the shape's record and of its

@@ -11,8 +11,12 @@ that answers the statements it sends. The answers are written by hand from the h
 Technician is a subclass of IndividualContributor, which is a subclass of Employee, which is a subclass of Person. The
 live cases are tests/e2e/test_480_shacl_subclass_e2e.py.
 
-The cases marked ``xfail(strict=True)`` state what 4.8.0's release branch answered before the fix (e32c6652): a
-subclass instance was not checked.
+Before the fix (release-4.8.0 at e32c6652) these failed, and were committed first as ``xfail(strict=True)``: every
+``test_gate_*`` case that needs more of the hierarchy than the changeset's own scope reaches (a labelled instance; an
+``rdf:type`` edge three steps below the shape; ``sh:class`` to a labelled node, which was rejected though it conforms;
+the limit; the single read), and ``test_validate_node_ids_keeps_the_hierarchy``, its named-graph case and its limit.
+The rest passed then and pass now: the whole-graph validation already held the hierarchy, a two-step ``rdf:type`` edge
+was already in the gate's projection, and limit (d) is what the gate does on both sides of the fix.
 """
 
 from __future__ import annotations
@@ -79,7 +83,7 @@ def cs(build):
 
 
 class HierarchyWorld(World):
-    """``World`` with the class nodes and their edges, and the hierarchy read the fixed gate makes."""
+    """``World`` with a node for each end of its edges (the class nodes)."""
 
     def __init__(self, nodes=None, edges=()):
         nodes = dict(nodes or {})
@@ -88,17 +92,12 @@ class HierarchyWorld(World):
                 nodes.setdefault(n, {})
         super().__init__(nodes, edges)
 
-    def class_hierarchy(self, limit):
-        self.reads.append(("hierarchy", limit))
-        return [e for e in self.edges if e.p == SUB][: limit + 1]
-
 
 # --------------------------------------------------------------------------- #
 # the commit gate, a node typed by a label
 # --------------------------------------------------------------------------- #
 
 
-@pytest.mark.xfail(strict=True, reason="before the fix: the gate never read the hierarchy, a Technician was no Employee")
 def test_gate_a_labelled_technician_without_the_badge_breaks_the_employee_shape():
     w = HierarchyWorld(edges=HIERARCHY)
     rep = check_changeset(cs(lambda c: c.create_node("t1", [TECH])), shapes(("emp", EMPLOYEE_BADGE)), w)
@@ -113,7 +112,6 @@ def test_gate_a_labelled_technician_with_the_badge_conforms():
     assert rep.conforms and rep.violations == []
 
 
-@pytest.mark.xfail(strict=True, reason="before the fix: three steps up the hierarchy were never read")
 def test_gate_the_shape_reaches_three_steps_up():
     w = HierarchyWorld(edges=HIERARCHY)
     rep = check_changeset(cs(lambda c: c.create_node("t1", [TECH])), shapes(("person", PERSON_BADGE)), w)
@@ -126,7 +124,6 @@ def test_gate_a_node_of_an_unrelated_class_is_not_targeted():
     assert rep.conforms
 
 
-@pytest.mark.xfail(strict=True, reason="before the fix: a short label never met the hierarchy")
 def test_gate_a_short_label_meets_a_hierarchy_named_by_urn_ivg_iris():
     # the label `Technician` is exported as <urn:ivg:Technician>; a hierarchy whose classes are named that way applies
     edges = [EdgeRow("urn:ivg:Technician", SUB, "urn:ivg:IndividualContributor"),
@@ -143,7 +140,6 @@ def test_gate_a_short_label_does_not_meet_a_hierarchy_in_another_namespace():
     assert rep.conforms
 
 
-@pytest.mark.xfail(strict=True, reason="before the fix: sh:class did not follow the hierarchy for a labelled target")
 def test_gate_sh_class_follows_the_hierarchy():
     w = HierarchyWorld(nodes={"boss": {"labels": {TECH}}}, edges=HIERARCHY)
     ok = check_changeset(cs(lambda c: c.create_relationship("x", EX + "manager", "boss")), shapes(("m", MANAGER_IS_EMPLOYEE)), w)
@@ -153,7 +149,6 @@ def test_gate_sh_class_follows_the_hierarchy():
     assert [(v.focus, v.value) for v in bad.violations] == [("x", "boss")]
 
 
-@pytest.mark.xfail(strict=True, reason="before the fix: the hierarchy was not read, whichever graph holds it")
 def test_gate_a_hierarchy_in_a_named_graph_applies_as_the_gate_reads_every_graph_together():
     w = HierarchyWorld(edges=[EdgeRow(TECH, SUB, IC, "ontology"), EdgeRow(IC, SUB, EMP, "ontology")])
     rep = check_changeset(cs(lambda c: c.create_node("t1", [TECH])), shapes(("emp", EMPLOYEE_BADGE)), w)
@@ -171,7 +166,6 @@ def test_gate_a_changeset_that_removes_the_subclass_edge_frees_the_node_from_the
     assert rep.conforms
 
 
-@pytest.mark.xfail(strict=True, reason="before the fix: there was no hierarchy read and so no limit on it")
 def test_gate_a_hierarchy_over_the_limit_is_could_not_validate_never_a_partial_check():
     w = HierarchyWorld(edges=HIERARCHY)
     with pytest.raises(CouldNotValidateError) as e:
@@ -184,16 +178,15 @@ def test_gate_a_hierarchy_over_the_limit_is_could_not_validate_never_a_partial_c
 def test_gate_shapes_without_a_class_never_read_the_hierarchy():
     w = HierarchyWorld(edges=HIERARCHY)
     check_changeset(cs(lambda c: c.create_relationship("a", EX + "knows", "b")), shapes(("k", NAMED_THING)), w)
-    assert not [r for r in w.reads if r[0] == "hierarchy"]
+    assert w.hierarchy_limits == []
 
 
-@pytest.mark.xfail(strict=True, reason="before the fix: the hierarchy was not read at all")
 def test_gate_reads_the_hierarchy_once_per_check_even_when_it_validates_twice():
     # a violation on a tied node makes the gate validate the state before the changeset as well
     w = HierarchyWorld(nodes={"t1": {"labels": {TECH}, "props": {"badge": "B"}}},
                        edges=HIERARCHY + [EdgeRow("t1", EX + "worksAt", "site")])
     check_changeset(cs(lambda c: c.remove_property("t1", "badge")), shapes(("emp", EMPLOYEE_BADGE)), w)
-    assert [r for r in w.reads if r[0] == "hierarchy"] == [("hierarchy", 10_000)]
+    assert w.hierarchy_limits == [10_000]
 
 
 # --------------------------------------------------------------------------- #
@@ -214,7 +207,6 @@ def test_gate_an_rdf_type_edge_two_steps_below_the_shape_was_already_checked():
     assert [v.focus for v in rep.violations] == ["t1"]
 
 
-@pytest.mark.xfail(strict=True, reason="before the fix: the third step up was outside the projection")
 def test_gate_an_rdf_type_edge_three_steps_below_the_shape():
     w = HierarchyWorld(edges=HIERARCHY)
 
@@ -244,6 +236,15 @@ def test_limit_a_new_subclass_edge_rejects_an_instance_typed_by_an_edge_to_that_
     w = HierarchyWorld(nodes={"c1": {}}, edges=HIERARCHY + [EdgeRow("c1", TYPE, EX + "Contractor")])
     rep = check_changeset(cs(lambda c: c.create_relationship(EX + "Contractor", SUB, EMP)), shapes(("emp", EMPLOYEE_BADGE)), w)
     assert [v.focus for v in rep.violations] == ["c1"]
+
+
+def test_limit_an_instance_typed_by_an_edge_to_a_subclass_of_the_moved_class_is_not_checked():
+    # x -rdf:type-> SubContractor -subClassOf-> Contractor: x is two relationships from the class node the changeset
+    # names, read for its labels and values only, never a focus of the check (documented)
+    sub_c = EX + "SubContractor"
+    w = HierarchyWorld(nodes={"x": {}}, edges=HIERARCHY + [EdgeRow(sub_c, SUB, EX + "Contractor"), EdgeRow("x", TYPE, sub_c)])
+    rep = check_changeset(cs(lambda c: c.create_relationship(EX + "Contractor", SUB, EMP)), shapes(("emp", EMPLOYEE_BADGE)), w)
+    assert rep.conforms
 
 
 # --------------------------------------------------------------------------- #
@@ -321,14 +322,12 @@ def test_validate_the_whole_graph_already_held_the_hierarchy():
     assert [(v.focus_node, v.path) for v in rep.violations] == [("urn:ivg:t1", "urn:ivg:prop/badge")]
 
 
-@pytest.mark.xfail(strict=True, reason="before the fix: node_ids left the class nodes' edges out of the data graph")
 def test_validate_node_ids_keeps_the_hierarchy():
     conn = FakeConn(labels=[("t1", TECH, ""), ("t2", TECH, "")], props=[("t2", "badge", "B2", "")], edges=HIER_ROWS)
     rep = engine_on(conn).validate_shacl(EMPLOYEE_BADGE, node_ids=["t1", "t2"])
     assert [v.focus_node for v in rep.violations] == ["urn:ivg:t1"]
 
 
-@pytest.mark.xfail(strict=True, reason="before the fix: a hierarchy in a named graph was outside node_ids' read")
 def test_validate_node_ids_a_hierarchy_in_a_named_graph_applies_as_every_graph_is_validated_together():
     conn = FakeConn(labels=[("t1", TECH, "")], edges=[(TECH, SUB, IC, "onto"), (IC, SUB, EMP, "onto")])
     rep = engine_on(conn).validate_shacl(EMPLOYEE_BADGE, node_ids=["t1"])
@@ -340,7 +339,6 @@ def test_validate_node_ids_with_the_badge_conforms():
     assert engine_on(conn).validate_shacl(EMPLOYEE_BADGE, node_ids=["t1"]).conforms
 
 
-@pytest.mark.xfail(strict=True, reason="before the fix: no hierarchy read, no limit")
 def test_validate_node_ids_a_hierarchy_over_the_limit_is_could_not_validate(monkeypatch):
     from iris_vector_graph._engine import _rdf_utils
 
@@ -351,7 +349,40 @@ def test_validate_node_ids_a_hierarchy_over_the_limit_is_could_not_validate(monk
     assert e.value.reason == "hierarchy_too_large" and "more than 2 rdfs:subClassOf edges" in str(e.value)
 
 
+def test_validate_node_ids_sends_one_hierarchy_read():
+    conn = FakeConn(labels=[("t1", TECH, "")], edges=HIER_ROWS)
+    engine_on(conn).validate_shacl(EMPLOYEE_BADGE, node_ids=["t1"])
+    assert [s for s in conn.log if "WHERE p = ?" in s] == [
+        "SELECT TOP 10001 s, o_id, graph_id FROM Graph_KG.rdf_edges WHERE p = ?"]
+
+
 def test_validate_the_whole_graph_sends_no_hierarchy_read():
     conn = FakeConn(labels=[("t1", TECH, "")], edges=HIER_ROWS)
     engine_on(conn).validate_shacl(EMPLOYEE_BADGE)
     assert not [s for s in conn.log if "WHERE p = ?" in s]
+
+
+def test_gate_a_hierarchy_read_that_fails_is_could_not_validate():
+    class Broken(HierarchyWorld):
+        def class_hierarchy(self, limit):
+            raise RuntimeError("connection lost")
+
+    with pytest.raises(CouldNotValidateError) as e:
+        check_changeset(cs(lambda c: c.create_node("t1", [TECH], {"badge": "B"})), shapes(("emp", EMPLOYEE_BADGE)),
+                        Broken(edges=HIERARCHY))
+    assert e.value.reason == "read_failed" and "connection lost" in str(e.value)
+
+
+def test_gate_the_commit_path_uses_the_ledgers_hierarchy_limit_and_sends_nothing_over_it():
+    from iris_vector_graph.ledger.errors import ShapeViolationError
+    from tests.unit.test_480_shapes_gate import Rig
+
+    with Rig([Shape("emp", EMPLOYEE_BADGE)], world=HierarchyWorld(edges=HIERARCHY)) as r:
+        r.ledger.shape_hierarchy_limit = 2
+        with pytest.raises(CouldNotValidateError) as e:
+            r.ledger.commit(cs(lambda c: c.create_node("t1", [TECH], {"badge": "B"})))
+        assert e.value.reason == "hierarchy_too_large" and r.sent == []
+        r.ledger.shape_hierarchy_limit = 3  # the whole hierarchy: the check runs and finds the violation
+        with pytest.raises(ShapeViolationError):
+            r.ledger.commit(cs(lambda c: c.create_node("t2", [TECH])))
+        assert r.sent == []

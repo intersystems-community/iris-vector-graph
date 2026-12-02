@@ -449,6 +449,20 @@ engine.execute_cypher("MATCH (x {node_id: 'lt1'}) RETURN x.p, x.n").rows
 # → [('p', '30')]
 ```
 
+### A commit that adds an `rdfs:subClassOf` edge is not checked against the nodes it brings under a shape
+
+- **Symptom:** with a shape on `Employee` registered on the ledger, a commit that adds
+  `Contractor rdfs:subClassOf Employee` is accepted even when nodes labelled `Contractor` lack what the shape asks
+  for. The shape gate checks the entities a changeset reaches: here the two class nodes and the nodes one
+  relationship from them. A node labelled `Contractor` has no relationship to the class node, so it is not checked. A
+  node typed by an `rdf:type` edge to `Contractor` is one relationship away, and the commit is refused for it; a node
+  typed with a subclass of `Contractor` is two away, and is not checked.
+- **Versions:** 4.8.0 (the shape gate is new in 4.8.0).
+- **Workaround:** after changing the class hierarchy, run `engine.validate_shacl(shapes)` over the whole graph, which
+  checks every node, and repair what it reports.
+- **Check:** `engine.validate_shacl(shapes).violations` after the commit lists the nodes the new edge put under the
+  shape.
+
 ### A stored string that spells a boolean, a list or a map reads as one, and `"\u0000"` as the empty string
 
 - **Symptom:** a property holding the string `'true'` or `'false'` reads back as the boolean `True` or `False`, one

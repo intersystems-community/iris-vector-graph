@@ -14,7 +14,9 @@ How a commit is checked
    relationships are not read.
 3. **Projection.** Those entities are read from the tables into memory (labels, properties, relationships, as the RDF
    export maps them), the changeset's operations are applied to the copy, and the validator checks the copy. Nothing
-   is written.
+   is written. When a shape follows the class hierarchy (``sh:targetClass``, ``sh:class``), the ``rdfs:subClassOf``
+   edges of every graph are read into the copy too, so a shape on a class applies to the nodes of its subclasses; a
+   changeset that adds or deletes one of them is applied to it like any edge.
 4. **What rejects.** A violation (severity ``sh:Violation``; a warning or an info result is reported and never rejects)
    on a touched entity rejects. A violation on a tied entity rejects only when it is new: the same constraint of the
    same shape on the same entity and value was not violated before the changeset, so existing violations on entities a
@@ -26,8 +28,9 @@ How a commit is checked
 that named an entity tied to it. It is ``None`` when no operation can be named.
 
 What it cannot check is an error, never a pass (FR-031, story 2): a validator that is not installed, a shape that does
-not load, a read that fails, a scope over the limit, a relationship named by statement id, an item the shapes need that
-is recorded as unreadable: each is :class:`~iris_vector_graph.ledger.errors.CouldNotValidateError` with a ``reason``.
+not load, a read that fails, a scope or a class hierarchy over its limit, a relationship named by statement id, an
+item the shapes need that is recorded as unreadable: each is
+:class:`~iris_vector_graph.ledger.errors.CouldNotValidateError` with a ``reason``.
 """
 
 from __future__ import annotations
@@ -189,6 +192,13 @@ class LiveScopeReader:
             for s, label in self._rows(f"SELECT s, label FROM {self._schema}.rdf_labels WHERE s IN ({marks})", list(chunk)):
                 out.setdefault(str(s), set()).add(str(label))
         return out
+
+    def class_hierarchy(self, limit: int) -> List[EdgeRow]:
+        """The ``rdfs:subClassOf`` edges of every graph, at most ``limit + 1`` (one over says the hierarchy is)."""
+        from iris_vector_graph._engine._rdf_utils import RDFS_SUBCLASSOF, read_class_hierarchy
+
+        rows = read_class_hierarchy(self._conn, self._schema, limit)
+        return [EdgeRow(s, RDFS_SUBCLASSOF, o, _g(g)) for s, o, g in rows]
 
     def props(self, ids: Iterable[str]) -> Dict[str, Dict[str, str]]:
         out: Dict[str, Dict[str, str]] = {}
@@ -377,6 +387,39 @@ def load_scope(reader, touched: Set[str], limit: int) -> Tuple[Projection, Set[s
     for e in edges.values():
         proj.edges[e.key] = dict(e.quals)
     return proj, set(touched), tied
+
+
+#: The IRIs that make a shape depend on the class hierarchy: a class target, an implicit class target (a shape that is
+#: also a class) and ``sh:class`` all follow ``rdf:type/rdfs:subClassOf*``.
+_CLASS_TERMS = frozenset({
+    SH + "targetClass",
+    SH + "class",
+    "http://www.w3.org/2000/01/rdf-schema#Class",
+    "http://www.w3.org/2002/07/owl#Class",
+})
+
+
+def needs_hierarchy(parsed: "_Parsed") -> bool:
+    """Does any shape of the set follow the class hierarchy? Only then is it read."""
+    return any(terms & _CLASS_TERMS for terms in parsed.terms.values())
+
+
+def add_hierarchy(proj: Projection, reader, limit: int) -> None:
+    """Put the graph's ``rdfs:subClassOf`` edges (every graph, as the rest of the scope is read) into ``proj``, before
+    the changeset is applied, so an operation on one of them is applied to it like any edge. Over ``limit`` edges is
+    ``CouldNotValidateError(hierarchy_too_large)``; a read that fails is ``read_failed``."""
+    from iris_vector_graph._engine._rdf_utils import hierarchy_too_large
+
+    try:
+        rows = reader.class_hierarchy(limit)
+    except Exception as e:
+        raise CouldNotValidateError(
+            f"could not read the class hierarchy ({type(e).__name__}: {e}); nothing was recorded", reason="read_failed"
+        ) from e
+    if len(rows) > limit:
+        raise hierarchy_too_large(limit, "nothing was recorded")
+    for edge in rows:
+        proj.edges.setdefault(edge.key, dict(edge.quals))
 
 
 def _too_large(n: int, limit: int) -> CouldNotValidateError:
@@ -652,6 +695,7 @@ def check_changeset(
     scope_limit: int = DEFAULT_SCOPE_LIMIT,
     unreadable: Iterable[Dict[str, Any]] = (),
     extra_touched: Iterable[str] = (),
+    hierarchy_limit: Optional[int] = None,
 ) -> CommitReport:
     """Check ``changeset`` against ``shape_set`` on the graph ``reader`` reads, without writing anything.
     ``extra_touched`` names entities to hold to the shapes besides the ones the changeset names (an adoption, which
@@ -659,7 +703,13 @@ def check_changeset(
 
     ``unreadable`` is the ledger's list of items recorded as unreadable (``ledger.unreadable_items()``). Returns the
     :class:`CommitReport`; the caller raises :class:`ShapeViolationError` when it does not conform. Anything that stops
-    the check is :class:`CouldNotValidateError`, which is also what an unreadable item a shape needs is."""
+    the check is :class:`CouldNotValidateError`, which is also what an unreadable item a shape needs is.
+
+    When a shape follows the class hierarchy (a class target or ``sh:class``), the graph's ``rdfs:subClassOf`` edges
+    are read once and put in the projection, so a shape on a class applies to the nodes of its subclasses; more than
+    ``hierarchy_limit`` of them (default ``_rdf_utils.HIERARCHY_LIMIT``) is ``hierarchy_too_large``."""
+    from iris_vector_graph._engine import _rdf_utils
+
     _rdflib, pyshacl = require_validator()
     parsed = _parsed(shape_set)
     shapes_graph = _rdflib.Graph()
@@ -679,6 +729,8 @@ def check_changeset(
             reason="unreadable",
             items=named,
         )
+    if needs_hierarchy(parsed):
+        add_hierarchy(before, reader, _rdf_utils.HIERARCHY_LIMIT if hierarchy_limit is None else hierarchy_limit)
     after = before.copy()
     apply_ops(after, changeset.ops)
     ids = set(before.nodes) | set(after.nodes)
@@ -774,7 +826,12 @@ def commit_checked(ledger, changeset: Changeset):
                     reason="read_failed",
                 ) from e
             report = check_changeset(
-                changeset, shape_set, ledger._scope_reader(), scope_limit=ledger.shape_scope_limit, unreadable=unreadable
+                changeset,
+                shape_set,
+                ledger._scope_reader(),
+                scope_limit=ledger.shape_scope_limit,
+                unreadable=unreadable,
+                hierarchy_limit=ledger.shape_hierarchy_limit,
             )
             if not report.conforms:
                 raise ShapeViolationError(report)
@@ -843,6 +900,7 @@ def adoption_note(ledger, entries) -> Optional[Dict[str, Any]]:
             scope_limit=ledger.shape_scope_limit,
             unreadable=ledger.unreadable_items(),
             extra_touched=ids,
+            hierarchy_limit=ledger.shape_hierarchy_limit,
         )
     except CouldNotValidateError as e:
         return note(status="could_not_validate", reason=e.reason, message=str(e), shape_set_sha256=shape_set.digest)

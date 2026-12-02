@@ -46,6 +46,7 @@ class World:
         self.nodes = {k: {"labels": set(v.get("labels", ())), "props": dict(v.get("props", {}))} for k, v in (nodes or {}).items()}
         self.edges = [EdgeRow(*e) if not isinstance(e, EdgeRow) else e for e in edges]
         self.reads = []
+        self.hierarchy_limits = []
 
     def edges_incident(self, ids):
         self.reads.append(("edges", sorted(ids)))
@@ -59,6 +60,11 @@ class World:
     def props(self, ids):
         self.reads.append(("props", sorted(ids)))
         return {i: dict(self.nodes[i]["props"]) for i in ids if i in self.nodes}
+
+    def class_hierarchy(self, limit):
+        self.reads.append(("hierarchy", []))  # names no node: the whole hierarchy, every graph
+        self.hierarchy_limits.append(limit)
+        return [e for e in self.edges if e.p == "http://www.w3.org/2000/01/rdf-schema#subClassOf"][: limit + 1]
 
 
 def shapes(*pairs):

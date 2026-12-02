@@ -27,6 +27,37 @@ _RDFS_IRI = "http://www.w3.org/2000/01/rdf-schema#"
 _XSD_IRI = "http://www.w3.org/2001/XMLSchema#"
 
 
+RDFS_SUBCLASSOF = _RDFS_IRI + "subClassOf"
+#: Most ``rdfs:subClassOf`` edges a SHACL check reads as the class hierarchy (validate_shacl with ``node_ids``, the
+#: ledger's shape gate). Over it the check is refused (``CouldNotValidateError(reason="hierarchy_too_large")``): a
+#: check made with part of the hierarchy is not a check.
+HIERARCHY_LIMIT = 10_000
+
+
+def read_class_hierarchy(conn, schema: str, limit: int) -> list:
+    """``[(s, o, graph_id), ...]``: the ``rdfs:subClassOf`` edges of every graph, at most ``limit + 1`` of them (one
+    more than the limit, so the caller can tell a hierarchy that is over it). One indexed read (``idx_edges_p``)."""
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            f"SELECT TOP {int(limit) + 1} s, o_id, graph_id FROM {schema}.rdf_edges WHERE p = ?", [RDFS_SUBCLASSOF]
+        )
+        return [(str(s), str(o), g) for s, o, g in cur.fetchall()]
+    finally:
+        cur.close()
+
+
+def hierarchy_too_large(limit: int, outcome: str):
+    """The error for a class hierarchy over ``limit``; ``outcome`` says what was not done ("nothing was recorded")."""
+    from iris_vector_graph.ledger.errors import CouldNotValidateError
+
+    return CouldNotValidateError(
+        f"the graph holds more than {limit} rdfs:subClassOf edges, over the SHACL check's limit for the class "
+        f"hierarchy; {outcome}. A check made with part of the hierarchy is not a check",
+        reason="hierarchy_too_large",
+    )
+
+
 def _mint_iri(node_id: str, base_uri: str = "urn:ivg:") -> str:
     """Return a valid IRI for a node_id. Bare strings get a urn:ivg: prefix."""
     if node_id.startswith(("http://", "https://", "urn:", "ftp://")):
