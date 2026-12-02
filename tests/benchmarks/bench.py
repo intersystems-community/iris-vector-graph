@@ -188,7 +188,7 @@ def main():
             from graph_gen import RMATGenerator
             gen = RMATGenerator(seed=args.seed)
             edges = gen.generate_edges(nodes, edge_count)
-            load_info = load_graph_to_iris(conn, iris_obj, nodes, edges, ds_label)
+            load_info = load_graph_to_iris(conn, iris_obj, nodes, edges, ds_label, engine=engine)
             print(f"  Load complete: ^KG built in {load_info['kg_build_ms']}ms, ^NKG: {load_info['nkg_build_ms']}ms")
             try:
                 iris_obj.classMethodVoid("Graph.KG.NKGAccel", "ResetCache")

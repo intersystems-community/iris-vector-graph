@@ -4,24 +4,31 @@ import statistics
 from typing import Optional
 
 
-def load_graph_to_iris(conn, iris_obj, nodes: int, edges_list: list, dataset_label: str) -> dict:
+def load_graph_to_iris(conn, iris_obj, nodes: int, edges_list: list, dataset_label: str, engine=None) -> dict:
+    """Replace the graph with `nodes` nodes and the `edges_list` pairs as `R` edges, then build ^KG and ^NKG.
+
+    The tables are the IVG Schema's (Graph_KG unless the engine was built with another): 4.6.0 moved them out of
+    SQLUser, and the SQLUser names this used failed with SQLCODE -30 in any namespace set up since. The rows go in
+    through the engine's bulk calls, which write what each release's own loader writes.
+    """
+    if engine is None:
+        from iris_vector_graph.engine import IRISGraphEngine
+
+        engine = IRISGraphEngine(conn)
+    schema = getattr(engine, "_schema_prefix", None) or "Graph_KG"
     cursor = conn.cursor()
-    print(f"  [{dataset_label}] Clearing existing graph data...")
+    print(f"  [{dataset_label}] Clearing existing graph data in {schema}...")
     for tbl in ["rdf_edges", "rdf_props", "rdf_labels", "nodes"]:
-        cursor.execute(f"DELETE FROM SQLUser.{tbl}")
+        cursor.execute(f"DELETE FROM {schema}.{tbl}")
     conn.commit()
 
     print(f"  [{dataset_label}] Inserting {nodes} nodes...")
-    for i in range(nodes):
-        cursor.execute("INSERT INTO SQLUser.nodes (node_id) VALUES (?)", [f"node_{i}"])
+    engine.bulk_create_nodes([{"id": f"node_{i}"} for i in range(nodes)])
 
     print(f"  [{dataset_label}] Inserting {len(edges_list)} edges...")
-    batch = [(f"node_{s}", "R", f"node_{o}") for s, o in edges_list]
-    for i in range(0, len(batch), 1000):
-        conn.cursor().executemany(
-            "INSERT INTO SQLUser.rdf_edges (s, p, o_id, qualifiers) VALUES (?, ?, ?, '{}')",
-            batch[i:i+1000]
-        )
+    engine.bulk_create_edges(
+        [{"source_id": f"node_{s}", "predicate": "R", "target_id": f"node_{o}"} for s, o in edges_list]
+    )
     conn.commit()
 
     print(f"  [{dataset_label}] Building ^KG...")
