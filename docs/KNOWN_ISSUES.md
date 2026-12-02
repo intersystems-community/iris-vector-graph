@@ -93,6 +93,14 @@ tables`; so does `RETURN COLLECT { MATCH (a)-[:R]->(b) RETURN b.n + 1 }` (`COLLE
 - **Workaround:** read the property outside the comprehension (`MATCH (a)-[:R]->(b) RETURN b.l`).
 - **Check:** an element of the answer is a string that starts with `[`.
 
+### `UNWIND` of a list that holds NaN or an infinity fails
+
+- **Symptom:** `UNWIND [0.0/0, 2] AS x RETURN x` raises a JSON parse error from IRIS; `RETURN 0.0/0 AS x` answers NaN.
+- **Cause:** the list is built as JSON text for `JSON_TABLE`, and JSON has no spelling for NaN or an infinity.
+- **Versions:** 4.8.0 (not checked on older releases).
+- **Workaround:** keep the non-finite value out of the list (`UNWIND [2] AS x RETURN x, 0.0/0 AS nan`).
+- **Check:** the statement raises, so there is no wrong answer to miss.
+
 ### A variable-length hop inside a `CALL { }` is wrong or fails to compile
 
 - **Symptom:** `MATCH (a {id: 'a1'}) CALL { WITH a MATCH (a)-[:R*2]->(t) RETURN t.id AS tid } RETURN tid` fails with
