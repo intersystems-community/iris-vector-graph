@@ -252,6 +252,40 @@ gh release create v$V --title "v$V" --notes-file ~/ivg-notes-$V.md
 
 ## Sign-off
 
+### 4.8.0 — version control for graphs, and every tier of the Cypher findings (DRAFT, not released)
+
+**Draft sign-off. Nothing below is approved.** The version is not bumped, the CHANGELOG section has no date, and
+nothing is pushed, tagged or published. Each of those waits for Tom's words.
+
+Minor release on local branch `release-4.8.0`, 208 commits after 4.7.2's tag (`dffe4fe7`). `origin/main` (`fd9a0bd4`)
+is an ancestor, so main fast-forwards. Scope, from Tom (2026-11-29): spec 265 (all eight stories and FR-009), spec 263
+(byte-stable ledger export), and every tier of the Cypher findings. Nine `.cls` files changed, three of them new
+(`LedgerChain`, `LedgerShapeLog`, `LedgerState`); every namespace needs `initialize_schema()` once after upgrading.
+
+| Gate                                                    | Commit     | Result                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ------------------------------------------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Unit suite (Mac Studio)                                 | `a99e136a` | 28,535 passed, 0 failed. The run on `c6e0753a` failed one test (`test_460_r310_unwind_json_typed`): arithmetic over an unwound element read through `CY_TYPED` instead of `CY_JSON_TYPED` after the 4.8.0 `+` typing; fixed in `a99e136a`                                                                                                                                                                                                  |
+| TCK, both drivers (5.4.0, 5.4.1)                        | `a99e136a` | 3896 / 3896 eligible on each (1 ignored upstream)                                                                                                                                                                                                                                                                                                                                                                                          |
+| `scripts/ci-parity.sh`                                  | `a99e136a` | passed: unit 28,519 on each of the three Python/driver pairings, docs (196), doc runs (16), installed inventory (21), driver matrix, wheel                                                                                                                                                                                                                                                                                                 |
+| Full E2E, `IVG_GATE=1`, no `IVG_NAMESPACE` (Mac Studio) | `a99e136a` | 18,073 passed, 0 failed, 32 xfailed, 242 errors in 2 h 58 min. The errors are the five environment-dependent files of the 4.7.2 sign-off, same counts (211, 17, 6, 4, 4); 4.7.2's two failures and its 21 other errors are gone. The gate before it (`5679361a`) failed 31 and errored 279; the causes were a `BulkLoader.rebuild_all_indices` that ignored the IVG Schema, four Cypher regressions and two snapshot tests (fixed, merged) |
+| §3 Python coverage                                      | `a99e136a` | 92% (49,325 statements, 4,189 missed), over the 89% gate. `engine.py` 93%, `_engine/query.py` 87%, `_engine/nodes_edges.py` 92%, `sdk.py` 95%, `cypher_api.py` 96%. The integration phase stopped at 60%: a segfault inside the driver's `close()` in `test_nodepk_constraints`'s teardown, so the figure counts the unit suite and the integration tests before it                                                                        |
+| §4 benchmarks, A/B against 4.7.2 (Mac Studio)           | `24317a98` | Q1–Q6 on datasets S and M, six alternating rounds, 4.7.2's library and classes in one scratch namespace, 4.8.0's in another, one harness. Q2–Q4 (12–215 ms) within ±3% in every round. Q1, Q5, Q6 (1.4–4 ms) moved ±30% either way between rounds; a direct profile of Q6 (300 calls each) gave 1.48 ms on 4.7.2 and 1.36 ms on 4.8.0 with the same three Native calls per statement. No regression found                                  |
+| `ruff check`, files changed since 4.7.2                 | `01173d57` | modified files: 101 findings against 93 on the same files at 4.7.2; added files: 59 (34 `F811` fixture re-imports, 21 unused imports, 2 unused variables); the one repeated dict key was a test expectation, fixed in `01173d57`                                                                                                                                                                                                           |
+
+The benchmark harness had not measured anything since 4.6.0: its loader wrote `SQLUser.rdf_edges`, gone since the
+tables moved into the IVG Schema, so a load failed (SQLCODE -30) and a `--skip-load` run timed an empty graph. Fixed in
+`24317a98`. The script's own absolute targets (for example Q2 Arno p50 under 5 ms) fail on both releases alike.
+
+Commits after the gated tip `a99e136a`: `5c3fdf49` (a KNOWN_ISSUES entry), `24317a98` (the benchmark loader and its
+unit test), `01173d57` (one test expectation). Their own tests pass; the suites were not rerun on them.
+
+Not run for 4.8.0: §2b ObjectScript line coverage (nine classes changed), the integration tests past the driver crash,
+the five environment-dependent e2e files, GitHub CI and Quickstart (nothing pushed), §8c cold read of the user docs.
+
+Open decisions for Tom (spec 265): whether the "could not look" detail text belongs inside the hash chain; whether a
+pre-4.8.0 ledger is sealed by its first 4.8.0 commit (one transaction holding the head lock for the whole replay) or
+only on request; whether revision ids stay outside the chain.
+
 ### 4.7.2 — setup in a shared schema, erase reaches BM25, Bolt transactions, a ledger verify that reads by graph, a failed `kg_RRF_FUSE` leg raises (2026-11-29)
 
 Patch release on branch `release-4.7.2`, 37 commits after 4.7.1's tag (`0c451a4d`), tagged at `dffe4fe7`; `origin/main`
