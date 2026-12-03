@@ -449,6 +449,19 @@ engine.execute_cypher("MATCH (x {node_id: 'lt1'}) RETURN x.p, x.n").rows
 # → [('p', '30')]
 ```
 
+### The SHACL class hierarchy is read from every graph
+
+- **Symptom:** a shape on `Employee` validating graph B also treats `X` as a subclass of `Employee` when graph A holds
+  `X rdfs:subClassOf Employee`. Nodes labelled `X` in graph B are then checked against the shape, and `sh:class
+Employee` accepts a node of class `X`. The hierarchy limit (10,000 `rdfs:subClassOf` edges, or
+  `ledger.shape_hierarchy_limit` for the shape gate) counts the edges of all graphs, so one large ontology makes every
+  graph's check refuse with `hierarchy_too_large`.
+- **Versions:** 4.8.0.
+- **Workaround:** keep `rdfs:subClassOf` edges that must not apply everywhere out of the namespace, or in a namespace
+  of their own.
+- **Check:** `SELECT graph_id, COUNT(*) FROM Graph_KG.rdf_edges WHERE p = 'http://www.w3.org/2000/01/rdf-schema#subClassOf'
+GROUP BY graph_id` lists the hierarchy each check reads.
+
 ### A commit that adds an `rdfs:subClassOf` edge is not checked against the nodes it brings under a shape
 
 - **Symptom:** with a shape on `Employee` registered on the ledger, a commit that adds

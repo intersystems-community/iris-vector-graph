@@ -1516,7 +1516,9 @@ except ShapeViolationError as e:
   refuse; it comes back in `result.validation.warnings`.
 - **Subclasses.** When a shape uses `sh:targetClass` or `sh:class`, the `rdfs:subClassOf` edges of every graph are
   read with the scope (one indexed read), so a shape on `Employee` checks a node labelled `Technician` when the graph
-  says `Technician` is a subclass of `Employee`, however many steps away. The changeset's own operations on those
+  says `Technician` is a subclass of `Employee`, however many steps away. The hierarchy is read from every graph, so an
+  ontology kept in its own graph applies to the data in all others, and an `rdfs:subClassOf` edge written in one graph
+  changes how nodes in another are checked; the limit counts the edges of all graphs together. The changeset's own operations on those
   edges are applied first. Labels and class nodes meet by IRI (see
   [A shape on a class applies to its subclasses](SEMANTIC_LAYER.md#a-shape-on-a-class-applies-to-its-subclasses)).
   A changeset that adds an `rdfs:subClassOf` edge is checked on the entities it reaches, not on every node of the
