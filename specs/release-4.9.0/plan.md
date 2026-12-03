@@ -20,3 +20,12 @@ after release".
   answers as 4.8.0 does; the limit counts only the named graphs; the shape set's digest changes when the hierarchy
   graphs change; a direction-symmetric case per existing path (`validate_shacl` whole graph, with `node_ids`, gate).
 - **Docs:** USER_GUIDE "Subclasses", SEMANTIC_LAYER, KNOWN_ISSUES entry removed or narrowed, CHANGELOG.
+
+## 2. ObjectScript line coverage (§2b), in the background
+
+Tom, 2026-12-03: run it after the 4.8.0 release, in the background on the Studio, and fix forward. It has not run
+for 4.7.2 or 4.8.0; most of 4.8.0's ObjectScript is `Graph.KG.Ledger` and the chain and seal classes.
+
+- Set `bbsiz` on the test container (needs a restart: only when no other run uses it), run the e2e suite under the
+  line monitor at low priority, report per class against the committed baseline, and ratchet it if the run beats it.
+- Never blocks a merge or a release.

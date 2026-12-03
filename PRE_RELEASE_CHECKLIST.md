@@ -284,10 +284,12 @@ subclasses, in `validate_shacl` with `node_ids` and in the shape gate). Unit, ci
 Not run for 4.8.0: §2b ObjectScript line coverage (nine classes changed), the integration tests past the driver crash,
 the five environment-dependent e2e files, GitHub CI and Quickstart (nothing pushed), §8c cold read of the user docs.
 
-Open decisions for Tom (spec 265): whether the "could not look" detail text belongs inside the hash chain; whether a
-pre-4.8.0 ledger is sealed by its first 4.8.0 commit (one transaction holding the head lock for the whole replay) or
-only on request; whether revision ids stay outside the chain. And for the SHACL subclass check: whether the class
-hierarchy is read from every graph or only the graph being validated.
+Decisions (Tom, 2026-12-03): the "could not look" detail stays inside the chain (USER_GUIDE warns against secrets
+in it); a pre-4.8.0 ledger is sealed by `initialize_schema()`, with the first-commit seal kept as a fallback
+(`fix-480-seal-init`, in progress); revision ids stay outside the chain (USER_GUIDE: cite seq and chain hash); the
+SHACL class hierarchy is read from every graph in 4.8.0 (USER_GUIDE, KNOWN_ISSUES), with per-graph hierarchy queued
+first for the next release (`specs/release-4.9.0/plan.md`); §2b ObjectScript line coverage is not run for 4.8.0 and
+is queued to run in the background after the release.
 
 ### 4.7.2 — setup in a shared schema, erase reaches BM25, Bolt transactions, a ledger verify that reads by graph, a failed `kg_RRF_FUSE` leg raises (2026-11-29)
 
