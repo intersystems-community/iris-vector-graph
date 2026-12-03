@@ -1255,7 +1255,8 @@ Since 4.8.0 `verify()` also checks the history against itself. Every revision ca
 previous revision's hash and the facts a redaction leaves in place: its position, kind, commit time, actor, actor type,
 connection user, operation count and the digests of its records). `report.chain` says `intact`, `broken` or `unsealed`;
 each failure in `report.chain.failures` names the revision (`seq`, `revision_id`) and, for a record, its `ordinal`, with
-the value found and the one expected. A broken chain and a divergent store are two findings; `report.ok` is both:
+the value found and the one expected. The chain does not cover the random `revision_id`: a revision id is a handle,
+not evidence, so when a reference must survive tampering, cite the `seq` and chain hash (the anchor below). A broken chain and a divergent store are two findings; `report.ok` is both:
 
 ```python
 report = engine.ledger.verify()
