@@ -1352,7 +1352,8 @@ observation={"instance": "plant-a", "connection": {"kind": "native-api", "endpoi
   value: `cs.mark_property_unreadable(node_id, key, reason, detail=None)`, and the same for
   `mark_labels_unreadable`, `mark_node_unreadable`, `mark_relationship_unreadable(source, type, target, reason)` and
   `mark_qualifier_unreadable(ref, key, reason)`. `reason` is `error`, `timeout`, `refused` or `unavailable`
-  (`iris_vector_graph.ledger.UNREADABLE_REASONS`); `detail` is free text for a person. The reconstruction holds the
+  (`iris_vector_graph.ledger.UNREADABLE_REASONS`); `detail` is free text for a person. The chain covers the detail, and a redacted record keeps its digest, so a
+  short detail can be confirmed by guessing: never put a secret or personal data in it. The reconstruction holds the
   item as `iris_vector_graph.ledger.state_root.UNREADABLE`, never as absent and never as `""`, and the state root tells
   the three apart; two items that could not be read for different reasons have the same root, because the reason is
   not state (the reason and the detail are in the record, which the chain covers). A plain read of the live tables
