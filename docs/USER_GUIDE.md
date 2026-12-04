@@ -38,7 +38,18 @@ An engine refuses a namespace that 4.6.0's `initialize_schema()` has not set up:
 [Migrating to 4.6.0](migration/v4.6.0.md).
 
 `IRISGraphEngine.from_connect(hostname, port, namespace, username, password, embedding_dimension=768)` opens the
-connection for you.
+connection for you. `engine.close()` closes it, and the second connection the engine opens for its Native API calls
+(one more licence unit on Community); a connection you passed to the constructor stays open, as it is yours. As a
+context manager the engine closes itself on leaving the block:
+
+<!-- doc-test: skip reason="needs an IRIS instance at localhost:1972" -->
+
+```python
+with IRISGraphEngine.from_connect("localhost", 1972, "USER", "_SYSTEM", "SYS", embedding_dimension=768) as engine:
+    engine.execute_cypher("MATCH (n) RETURN count(n)")
+```
+
+A closed engine raises `EngineClosedError` on every call and opens no connection again; `close()` may be called again.
 
 **One namespace per tenant.** Each namespace has its own tables and its own `^KG`, so two tenants in two namespaces
 cannot read each other's graph, whatever a query says. Create the namespaces in IRIS first (an operator's task), then
@@ -138,8 +149,10 @@ r.rows
 ```
 
 `node_id` is the ID you gave the node. In a pattern, `{id: 'x'}` names the node x too, as `CREATE ({id: 'x'})` makes
-it, whether or not the node has an `id` property (a node `bulk_create_edges` created has none); `n.id` in an
-expression reads the property.
+it, whether or not the node has an `id` property; `n.id` in an expression reads the property. Every node an IVG writer
+creates has one: since 4.8.0 that includes an endpoint `create_edge`, `bulk_create_edges`, `store_edge` or
+`bulk_ingest_edges` creates because the edge names it (an endpoint already there is left as it is). A temporal edge's
+endpoints are the exception: they stay bare, so that a purge can retire them (section 8).
 
 The ID is the node's identity, so writing a node whose ID exists adds to that node and does not make a second one. A
 Cypher `CREATE (n:T {id: 'p1', name: 'Dup'})` on an existing `p1` (labelled `P`, with `name: 'Orig'`) answers without

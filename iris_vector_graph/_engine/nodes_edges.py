@@ -1103,7 +1103,7 @@ class NodesEdgesMixin:
             # R203: a refusal (SQLCODE -99, a lock timeout ...) is not "already there"
             raise GraphWriteError("create_node", e) from e
 
-    def _ensure_edge_endpoints(self, cursor, pairs) -> None:
+    def _ensure_edge_endpoints(self, cursor, pairs, with_id: bool = True) -> None:
         """Make sure `nodes` holds a row for every `(graph, node_id)` an edge names.
 
         Spec 227 re-keyed `nodes` on `(graph_id, node_id)`, so `rdf_edges` carries
@@ -1120,6 +1120,14 @@ class NodesEdgesMixin:
         registry of what the graph contains, not an input the caller has to prepare
         twice.
 
+        A node this creates also gets the `id` property `create_node` gives every node
+        (`rdf_props (graph_id, s, 'id', s)`), so `MATCH (n {id: 'x'})` and
+        `properties(n)` see it (4.8.0). An endpoint already there is left as it is. The
+        endpoints are read first, 500 ids a statement, and only the missing ones are
+        written. `with_id=False` leaves a new node bare: a temporal edge's endpoints stay
+        bare, so that `purge_raw_before(retire_bare_nodes=True)` and `erase_bare_nodes`
+        can retire them once their edges are gone.
+
         Duplicates within one call are collapsed, and a row a concurrent writer got to
         first is not an error.
 
@@ -1128,25 +1136,63 @@ class NodesEdgesMixin:
             pairs: `(graph_id, node_id)` tuples; `None` graph means the default graph.
         """
         scoped = getattr(self, "_nodes_has_graph_id", True)
-        sql = self._bulk_sql("nodes_with_graph" if scoped else "nodes")
-        seen = set()
-        for graph_id, node_id in pairs:
-            if not node_id:
+        children_scoped = scoped and getattr(self, "_children_have_graph_id", True)
+        wanted = list(dict.fromkeys(((graph_id or "") if scoped else "", node_id) for graph_id, node_id in pairs
+                                    if node_id))
+        if not wanted:
+            return
+        present = self._registered_endpoints(cursor, wanted, scoped)
+        node_sql = self._bulk_sql("nodes_with_graph" if scoped else "nodes")
+        props = self._t("rdf_props")
+        if children_scoped:
+            id_sql = (
+                f'INSERT INTO {props} (graph_id, s, "key", val) SELECT ?, ?, ?, ? WHERE NOT EXISTS ('
+                f"SELECT 1 FROM {guard_from(props)} WHERE COALESCE(graph_id, '') = COALESCE(?, '') AND s = ? "
+                f'AND "key" = ?)'
+            )
+        else:
+            id_sql = (
+                f'INSERT INTO {props} (s, "key", val) SELECT ?, ?, ? WHERE NOT EXISTS ('
+                f'SELECT 1 FROM {guard_from(props)} WHERE s = ? AND "key" = ?)'
+            )
+        for graph_id, node_id in wanted:
+            if (graph_id, node_id) in present:
                 continue
-            graph_id = graph_id or ""
-            if (graph_id, node_id) in seen:
-                continue
-            seen.add((graph_id, node_id))
             try:
                 if scoped:
-                    cursor.execute(sql, [node_id, graph_id, node_id, graph_id])
+                    cursor.execute(node_sql, [node_id, graph_id, node_id, graph_id])
                 else:
-                    cursor.execute(sql, [node_id, node_id])
+                    cursor.execute(node_sql, [node_id, node_id])
             except Exception as e:
                 # Lost the race to another writer: the row is there, which is all
-                # the foreign key asked for.
+                # the foreign key asked for, and its properties are that writer's.
                 if "unique" not in str(e).lower() and "-119" not in str(e):
                     raise
+                continue
+            if not with_id:
+                continue
+            value = prop_value(node_id)
+            if children_scoped:
+                cursor.execute(id_sql, [graph_id, node_id, "id", value, graph_id, node_id, "id"])
+            else:
+                cursor.execute(id_sql, [node_id, "id", value, node_id, "id"])
+
+    def _registered_endpoints(self, cursor, wanted, scoped) -> set:
+        """The `(graph_id, node_id)` pairs of `wanted` that `nodes` holds (graph_id '' throughout when `nodes` has
+        no graph_id column), read on the caller's cursor, 500 ids a statement."""
+        nodes = self._t("nodes")
+        ids = list(dict.fromkeys(node_id for _, node_id in wanted))
+        present = set()
+        for i in range(0, len(ids), 500):  # IRIS fails to prepare IN lists near 2000 parameters
+            chunk = ids[i : i + 500]
+            marks = ", ".join("?" * len(chunk))
+            if scoped:
+                cursor.execute(f"SELECT COALESCE(graph_id, ''), node_id FROM {nodes} WHERE node_id IN ({marks})", chunk)
+                present.update((str(g), str(n)) for g, n in cursor.fetchall() or ())
+            else:
+                cursor.execute(f"SELECT node_id FROM {nodes} WHERE node_id IN ({marks})", chunk)
+                present.update(("", str(r[0])) for r in cursor.fetchall() or ())
+        return present
 
     def create_edge(
         self,
@@ -1176,7 +1222,9 @@ class NodesEdgesMixin:
         Both endpoints are registered in `nodes` for `graph` if they are not there
         already (see `_ensure_edge_endpoints`): an edge names its endpoints, and since
         227 re-keyed `nodes` on `(graph_id, node_id)` a node created in the default
-        graph does not satisfy an edge written in a named one.
+        graph does not satisfy an edge written in a named one. A node created this way
+        has the `id` property `create_node` gives every node, so `MATCH (n {id: 'x'})`
+        finds it (4.8.0); an endpoint already there is left as it is.
 
         The endpoint rows and the edge row are one transaction: a failed edge leaves
         no node row behind.
@@ -1892,8 +1940,8 @@ class NodesEdgesMixin:
         optionally ``graph``. Another shape raises ``ValueError`` before anything is written.
 
         Each edge goes to its own ``graph`` key, else to ``graph`` (None is the default graph);
-        missing endpoint nodes are created in that graph first and an edge already present is
-        not duplicated. Those four keys are the only ones: an edge that is not a dict, lacks
+        missing endpoint nodes are created in that graph first, each with its ``id`` property (4.8.0),
+        and an edge already present is not duplicated. Those four keys are the only ones: an edge that is not a dict, lacks
         one of the three or has another key (``weight``, ``qualifiers``: this writes neither)
         raises ``ValueError`` naming it, before anything is written (4.6.0; it was skipped,
         or the key dropped). One transaction, rolled back and re-raised on error. Batches of

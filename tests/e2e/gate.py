@@ -118,6 +118,8 @@ GROUPS: Dict[str, Group] = {
     # 4.8.0: the 4.7.2 ledger upgraded in place (the namespace a 4.7.2 release builds), and a fresh deploy beside it
     "upledger480": Group("IVG_NS_IVG470UP", "480UP", "name"),
     "upledger480fresh": Group("IVG_NS_IVG470UPL", "480UPL", "name"),
+    # 4.8.0: engine close() and implicit edge endpoints' id (tests/e2e/test_480_llx_engine_e2e.py)
+    "llx480": Group("IVG_NS_IVG470LXE", "LXE", "graph_kg"),
     "fx8": Group("IVG_NS_IVG262FX8", "FX8", "name"),
     "fx8d": Group("IVG_NS_IVG262FX8D", "FX8D", "name"),
     "rcd262": Group("IVG_NS_IVG262RCD", "RCD", "name"),

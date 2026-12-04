@@ -196,6 +196,13 @@ def _own_structural_row(engine, source, predicate, target, weight, graph) -> Non
     quals = dict(TEMPORAL_QUALIFIERS)
     if weight is not None and float(weight) != 1.0:
         quals["weight"] = float(weight)
+    # The endpoints first, and bare, as TemporalIndex.InsertEdge asserts them: create_edge gives a node it creates the
+    # id property (4.8.0), and purge_raw_before(retire_bare_nodes=True) never retires a node with a property
+    cursor = engine.conn.cursor()
+    try:
+        engine._ensure_edge_endpoints(cursor, ((graph, source), (graph, target)), with_id=False)
+    finally:
+        cursor.close()
     engine.create_edge(source, predicate, target, qualifiers=quals, graph=graph)
 
 
