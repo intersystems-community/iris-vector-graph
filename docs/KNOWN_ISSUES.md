@@ -65,6 +65,18 @@ rows
 # → [['', 'bos'], ['trips', 'bos']]
 ```
 
+### `get_nodes_by_label` reads a named graph's node as the default graph's, and `apoc.meta.data` says STRING
+
+- **Symptom:** `get_node_ids_by_label(label)` answers the ids of every graph, and `get_nodes_by_label(label)` reads
+  them from the default graph: a named graph's node comes back with the default graph's labels and properties when the
+  default graph holds a node of the same id, and is missing when it does not. `CALL apoc.meta.data()` (and
+  `apoc.meta.schema()`) gives every node property the type `STRING`, and reads a label's keys from every graph.
+- **Versions:** all 4.x, found on 4.8.0. The property-side lookups (`get_nodes_by_property`) and
+  `db.schema.nodeTypeProperties` read one graph, with typed values, from 4.8.0.
+- **Workaround:** read a named graph's nodes by label in Cypher, `USE GRAPH 'g' MATCH (n:L) RETURN n`, or pass the
+  ids to `get_nodes(ids, graph='g')`; for property types, `USE GRAPH 'g' CALL db.schema.nodeTypeProperties()`.
+- **Check:** a node id held in two graphs, read through `get_nodes_by_label` and through `get_node(id, graph='g')`.
+
 ### A product of a constant `WITH` value inside a `CALL { }` answers null
 
 - **Symptom:** `WITH 5 AS w CALL (w) { RETURN w * 2 AS y } RETURN w, y` answers `[[5, None]]`; `w + 2` answers 7, and

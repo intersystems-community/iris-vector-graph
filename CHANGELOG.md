@@ -4,6 +4,25 @@
 
 ### Unreleased
 
+**Fixed: property lookups in a named graph, and the types `db.schema.nodeTypeProperties` reports**
+
+- **`get_node_ids_by_property` and `get_nodes_by_property` take `graph=`, and read that graph only.** The scan read
+  `rdf_props` in every graph and `get_nodes_by_property` hydrated the ids from the default graph, so a named graph's
+  match came back as the default graph's node of the same id, with the default graph's properties, or not at all when
+  the default graph had no such node. `graph` omitted (or None, `""`) is the default graph, as for `get_nodes`,
+  `get_node` and `count_nodes`; a name that cannot be a graph raises `ValueError`. A caller that relied on the scan
+  reading every graph gets the default graph's ids now: ask each graph by name.
+- **`CALL db.schema.nodeTypeProperties()` reports each property's type: Long, Double, Boolean, String, Map,
+  `StringArray` / `LongArray` / `DoubleArray` / `BooleanArray`, or List for any other list.** Every property was
+  `["String"]`. The types are those of the values sampled (the first 50 nodes of each label in each graph read), each
+  value typed as `get_node` reads it, so a number stored as text (`'7'`) is a String. The sample reads the graph in
+  force: `USE GRAPH g` reads `g` (`''` the default graph), and without `USE GRAPH` each graph, a key's types the union
+  of each graph's own. The sampled node's properties were read with `WHERE s = ?` in every graph holding its id. A key
+  is listed once per label (it had a cap of 20 keys from one node).
+- **`get_schema_visualization()` (`CALL db.schema.visualization()`) reads its sampled node's properties, and an edge's
+  endpoint labels, in that node's or edge's graph**, and gives each property the type its value reads as (it said
+  String for all). It still samples one node and one edge from any graph.
+
 **Fixed: a SHACL shape on a class did not check the nodes of its subclasses (4.8.0 gate)**
 
 - **`validate_shacl(shapes, node_ids=...)` and the ledger's commit-time shape gate follow `rdfs:subClassOf`.** SHACL

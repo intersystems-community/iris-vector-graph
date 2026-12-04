@@ -41,6 +41,7 @@ from iris_vector_graph._validate import (
     TemporalEdgeInput,
     VecSearchInput,
     VectorSearchInput,
+    validate_graph_name,
 )
 from iris_vector_graph.capabilities import IRISCapabilities
 from iris_vector_graph.exceptions import ClassesUnreadable
@@ -1336,33 +1337,38 @@ class IRISGraphEngine(
         rels = schema.get("relationships", [])
         return IVGResult(columns=["nodes", "relationships"], rows=[[nodes, rels]])
 
-    def _proc_db_schema_nodetypeproperties(self, proc) -> Optional[Dict[str, Any]]:
+    def _proc_db_schema_nodetypeproperties(self, proc, graph=None) -> Optional[Dict[str, Any]]:
+        """``CALL db.schema.nodeTypeProperties()``: a row per label and property key, ``propertyTypes`` the Neo4j type
+        names of the values sampled (``SchemaMixin.SCHEMA_SAMPLE_NODES`` nodes of the label in each graph read, each
+        value typed as ``get_nodes`` reads it: Long, Double, Boolean, String, Map, ``<element>Array``, List), sorted.
+        ``mandatory`` is False: a sample cannot say every node has the key.
+
+        ``USE GRAPH g`` reads graph ``g`` (``''`` the default graph); without it, every graph, and a key's types are
+        the union of each graph's own. Before 4.8.0 every type was String and the sampled node's properties were read
+        from every graph holding its ID."""
+        scope = None if graph is None else validate_graph_name(graph)
         cursor = self.conn.cursor()
-        cursor.execute(f"SELECT DISTINCT label FROM {self._ivg_schema}.rdf_labels ORDER BY label")
-        labels = [row[0] for row in cursor.fetchall()]
-        rows = []
-        for label in labels:
-            cursor.execute(
-                f"SELECT TOP 1 rl.s FROM {self._ivg_schema}.rdf_labels rl WHERE rl.label = ?",
-                [label],
-            )
-            sample = cursor.fetchone()
-            if sample:
+        try:
+            if scope is None:
+                cursor.execute(f"SELECT DISTINCT graph_id, label FROM {self._ivg_schema}.rdf_labels")
+            else:
                 cursor.execute(
-                    f'SELECT DISTINCT TOP 20 "key" FROM {self._ivg_schema}.rdf_props '
-                    'WHERE s = ? ORDER BY "key"',
-                    [sample[0]],
+                    f"SELECT DISTINCT graph_id, label FROM {self._ivg_schema}.rdf_labels WHERE graph_id = ?", [scope]
                 )
-                for (prop_name,) in cursor.fetchall():
-                    rows.append(
-                        [
-                            f":`{label}`",
-                            [label],
-                            prop_name,
-                            ["String"],
-                            False,
-                        ]
-                    )
+            pairs = sorted({(validate_graph_name(g), label) for g, label in cursor.fetchall() if label},
+                           key=lambda p: (p[1], p[0]))
+            by_label: Dict[str, Dict[str, set]] = {}
+            for g, label in pairs:
+                keys = by_label.setdefault(label, {})
+                for key, types in self._sampled_property_types(cursor, g, label).items():
+                    keys.setdefault(key, set()).update(types)
+        finally:
+            cursor.close()
+        rows = [
+            [f":`{label}`", [label], key, sorted(types), False]
+            for label in sorted(by_label)
+            for key, types in sorted(by_label[label].items())
+        ]
         return IVGResult(
             columns=[
                 "nodeType",

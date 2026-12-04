@@ -174,7 +174,7 @@ class TestExecuteCypherProcedures:
         assert r is not None
 
     def test_db_schema_nodetypeproperties(self):
-        self.cursor.fetchall.return_value = [("Gene",)]
+        self.cursor.fetchall.return_value = [("", "Gene")]  # every read: the (graph, label) scan's shape
         self.cursor.fetchone.return_value = ("n1",)
         r = self.engine.execute_cypher("CALL db.schema.nodeTypeProperties() YIELD nodeType RETURN nodeType")
         assert r is not None

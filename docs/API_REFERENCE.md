@@ -592,10 +592,11 @@ def get_node_ids_by_property(
     key: str,
     val: Optional[str] = None,
     limit: Optional[int] = None,
+    graph: Optional[str] = None,
 ) -> List[str]
 ```
 
-Subject ids carrying property `key`, optionally filtered to `= val`.
+Ids of the nodes in `graph` carrying property `key`, optionally filtered to `= val`.
 
 #### `get_node_ids_like`
 
@@ -652,10 +653,11 @@ def get_nodes_by_property(
     key: str,
     val: Optional[str] = None,
     limit: Optional[int] = None,
+    graph: Optional[str] = None,
 ) -> List[Dict[str, Any]]
 ```
 
-Hydrated nodes carrying property `key` (optionally `= val`).
+Hydrated nodes of `graph` carrying property `key` (optionally `= val`), each with that graph's labels and properties.
 
 #### `get_property_pairs`
 

@@ -251,7 +251,8 @@ CASES: List[Case] = [
          "CALL db.schema.nodeTypeProperties() YIELD nodeType, nodeLabels, propertyName, propertyTypes, mandatory",
          {"nodeType": ":`Person`", "nodeLabels": ["Person"], "propertyName": "name", "propertyTypes": ["String"],
           "mandatory": False},
-         rules=(("TOP 1 rl.s", [("alice",)]), ("DISTINCT label", [("Person",)]), ('"key" FROM', [("name",)]))),
+         rules=(("DISTINCT graph_id, label", [("", "Person")]), ("TOP 50 s FROM", [("alice",)]),
+                ("CY_TYPED(val)", [("alice", "name", "Alice")]))),
     Case("db.schema.relTypeProperties",
          "CALL db.schema.relTypeProperties() YIELD relType, propertyName, propertyTypes, mandatory",
          # by hand: the sampled qualifiers' keys and `weight`, sorted

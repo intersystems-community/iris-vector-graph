@@ -48,7 +48,7 @@ def test_get_node_ids_by_property_no_val():
     # Should pass key as param
     args = cur.execute.call_args[0]
     assert "Graph_KG.rdf_props" in args[0]
-    assert args[1] == ["source_url"]
+    assert args[1] == ["source_url", ""]  # 4.8.0: the default graph
 
 
 def test_get_node_ids_by_property_with_val():
@@ -57,7 +57,7 @@ def test_get_node_ids_by_property_with_val():
     assert result == ["n1"]
     args = cur.execute.call_args[0]
     assert "AND val = ?" in args[0]
-    assert args[1] == ["status", "active"]
+    assert args[1] == ["status", "active", ""]
 
 
 def test_get_node_ids_by_property_with_limit():
@@ -88,7 +88,7 @@ def test_get_nodes_by_property_delegates():
     eng, cur = make_engine(fetchall=[["n1"]])
     eng.get_nodes = MagicMock(return_value=[{"id": "n1", "labels": [], "properties": {}}])
     result = eng.get_nodes_by_property("name", val="Alice")
-    eng.get_nodes.assert_called_once_with(["n1"])
+    eng.get_nodes.assert_called_once_with(["n1"], graph="")
     assert result[0]["id"] == "n1"
 
 

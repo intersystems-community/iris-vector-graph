@@ -166,13 +166,14 @@ class TestGetSchemaVisualization:
         all_calls = iter([
             [("Gene",)],         # labels
             [("TREATS",)],       # rel types
-            [("name",)],         # props for Gene
+            [("n1",)],           # the sampled node, in its graph
+            [("n1", "name", "Alice"), ("n1", "age", "\x01N7")],  # its properties, read through CY_TYPED
         ])
         cursor.fetchall.side_effect = lambda: next(all_calls)
 
         fetchone_calls = iter([
-            ("n1",),             # sample id for Gene
-            ("n1", "n2"),        # edge for TREATS
+            ("g1", "n1"),        # sample (graph, id) for Gene
+            ("g1", "n1", "n2"),  # edge for TREATS, in its graph
             ("Gene",),           # src label
             ("Disease",),        # tgt label
         ])
@@ -181,7 +182,12 @@ class TestGetSchemaVisualization:
         result = eng.get_schema_visualization()
         assert len(result["nodes"]) == 1
         assert result["nodes"][0]["name"] == "Gene"
+        # 4.8.0: each property's type is its value's, not String for all
+        assert result["nodes"][0]["properties"] == [{"name": "age", "type": "Long"}, {"name": "name", "type": "String"}]
         assert len(result["relationships"]) == 1
+        # every read after the sample names the sampled node's or edge's graph
+        scoped = [c.args for c in cursor.execute.call_args_list if "graph_id = ?" in c.args[0]]
+        assert len(scoped) == 4 and all(args[1][0] == "g1" for args in scoped)
 
 
 # ---------------------------------------------------------------------------
