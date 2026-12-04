@@ -441,6 +441,11 @@ class GraphLedger:
                 "error": "inconsistent",
                 "reason": f"non-JSON response: {raw[:200]!r}",
             }
+        # 4.8.0: a commit that grew a graph table past the size its statistics were taken at tuned it, after TCOMMIT
+        # (Graph.KG.TableTune); a failed tune is a warning here, the commit stands
+        from iris_vector_graph import table_tune
+
+        table_tune.report(resp.get("table_stats"), "ledger commit")
         revision = resp.get("revision") or {}
         return _CommitWireResult(
             ok=bool(resp.get("ok", False)),
