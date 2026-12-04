@@ -779,6 +779,9 @@ IVG_GLOBALS = {
     # 4.7.0 row 17: a graph whose ^KG was written without the writer lock (Graph.KG.Adjacency.WriterLock)
     "IVG.AdjNoLock": ("derived", "kill ^IVG.AdjNoLock"),
     "IVG.warnings": ("derived", "kill ^IVG.warnings"),
+    # 4.8.0: each graph table's size at its last TUNE TABLE and when it is due again (Graph.KG.TableTune), and the
+    # thresholds a test set; a table found again starts from the default threshold
+    "IVG.TableTune": ("derived", "kill ^IVG.TableTune"),
     "IVG.Deploy": ("install", ""),
     "IVG.AdjW": ("lock", ""),
     "IVG.NKGBuild": ("lock", ""),
