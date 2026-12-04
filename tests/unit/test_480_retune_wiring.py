@@ -17,7 +17,6 @@ import re
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-import pytest
 
 from iris_vector_graph import table_tune
 from iris_vector_graph.capabilities import IRISCapabilities
