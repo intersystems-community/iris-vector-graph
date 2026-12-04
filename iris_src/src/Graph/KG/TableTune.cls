@@ -216,9 +216,19 @@ ClassMethod Reset(pSchema As %String = "Graph_KG") As %Status
     Quit $$$OK
 }
 
+/// A warning in messages.log. A process that may not write there (WriteToConsoleLog refused) still has the state
+/// and the answer, which say the same; the refusal is not let out of a commit that has committed.
 ClassMethod Log(pText As %String)
 {
-    Do ##class(%SYS.System).WriteToConsoleLog("IVG Graph.KG.TableTune: " _ pText, 0, 1)
+    Try {
+        Do ##class(%SYS.System).WriteToConsoleLog("IVG Graph.KG.TableTune: " _ pText, 0, 1)
+    } Catch ex {
+        Try {
+            Set ^IVG.TableTune("logfail") = $ListBuild($ZDateTime($ZTimeStamp, 3, 1, 3), ex.DisplayString(), pText)
+        } Catch {
+            // nowhere left to write: the caller's answer (failed) is the record
+        }
+    }
 }
 
 }
