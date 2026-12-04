@@ -71,6 +71,10 @@ rows
   `get_property_keys(label)` read every graph, and do not say which graph a row came from: a node ID held in two graphs
   gives two pairs, and `get_property_keys('L')` lists another graph's keys for a node of the same ID. `CALL db.labels()`,
   `CALL db.propertyKeys()` and `CALL db.relationshipTypes()` list every graph's names under `USE GRAPH` too.
+- **Symptom (reifications):** `get_reifications(edge_id)` joins the reifier's properties on its ID alone, so a node of
+  the same ID in another graph adds its properties to the reifier's.
+- **Symptom (reifying):** `reify_edge` checks for an existing label or property of the reifier by its ID alone, so
+  another graph's node of the same ID holding that label or key makes it skip writing the reifier's own.
 - **Versions:** all 4.x, found on 4.8.0. `get_nodes_by_property`, `get_nodes_by_label`, `db.schema.nodeTypeProperties`
   and `apoc.meta.data` read one graph from 4.8.0.
 - **Workaround:** read one graph in Cypher, `USE GRAPH 'g' MATCH (n) WHERE n.k IS NOT NULL RETURN n.id, n.k`, or
