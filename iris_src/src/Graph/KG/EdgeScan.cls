@@ -244,7 +244,11 @@ ClassMethod DeleteAdjacencyAllGraphs(s As %String, p As %String, o As %String)
 /// foreign keys are composite since spec 227 ((graph_id, s) and (graph_id, o_id)
 /// against nodes (graph_id, node_id)) and an unregistered endpoint makes the edge
 /// INSERT SQLCODE -121.
-ClassMethod RegisterDefaultNode(pNodeId As %String, ByRef pSeen) As %Integer
+///
+/// pWithId (4.8.0, the edge path): a node this registers also gets the id property create_node gives
+/// every node, so MATCH (n {id: 'x'}) and properties(n) see an endpoint the edge created. The node
+/// loader passes 0: it writes the node's own properties, an id among them, right after.
+ClassMethod RegisterDefaultNode(pNodeId As %String, ByRef pSeen, pWithId As %Boolean = 0) As %Integer
 {
 	If pNodeId = "" { Return -1 }
 	If $Data(pSeen(pNodeId)) { Return 0 }
@@ -253,7 +257,12 @@ ClassMethod RegisterDefaultNode(pNodeId As %String, ByRef pSeen) As %Integer
 	&sql(SELECT 1 INTO :tFound FROM Graph_KG.nodes WHERE node_id = :pNodeId AND graph_id = '')
 	If SQLCODE = 0 { Return 0 }
 	&sql(INSERT INTO Graph_KG.nodes (node_id, graph_id) VALUES (:pNodeId, ''))
-	If (SQLCODE '= 0) && (SQLCODE '= -119) { Return SQLCODE }
+	// -119: another writer registered it in between, and its properties are that writer's
+	If SQLCODE = -119 { Return 0 }
+	If SQLCODE '= 0 { Return SQLCODE }
+	If 'pWithId { Return 0 }
+	&sql(INSERT INTO Graph_KG.rdf_props (graph_id, s, "key", val) SELECT '', :pNodeId, 'id', :pNodeId WHERE NOT EXISTS (SELECT 1 FROM Graph_KG.rdf_props WHERE graph_id = '' AND s = :pNodeId AND "key" = 'id'))
+	If SQLCODE < 0 { Return SQLCODE }
 	Return 0
 }
 
@@ -287,8 +296,8 @@ ClassMethod BulkIngestEdgesSQL(edgesJson As %String, predicate As %String = "KNO
 			// INSERT below is SQLCODE -121 and the Continue that follows skips the row
 			// without counting it, so the caller is told how many edges landed and it is
 			// wrong.
-			If ..RegisterDefaultNode(s, .tSeen) '= 0 { Continue }
-			If ..RegisterDefaultNode(o, .tSeen) '= 0 { Continue }
+			If ..RegisterDefaultNode(s, .tSeen, 1) '= 0 { Continue }
+			If ..RegisterDefaultNode(o, .tSeen, 1) '= 0 { Continue }
 			// The edge itself is asked for before it is written, for the same reason: on a
 			// re-ingest every one of these INSERTs is the duplicate u_spo_graph refuses,
 			// and a refused statement inside this transaction costs ~40ms. -119 is still

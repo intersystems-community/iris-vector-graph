@@ -45,6 +45,7 @@ from ._engine.schema import EmbeddingInventoryRow, QuarantinedVector
 from .errors import (
     CallerTransactionOpenError,
     EmbeddingsMissingError,
+    EngineClosedError,
     FusionLegError,
     GraphWriteError,
     IndexNotBuiltError,
@@ -163,6 +164,7 @@ __all__ = [
     "IVGError",
     "GraphWriteError",
     "CallerTransactionOpenError",
+    "EngineClosedError",
     "ClassesUnreadable",
     "IVGClientError",
     "IVGServerError",

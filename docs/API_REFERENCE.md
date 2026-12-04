@@ -57,6 +57,14 @@ def capabilities() -> iris_vector_graph.capabilities.IRISCapabilities
 
 What the namespace has deployed: the Graph.KG classes, `^KG`, `^NKG`.
 
+#### `close`
+
+```python
+def close() -> None
+```
+
+Close the engine's Native API connection and every connection the engine opened itself.
+
 #### `conn`
 
 ```python
@@ -3068,6 +3076,12 @@ Raised when a write's declared embedding identity disagrees with the one recorde
 `from iris_vector_graph import EmbeddingsMissingError`; subclass of `PrerequisiteError`.
 
 A vector operation needs embeddings that have not been generated.
+
+### `EngineClosedError`
+
+`from iris_vector_graph import EngineClosedError`; subclass of `IVGError`, `RuntimeError`.
+
+A call on an `IRISGraphEngine` after its `close()` (4.8.0).
 
 ### `FHIRGraphError`
 
