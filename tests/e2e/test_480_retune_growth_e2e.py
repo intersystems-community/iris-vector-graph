@@ -130,7 +130,8 @@ def test_a_commit_below_the_threshold_tunes_nothing(env):
     first = env.ceiling() + 200
     env.configure(first, 10)
     out = env.commit_from_objectscript("below", 50)
-    assert out["ok"] is True and "table_stats" not in out
+    # the threshold is every table's: rdf_props, three rows a node, may be past it; nodes is not
+    assert out["ok"] is True and "nodes" not in {t["table"] for t in (out.get("table_stats") or {}).get("tuned", [])}
     st = env.status()["nodes"]
     assert st["rows"] < first and st["due"] == first and st["tuned_rows"] == 0 and st["tuned_at"] == ""
 
