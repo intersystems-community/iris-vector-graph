@@ -114,6 +114,30 @@ ClassMethod ViaDynamic(pTable As %String) As %String
     Quit ..Out(tOk, tCode, tError)
 }
 
+/// Global references of each lookup's second execution in this process (warm; the first may prepare): a scan of
+/// the key's or label's rows reads thousands, the subject's index a handful. Measures the plan the commit would run.
+ClassMethod LookupGrefs() As %String
+{
+    Set tOut = {}
+    For tI = 1:1:2 {
+        Set tR = ##class(%SQL.Statement).%ExecDirect(, "SELECT val FROM Graph_KG.rdf_props WHERE s = ? AND ""key"" = ? AND COALESCE(graph_id, '') = ''", "p:5000", "name")
+        While tR.%Next() { }
+    }
+    Set tA = ##class(%SYSTEM.Process).GlobalReferences($J)
+    Set tR = ##class(%SQL.Statement).%ExecDirect(, "SELECT val FROM Graph_KG.rdf_props WHERE s = ? AND ""key"" = ? AND COALESCE(graph_id, '') = ''", "p:5000", "name")
+    While tR.%Next() { }
+    Set tOut.SetProp = ##class(%SYSTEM.Process).GlobalReferences($J) - tA
+    For tI = 1:1:2 {
+        Set tR = ##class(%SQL.Statement).%ExecDirect(, "SELECT 1 FROM Graph_KG.rdf_labels WHERE s = ? AND label = ? AND COALESCE(graph_id, '') = ''", "p:5000", "Probe")
+        While tR.%Next() { }
+    }
+    Set tA = ##class(%SYSTEM.Process).GlobalReferences($J)
+    Set tR = ##class(%SQL.Statement).%ExecDirect(, "SELECT 1 FROM Graph_KG.rdf_labels WHERE s = ? AND label = ? AND COALESCE(graph_id, '') = ''", "p:5000", "Probe")
+    While tR.%Next() { }
+    Set tOut.AddLabel = ##class(%SYSTEM.Process).GlobalReferences($J) - tA
+    Quit tOut.%ToJSON()
+}
+
 /// The two lookups as Graph.KG.LedgerApply runs them (Dynamic SQL, bound parameters): their cached plans.
 ClassMethod Lookups() As %String
 {
@@ -243,13 +267,15 @@ def test_route(route, capsys):
         w = iris.createIRIS(wconn)
         rec["lookups"] = str(w.classMethodValue("IVGProbe.Tune", "Lookups"))
         rec["cached_before"] = _cached(aconn)
+        rec["grefs_before"] = json.loads(str(w.classMethodValue("IVGProbe.Tune", "LookupGrefs")))
 
         rec["dynamic"] = {t: json.loads(str(w.classMethodValue("IVGProbe.Tune", "ViaDynamic", t))) for t in TABLES}
         rec["stats_after_dynamic"] = _stats(aconn)
         rec["result"] = {t: json.loads(str(w.classMethodValue("IVGProbe.Tune", ROUTES[route], t))) for t in TABLES}
         rec["stats_after"] = _stats(aconn)
         rec["plans_after"] = _plans(aconn)
-        w.classMethodValue("IVGProbe.Tune", "Lookups")
+        # the same process, the same statement text: a kept cached plan reads as many globals as before
+        rec["grefs_after"] = json.loads(str(w.classMethodValue("IVGProbe.Tune", "LookupGrefs")))
         rec["cached_after"] = _cached(aconn)
 
         # the same API called by the role itself over the Native API, no IVG or probe class in between
@@ -274,6 +300,9 @@ def test_route(route, capsys):
             cur.execute(f"TUNE TABLE Graph_KG.{t}")
         cur.close()
         rec["stats_admin"] = _stats(aconn)
+        rec["grefs_admin"] = json.loads(str(admin.classMethodValue("IVGProbe.Tune", "LookupGrefs")))
+        # whether %ExecDirectNoPriv runs TUNE TABLE at all (as the administrator, who may)
+        rec["nopriv_as_admin"] = json.loads(str(admin.classMethodValue("IVGProbe.Tune", "ViaNoPriv", "nodes")))
         rec["plans_admin"] = _plans(aconn)
         rec["audit"] = _audit(user, since)
         aconn.close()
