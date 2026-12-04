@@ -65,17 +65,17 @@ rows
 # → [['', 'bos'], ['trips', 'bos']]
 ```
 
-### `get_nodes_by_label` reads a named graph's node as the default graph's, and `apoc.meta.data` says STRING
+### Some catalogue and property reads answer every graph's rows together
 
-- **Symptom:** `get_node_ids_by_label(label)` answers the ids of every graph, and `get_nodes_by_label(label)` reads
-  them from the default graph: a named graph's node comes back with the default graph's labels and properties when the
-  default graph holds a node of the same id, and is missing when it does not. `CALL apoc.meta.data()` (and
-  `apoc.meta.schema()`) gives every node property the type `STRING`, and reads a label's keys from every graph.
-- **Versions:** all 4.x, found on 4.8.0. The property-side lookups (`get_nodes_by_property`) and
-  `db.schema.nodeTypeProperties` read one graph, with typed values, from 4.8.0.
-- **Workaround:** read a named graph's nodes by label in Cypher, `USE GRAPH 'g' MATCH (n:L) RETURN n`, or pass the
-  ids to `get_nodes(ids, graph='g')`; for property types, `USE GRAPH 'g' CALL db.schema.nodeTypeProperties()`.
-- **Check:** a node id held in two graphs, read through `get_nodes_by_label` and through `get_node(id, graph='g')`.
+- **Symptom:** `get_property_pairs`, `get_property_values`, `property_value_exists`, `get_property_pairs_like` and
+  `get_property_keys(label)` read every graph, and do not say which graph a row came from: a node ID held in two graphs
+  gives two pairs, and `get_property_keys('L')` lists another graph's keys for a node of the same ID. `CALL db.labels()`,
+  `CALL db.propertyKeys()` and `CALL db.relationshipTypes()` list every graph's names under `USE GRAPH` too.
+- **Versions:** all 4.x, found on 4.8.0. `get_nodes_by_property`, `get_nodes_by_label`, `db.schema.nodeTypeProperties`
+  and `apoc.meta.data` read one graph from 4.8.0.
+- **Workaround:** read one graph in Cypher, `USE GRAPH 'g' MATCH (n) WHERE n.k IS NOT NULL RETURN n.id, n.k`, or
+  `get_node_ids_by_property(key, graph='g')` and `get_nodes(ids, graph='g')`.
+- **Check:** a node ID held in two graphs with different values of one key, read both ways.
 
 ### A product of a constant `WITH` value inside a `CALL { }` answers null
 

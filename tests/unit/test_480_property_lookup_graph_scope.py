@@ -199,3 +199,104 @@ def test_node_type_properties_with_a_graph_that_cannot_be_one_raises():
     with pytest.raises(Exception, match="0"):
         eng.execute_cypher("USE GRAPH '0' CALL db.schema.nodeTypeProperties() YIELD propertyName", {},
                            raise_on_error=True)
+
+
+# ---------------------------------------------------------------------------
+# The siblings: get_node_ids_by_label / get_nodes_by_label take graph=; apoc.meta.data types and scopes its sample
+# ---------------------------------------------------------------------------
+
+LABELLED = {"": ["shared", "only-default"], "llx": ["shared", "only-llx"]}
+
+
+@pytest.mark.parametrize("graph, want", [
+    (None, ["shared", "only-default"]),
+    ("", ["shared", "only-default"]),
+    ("llx", ["shared", "only-llx"]),
+], ids=["omitted", "empty", "named"])
+def test_ids_by_label_read_the_graph_asked_for(graph, want):
+    eng, log = _engine([("rdf_labels", lambda params: [(s,) for s in LABELLED[params[-1]]])])
+    assert eng.get_node_ids_by_label("T", graph=graph) == want
+    [(sql, params)] = log
+    assert "graph_id = ?" in sql
+    assert params == ["T", "" if graph is None else graph]
+
+
+@pytest.mark.parametrize("graph", [None, "", "llx"], ids=["omitted", "empty", "named"])
+def test_nodes_by_label_hydrate_from_the_graph_they_matched_in(graph):
+    gid = "" if graph is None else graph
+    eng, log = _engine([
+        ("rdf_labels", lambda params: (
+            [(s,) for s in LABELLED[params[-1]]] if "label = ?" in log[-1][0]
+            else [(s, "T") for s in LABELLED[params[0]]])),
+        ("rdf_props", lambda params: [(s, "kind", f"{params[0] or 'default'}-{s}") for s in LABELLED[params[0]]]),
+    ])
+    nodes = eng.get_nodes_by_label("T", graph=graph)
+    assert [(n["id"], n["kind"]) for n in nodes] == [(s, f"{gid or 'default'}-{s}") for s in LABELLED[gid]]
+    graph_params = [params[-1] if "label = ?" in sql else params[0] for sql, params in log]
+    assert graph_params and set(graph_params) == {gid}, log
+
+
+@pytest.mark.parametrize("bad", ["0", "a\tb", 7])
+def test_a_label_lookup_in_a_graph_that_cannot_be_one_raises_before_reading(bad):
+    eng, log = _engine()
+    with pytest.raises(ValueError):
+        eng.get_node_ids_by_label("T", graph=bad)
+    with pytest.raises(ValueError):
+        eng.get_nodes_by_label("T", graph=bad)
+    assert log == []
+
+
+def _meta(eng, query):
+    r = eng.execute_cypher(query, {}, raise_on_error=True)
+    assert not r.error, r.error
+    rows = [dict(zip(r.columns, row)) for row in r.rows]
+    return {row["property"]: row["type"] for row in rows if row["label"] == "T"}, rows
+
+
+@pytest.mark.parametrize("use, want", [
+    ("USE GRAPH '' ", {"i": "INTEGER", "f": "FLOAT", "b": "BOOLEAN", "s": "STRING", "l": "LIST"}),
+    ("USE GRAPH 'g1' ", {"i": "STRING", "f": "INTEGER", "b": "BOOLEAN", "s": "STRING", "l": "LIST"}),
+    # without USE GRAPH, every graph: a key whose sampled values disagree is ANY
+    ("", {"i": "ANY", "f": "ANY", "b": "BOOLEAN", "s": "STRING", "l": "LIST"}),
+], ids=["default", "named", "all-graphs"])
+def test_apoc_meta_data_reports_the_sampled_types_of_the_graph_in_force(use, want):
+    rules = _schema_rules() + [("DISTINCT p FROM", lambda params: [("R",)])]
+    eng, log = _engine(rules)
+    got, rows = _meta(eng, use + "CALL apoc.meta.data() YIELD label, property, type, elementType, unique, index, existence")
+    assert got == want
+    assert [r for r in rows if r["label"] == "R"] == [
+        {"label": "R", "property": None, "type": "RELATIONSHIP", "elementType": "relationship", "unique": False,
+         "index": False, "existence": False}]
+    in_force = {"USE GRAPH '' ": {""}, "USE GRAPH 'g1' ": {"g1"}, "": {"", "g1"}}[use]
+    sample_reads = [params for sql, params in log if "TOP 50 s FROM" in sql or "CY_TYPED(val)" in sql]
+    assert sample_reads and {p[0] for p in sample_reads} == in_force
+    # the relationship types of the graph in force too
+    [(rel_sql, rel_params)] = [(sql, params) for sql, params in log if "DISTINCT p FROM" in sql]
+    assert rel_params == ([] if not use else [use.split("'")[1]])
+    assert ("graph_id = ?" in rel_sql) == bool(use)
+
+
+def test_apoc_meta_schema_reads_the_graph_in_force():
+    rules = _schema_rules() + [("DISTINCT p FROM", lambda params: [])]
+    eng, _ = _engine(rules)
+    r = eng.execute_cypher("USE GRAPH 'g1' CALL apoc.meta.schema() YIELD value", {}, raise_on_error=True)
+    props = r.rows[0][0]["T"]["properties"]
+    assert {k: v["type"] for k, v in props.items()} == {
+        "i": "STRING", "f": "INTEGER", "b": "BOOLEAN", "s": "STRING", "l": "LIST"}
+
+
+@pytest.mark.parametrize("name, want", [
+    ("Long", "INTEGER"), ("Double", "FLOAT"), ("Boolean", "BOOLEAN"), ("String", "STRING"), ("Map", "MAP"),
+    ("StringArray", "LIST"), ("LongArray", "LIST"), ("List", "LIST"),
+])
+def test_the_apoc_name_of_each_type(name, want):
+    from iris_vector_graph.prop_values import apoc_type_name
+
+    assert apoc_type_name({name}) == want
+
+
+def test_the_apoc_name_of_disagreeing_types_is_any():
+    from iris_vector_graph.prop_values import apoc_type_name
+
+    assert apoc_type_name({"Long", "String"}) == "ANY"
+    assert apoc_type_name({"LongArray", "StringArray"}) == "LIST"  # both lists

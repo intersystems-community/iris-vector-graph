@@ -301,3 +301,16 @@ def schema_type_name(value: Any) -> Optional[str]:
         kinds = {next((name for t, name in _ARRAY_TYPES if isinstance(e, t)), None) for e in value}
         return kinds.pop() if len(kinds) == 1 and None not in kinds else "List"
     return "String"
+
+
+#: `schema_type_name`'s names as APOC's `apoc.meta.data` spells them; every list type is LIST.
+_APOC_TYPES = {"Long": "INTEGER", "Double": "FLOAT", "Boolean": "BOOLEAN", "String": "STRING", "Map": "MAP"}
+
+
+def apoc_type_name(types) -> str:
+    """The one type `apoc.meta.data` reports for a property whose sampled values have the `schema_type_name` names
+    `types`: INTEGER, FLOAT, BOOLEAN, STRING, MAP or LIST (any list), ANY when the values disagree, NULL for none."""
+    names = {_APOC_TYPES.get(t, "LIST" if t.endswith("Array") or t == "List" else "ANY") for t in types}
+    if not names:
+        return "NULL"
+    return names.pop() if len(names) == 1 else "ANY"

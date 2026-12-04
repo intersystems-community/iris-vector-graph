@@ -286,13 +286,15 @@ CASES: List[Case] = [
          "CALL apoc.meta.data() YIELD label, property, type, elementType, unique, index, existence",
          {"label": "Person", "property": "name", "type": "STRING", "elementType": "node", "unique": False,
           "index": False, "existence": False}, n_rows=2,
-         rules=(("DISTINCT label", [("Person",)]), ('"key" FROM', [("name",)]), ("DISTINCT p FROM", [("KNOWS",)]))),
+         rules=(("DISTINCT graph_id, label", [("", "Person")]), ("TOP 50 s FROM", [("alice",)]),
+                ("CY_TYPED(val)", [("alice", "name", "Alice")]), ("DISTINCT p FROM", [("KNOWS",)]))),
     Case("apoc.meta.schema", "CALL apoc.meta.schema() YIELD value",
          # by hand: apoc.meta.data's two rows, a node label with one property and a relationship type
          {"value": {"Person": {"type": "node", "properties": {
              "name": {"type": "STRING", "indexed": False, "unique": False, "existence": False}}},
              "KNOWS": {"type": "relationship", "properties": {}}}},
-         rules=(("DISTINCT label", [("Person",)]), ('"key" FROM', [("name",)]), ("DISTINCT p FROM", [("KNOWS",)]))),
+         rules=(("DISTINCT graph_id, label", [("", "Person")]), ("TOP 50 s FROM", [("alice",)]),
+                ("CY_TYPED(val)", [("alice", "name", "Alice")]), ("DISTINCT p FROM", [("KNOWS",)]))),
     Case("gds.pageRank.stream", "CALL gds.pageRank.stream('g') YIELD nodeId, score RETURN nodeId, score",
          {"nodeId": "a", "score": 0.625}, n_rows=2,
          setup=_patch_engine(kg_PAGERANK=lambda damping, max_iterations: [("a", 0.625), ("b", 0.375)])),

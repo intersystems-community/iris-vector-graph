@@ -81,7 +81,7 @@ class TestGetNodesByLabel:
         sql = cursor.execute.call_args[0][0]
         assert "rdf_labels" in sql
         assert "JOIN" not in sql.upper()
-        assert cursor.execute.call_args[0][1] == ["Gene"]
+        assert cursor.execute.call_args[0][1] == ["Gene", ""]  # 4.8.0: the default graph
 
     def test_get_node_ids_by_label_empty(self):
         eng, conn, cursor = _make_eng()
@@ -98,8 +98,8 @@ class TestGetNodesByLabel:
         with patch.object(eng, "get_node_ids_by_label", return_value=["n1", "n2"]) as mock_ids:
             with patch.object(eng, "get_nodes", return_value=[{"id": "n1"}, {"id": "n2"}]) as mock_get:
                 result = eng.get_nodes_by_label("Person")
-        mock_ids.assert_called_once_with("Person")
-        mock_get.assert_called_once_with(["n1", "n2"])
+        mock_ids.assert_called_once_with("Person", graph="")
+        mock_get.assert_called_once_with(["n1", "n2"], graph="")
         assert result == [{"id": "n1"}, {"id": "n2"}]
 
     def test_get_nodes_by_label_empty_skips_get_nodes(self):

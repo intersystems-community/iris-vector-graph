@@ -2893,6 +2893,30 @@ class SchemaMixin:
                 types.setdefault(key, set()).add(name)
         return types
 
+    def _label_property_types(self, scope: Optional[str]) -> Dict[str, Dict[str, set]]:
+        """``{label: {key: {type name}}}`` for every label in graph ``scope`` (``""`` the default graph), or in every
+        graph when ``scope`` is None, a key's types then the union of each graph's own (4.8.0). Each (graph, label) is
+        sampled by ``_sampled_property_types``. The schema procedures' one read of property types."""
+        gid = None if scope is None else validate_graph_name(scope)
+        cursor = self.conn.cursor()
+        try:
+            if gid is None:
+                cursor.execute(f"SELECT DISTINCT graph_id, label FROM {self._ivg_schema}.rdf_labels")
+            else:
+                cursor.execute(
+                    f"SELECT DISTINCT graph_id, label FROM {self._ivg_schema}.rdf_labels WHERE graph_id = ?", [gid]
+                )
+            pairs = sorted({(validate_graph_name(g), label) for g, label in cursor.fetchall() if label},
+                           key=lambda p: (p[1], p[0]))
+            by_label: Dict[str, Dict[str, set]] = {}
+            for g, label in pairs:
+                keys = by_label.setdefault(label, {})
+                for key, types in self._sampled_property_types(cursor, g, label).items():
+                    keys.setdefault(key, set()).update(types)
+            return {label: by_label[label] for label in sorted(by_label)}
+        finally:
+            cursor.close()
+
     def get_schema_visualization(self) -> dict:
         """A schema diagram as ``{"nodes": [...], "relationships": [...]}``: one node per label, one
         relationship per predicate, read from ``rdf_labels``, ``rdf_props`` and ``rdf_edges``.

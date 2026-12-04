@@ -160,3 +160,66 @@ def test_visualization_reads_one_graph_per_sample_with_its_types(engines):
     [node] = [n for n in viz["nodes"] if n["name"] == TY]
     got = {p["name"]: p["type"] for p in node["properties"]}
     assert got in ({k: v[0] for k, v in DEFAULT_TYPES.items()}, {k: v[0] for k, v in NAMED_TYPES.items()}), got
+
+
+# ---------------------------------------------------------------------------
+# The siblings: get_node_ids_by_label / get_nodes_by_label, apoc.meta.data / apoc.meta.schema
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("graph", [None, ""], ids=["omitted", "empty"])
+def test_ids_by_label_default_graph(engines, graph):
+    assert sorted(engines["sql"].get_node_ids_by_label(LABEL, graph=graph)) == ["only-d", "shared"]
+
+
+def test_ids_by_label_named_graph(engines):
+    assert sorted(engines["sql"].get_node_ids_by_label(LABEL, graph=GA)) == ["only-a", "shared"]
+
+
+@pytest.mark.parametrize("graph, want", [
+    # 9e614038: ids of both graphs, read from the default graph: `shared` twice, both red, and only-a dropped
+    (None, [{"id": "only-d", "kind": "dflt"}, {"id": "shared", "kind": "dflt", "color": "red"}]),
+    (GA, [{"id": "only-a", "kind": "named"}, {"id": "shared", "kind": "named", "color": "blue"}]),
+], ids=["default", "named"])
+def test_nodes_by_label_each_graph_its_own(engines, graph, want):
+    got = sorted((_props(n) for n in engines["sql"].get_nodes_by_label(LABEL, graph=graph)), key=lambda p: p["id"])
+    assert got == want
+
+
+def test_a_label_lookup_in_a_graph_that_cannot_be_one_raises(engines):
+    with pytest.raises(ValueError):
+        engines["sql"].get_nodes_by_label(LABEL, graph="0")
+
+
+APOC = {"INTEGER": ("Long",), "FLOAT": ("Double",), "BOOLEAN": ("Boolean",), "STRING": ("String",)}
+
+
+def _apoc_names(types):
+    return {k: next((a for a, v in APOC.items() if v == t), "LIST" if t[0].endswith("Array") else None)
+            for k, t in types.items()}
+
+
+def _meta(e, use):
+    r = e.execute_cypher(use + "CALL apoc.meta.data() YIELD label, property, type, elementType, unique, index, existence",
+                         {}, raise_on_error=True)
+    rows = [dict(zip(r.columns, row)) for row in r.rows]
+    return {row["property"]: row["type"] for row in rows if row["label"] == TY}
+
+
+@pytest.mark.parametrize("route", ns463.ROUTES)
+@pytest.mark.parametrize("use, want", [
+    ("USE GRAPH '' ", _apoc_names(DEFAULT_TYPES)),
+    (f"USE GRAPH '{GT}' ", _apoc_names(NAMED_TYPES)),
+    # every graph: i (Long / String) and f (Double / Long) disagree, l is a list in both
+    ("", {**_apoc_names(DEFAULT_TYPES), **_apoc_names(NAMED_TYPES), "i": "ANY", "f": "ANY"}),
+], ids=["default", "named", "all-graphs"])
+def test_apoc_meta_data_types_of_the_graph_in_force(engines, route, use, want):
+    assert want["i"] in ("INTEGER", "STRING", "ANY") and want["l"] == "LIST"
+    assert _meta(engines[route], use) == want
+
+
+def test_apoc_meta_schema_reads_the_graph_in_force(engines):
+    r = engines["sql"].execute_cypher(f"USE GRAPH '{GT}' CALL apoc.meta.schema() YIELD value", {}, raise_on_error=True)
+    value = r.rows[0][0]
+    assert {k: v["type"] for k, v in value[TY]["properties"].items()} == _apoc_names(NAMED_TYPES)
+    assert LABEL not in value  # T480Lx is in the default graph and T480LxA only
