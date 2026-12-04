@@ -360,6 +360,10 @@ def guarded_connection(doc: Optional[str] = None) -> property:
 
     def get(obj):
         d = obj.__dict__
+        if d.get("_closed"):  # IRISGraphEngine.close() (4.8.0): a closed engine opens nothing again
+            from iris_vector_graph.errors import EngineClosedError
+
+            raise EngineClosedError(type(obj).__name__)
         guard = d.get("_schema_guard")
         if guard is not None and guard.pending:
             guard.ensure()

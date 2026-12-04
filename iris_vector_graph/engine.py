@@ -8,6 +8,8 @@ that can be used across any domain.
 """
 
 import contextlib
+import functools
+import inspect
 import json
 import logging
 import os
@@ -43,6 +45,7 @@ from iris_vector_graph._validate import (
     VectorSearchInput,
 )
 from iris_vector_graph.capabilities import IRISCapabilities
+from iris_vector_graph.errors import EngineClosedError
 from iris_vector_graph.exceptions import ClassesUnreadable
 from iris_vector_graph.constants import BULK_CHUNK_SIZE
 from iris_vector_graph.cypher.parser import parse_query
@@ -360,6 +363,9 @@ class IRISGraphEngine(
         self._native_conn = (
             None  # dedicated connection for iris.createIRIS — never used for cursor DDL
         )
+        # The connections this engine opened itself (from_connect, from_wrapper, a reconnect), which close() closes;
+        # a connection the caller passed is never in it (4.8.0)
+        self._owned_connections: List[Any] = []
         # Spec 262 (FR-006, FR-006a): before this engine sends any SQL, read the namespace's IVG Schema record. A
         # namespace recorded under another schema, or one no 4.6.0 setup has touched, refuses every database access
         # from here on (initialize_schema, status and remove_legacy_objects excepted), so the probes below are not run.
@@ -373,6 +379,7 @@ class IRISGraphEngine(
             self.vector_dtype = vector_element_type(self._detect_stored_vector_dtype())
         from iris_vector_graph.stores.iris_sql_store import IRISGraphStore
 
+        self._owns_store = store is None
         if store is None:
             self._store = IRISGraphStore(self.conn, namespace=self._namespace, schema=self._schema_prefix)
         else:
@@ -509,8 +516,23 @@ class IRISGraphEngine(
         # Standard connection seam: iris-embedded-python-wrapper's dbapi.connect
         # (drop-in for iris.connect with DB-API exception semantics).
         conn = _iris.dbapi.connect(**conn_params)
-        engine = cls(conn, embedding_dimension=embedding_dimension, namespace=namespace, **kwargs)
+        engine = cls._owning(conn, embedding_dimension=embedding_dimension, namespace=namespace, **kwargs)
         engine._connection_params = conn_params
+        return engine
+
+    @classmethod
+    def _owning(cls, conn, **kwargs) -> "IRISGraphEngine":
+        """An engine on ``conn``, a connection opened for it, which its ``close()`` closes. A constructor that raises
+        closes ``conn`` before the error goes on, as nobody else holds it."""
+        try:
+            engine = cls(conn, **kwargs)
+        except BaseException:
+            try:
+                conn.close()
+            except Exception as exc:
+                logger.warning("IRISGraphEngine: closing the connection of an engine that failed to build: %s", exc)
+            raise
+        engine._owned_connections.append(conn)
         return engine
 
     @classmethod
@@ -554,7 +576,71 @@ class IRISGraphEngine(
             raise RuntimeError(
                 "No IRIS connection available via wrapper. Provide hostname= or run inside IRIS."
             )
-        return cls(conn, embedding_dimension=embedding_dimension, namespace=namespace, **kwargs)
+        return cls._owning(conn, embedding_dimension=embedding_dimension, namespace=namespace, **kwargs)
+
+    # ── Lifecycle (4.8.0) ──
+
+    def close(self) -> None:
+        """Close the engine's Native API connection and every connection the engine opened itself.
+
+        The connections closed are the dedicated Native API connection the engine opens for class calls (a second
+        connection to the server, and a licence unit on Community), the one ``from_connect`` or ``from_wrapper``
+        opened, and any a reconnect opened in its place. A connection passed to the constructor is the caller's,
+        and stays open.
+
+        Idempotent: a second call does nothing. A connection that fails to close (one the server dropped already)
+        is logged at WARNING and the rest are still closed. Afterwards every call on the engine raises
+        ``EngineClosedError``, and nothing opens a connection again. ``with IRISGraphEngine.from_connect(...) as
+        engine:`` calls it on leaving the block.
+        """
+        d = self.__dict__
+        if d.get("_closed"):
+            return
+        d["_closed"] = True
+        native = d.get("_native_conn")
+        d["_native_conn"] = None
+        pending = [("Native API", native)] if native is not None else []
+        pending.extend(("own", c) for c in d.get("_owned_connections") or ())
+        d["_owned_connections"] = []
+        seen = set()
+        for what, conn in pending:
+            if id(conn) in seen:
+                continue
+            seen.add(id(conn))
+            try:
+                conn.close()
+            except Exception as exc:
+                logger.warning("IRISGraphEngine.close(): closing its %s connection failed: %s", what, exc)
+        # The engine's store reads the same connection; one passed to the constructor is the caller's, and is left
+        # as it is
+        store = d.get("_store")
+        if d.get("_owns_store") and store is not None:
+            store.__dict__["_closed"] = True
+        self._refuse_after_close()
+
+    def _refuse_after_close(self) -> None:
+        """Every public method raises ``EngineClosedError`` at its entry. Reading ``conn`` raises too, but many IVG
+        paths catch every exception and answer False or an empty result, which would turn the refusal into a
+        silent wrong answer (as for the schema check's guard, ``FirstAccessCheck.guard_methods``)."""
+        for name in dir(type(self)):
+            if name.startswith("_") or name == "close":
+                continue
+            raw = inspect.getattr_static(type(self), name, None)
+            if not inspect.isfunction(raw):  # properties, classmethods, staticmethods, data
+                continue
+
+            def refused(*args, **kwargs):
+                raise EngineClosedError()
+
+            self.__dict__[name] = functools.wraps(raw)(refused)
+
+    def __enter__(self) -> "IRISGraphEngine":
+        if self.__dict__.get("_closed"):
+            raise EngineClosedError()
+        return self
+
+    def __exit__(self, *exc_info) -> None:
+        self.close()
 
     def _native_privileges(self) -> bool:
         """Whether this connection's user holds SELECT on the four tables the native executor reads directly (spec 253,
@@ -889,6 +975,9 @@ class IRISGraphEngine(
         self._last_probe_ok = time.monotonic()
 
     def _reconnect_if_stale(self) -> None:
+        if self.__dict__.get("_closed"):
+            # before the probe: its "closed" would read as a dropped connection, and open a new one
+            raise EngineClosedError()
         try:
             cur = self.conn.cursor()
             cur.execute("SELECT 1")
@@ -898,7 +987,9 @@ class IRISGraphEngine(
                 if self._connection_params:
                     import iris as _iris
 
-                    self.conn = _iris.dbapi.connect(**self._connection_params)
+                    conn = _iris.dbapi.connect(**self._connection_params)
+                    self.conn = conn
+                    self.__dict__.setdefault("_owned_connections", []).append(conn)
                     logger.info("IRIS connection re-established after EPIPE")
                 else:
                     raise RuntimeError(
