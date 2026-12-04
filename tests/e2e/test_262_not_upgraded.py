@@ -225,7 +225,10 @@ def test_the_consolidation_route_keeps_the_ledger_history(two_schemas_with_ledge
     status = namespace["status"]
     assert (status["schema"], status["schema_recorded"]) == ("RAG", "inferred")
     assert status["ledger_history_copied"] == {"ledger_revisions": 3, "ledger_stats": 1}
-    assert _revisions(conn, "RAG") == before
+    # the copied revisions as they were, then the seal 4.8.0's setup adds to a ledger written before 4.8.0 (FR-006)
+    after = _revisions(conn, "RAG")
+    assert after[:3] == before
+    assert [[seq, kind, ops] for seq, _rid, kind, ops in after[3:]] == [[4, "seal", 1]]
     # 4. then the other schema's ledger tables go; 5. the adjacency index is rebuilt
     _run_sql(conn, doc_statements("consolidation-ledger-drop", "Graph_KG"))
     exec(doc_block("consolidation-rebuild"), namespace)  # noqa: S102
@@ -236,7 +239,7 @@ def test_the_consolidation_route_keeps_the_ledger_history(two_schemas_with_ledge
     nat = ns262.native(conn)
     assert int(nat.isDefined("^Graph.KG.LedgerRevisionD")) and int(nat.isDefined("^Graph.KG.LedgerStatsD"))
     engine = _engine(conn, "RAG")
-    assert [r.revision_id for r in engine.ledger.history(limit=10).revisions] == [rid for _s, rid, _k, _o in before]
-    assert engine.ledger.head().seq == 3
+    assert [r.revision_id for r in engine.ledger.history(limit=10).revisions] == [rid for _s, rid, _k, _o in after]
+    assert engine.ledger.head().seq == 4
     report = engine.ledger.verify()
     assert (report.result, report.differences) == ("equal", [])

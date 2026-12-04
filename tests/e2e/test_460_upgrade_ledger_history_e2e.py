@@ -68,27 +68,39 @@ def test_the_dry_run_counts_the_rows_it_would_copy(upg):
     assert upg["dry"]["ledger_history_copied"] == {"ledger_revisions": 3, "ledger_stats": 1}
 
 
+def _copied_then_sealed(upg):
+    """The three revisions 4.5.1 committed, copied as they were, then the one `seal` revision 4.8.0's setup adds to a
+    ledger written before 4.8.0 (spec 265 FR-006)."""
+    rows = _revisions(upg["conn"], SCHEMA)
+    assert rows[:3] == upg["before"]["revisions"]
+    assert [[seq, kind, ops] for seq, _rid, kind, ops in rows[3:]] == [[4, "seal", 1]]
+    return rows
+
+
 def test_every_revision_is_in_the_ivg_schemas_ledger_table(upg):
-    assert _revisions(upg["conn"], SCHEMA) == upg["before"]["revisions"]
+    _copied_then_sealed(upg)
     assert upg["status"]["ledger_history_copied"] == {"ledger_revisions": 3, "ledger_stats": 1}
+    seal = upg["status"]["ledger_seal"]
+    assert (seal["action"], seal["sealed_through"], seal["seal_seq"]) == ("sealed", 3, 4)
 
 
 def test_a_second_setup_copies_nothing(upg):
     assert upg["again"]["ledger_history_copied"] == {}
-    assert _revisions(upg["conn"], SCHEMA) == upg["before"]["revisions"]
+    assert upg["again"]["ledger_seal"]["action"] == "none"
+    _copied_then_sealed(upg)
 
 
 def test_history_lists_the_revisions_and_verify_is_equal(upg):
     engine = upg["engine"]
-    ids = {rid for _s, rid, _k, _o in upg["before"]["revisions"]}
+    ids = {rid for _s, rid, _k, _o in _copied_then_sealed(upg)}
     assert {r.revision_id for r in engine.ledger.history(limit=10).revisions} == ids
-    assert engine.ledger.head().seq == 3
+    assert engine.ledger.head().seq == 4
     report = engine.ledger.verify()
     # 4.7.2 reads nodes by graph: the seed's n5 and n6 are in graph `acme` too, as the bare endpoint rows of its edges,
     # which 4.5.1's genesis never recorded and which are part of those edges
     assert (report.result, report.differences) == ("equal", [])
     stats = ns262.rows(upg["conn"], f"SELECT state, head_seq FROM {SCHEMA}.ledger_stats")
-    assert [tuple(r) for r in stats] == [("enabled", 3)]
+    assert [tuple(r) for r in stats] == [("enabled", 4)]
 
 
 def test_the_temporalindexms_projection_is_gone(upg):
