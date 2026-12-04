@@ -245,7 +245,7 @@ def test_the_check_reads_a_few_globals_when_nothing_is_due(env):
     env.configure(10**12, 10)
     nat = env.nat
     for _ in range(2):  # warm: the state is found once a process
-        assert nat.classMethodValue(TUNE, "AfterWrite", SCHEMA) == ""
+        assert nat.classMethodValue(TUNE, "AfterWrite", SCHEMA) in ("", None)  # Native answers None for ""
 
     pid = nat.classMethodValue("%SYSTEM.SYS", "ProcessID")
 
@@ -255,7 +255,7 @@ def test_the_check_reads_a_few_globals_when_nothing_is_due(env):
     base = [grefs() for _ in range(4)]
     idle = min(b - a for a, b in zip(base, base[1:]))  # what a measuring call itself costs
     a = grefs()
-    assert nat.classMethodValue(TUNE, "AfterWrite", SCHEMA) == ""
+    assert nat.classMethodValue(TUNE, "AfterWrite", SCHEMA) in ("", None)  # Native answers None for ""
     b = grefs()
     check = (b - a) - idle
     assert check <= 25, (b - a, idle)
