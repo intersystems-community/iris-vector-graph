@@ -316,7 +316,10 @@ def test_the_tune_is_gather_table_stats_logging_to_the_null_device():
     """TUNE TABLE needs %ALTER_TABLE, which the ADMIN_GUIDE writing role lacks (its commits failed with -99);
     GatherTableStats takes the same statistics without that check, its log sent to the null device."""
     body = _method("TableTune", "TuneOne")
-    # with no log file it writes its log to the current device: a Native API caller's connection
-    assert 'Set tSC = $SYSTEM.SQL.Stats.Table.GatherTableStats(pSchema _ "." _ pTable, ..NullDevice())' in body
-    assert "$SYSTEM.Status.GetErrorText(tSC)" in body
+    assert 'Set tSC = ..Gather(pSchema _ "." _ pTable)' in body and "$SYSTEM.Status.GetErrorText(tSC)" in body
     assert "TUNE TABLE" not in body and "%ExecDirect" not in body and "Write " not in body
+    gather = _method("TableTune", "Gather")
+    # it writes its log to the current device, so that is the null device while it runs, and the caller's after;
+    # a log file (its second argument) left a Native API caller's connection unusable
+    assert "Set tSC = $SYSTEM.SQL.Stats.Table.GatherTableStats(pQualified)" in gather
+    assert gather.index("Use tNull") < gather.index("GatherTableStats(") < gather.index("Use tIO")
