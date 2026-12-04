@@ -2267,6 +2267,7 @@ class SchemaMixin:
                                      if iris_obj is not None else []),
                 "other_schemas": others,
                 "ledger_history_copied": legacy.copy_ledger_history(self.conn, schema, dry_run=True),
+                "ledger_seal": self._ledger_seal_plan(iris_obj),
                 "embedding_dimension": widths,
                 **self._plan_setup(in_schema(self.conn, schema), iris_obj, auto_deploy_objectscript),
             }
@@ -2310,6 +2311,9 @@ class SchemaMixin:
         elif not recorded:
             write_record(iris_obj, schema, __version__)
         conn.commit()
+        # Spec 265 FR-006: a ledger written before 4.8.0 is sealed here, once, after the classes are deployed and the
+        # ledger rows copied; a failure raises, with everything above committed
+        status["ledger_seal"] = self._seal_old_ledger(iris_obj, status["warnings"])
         left = [f"IVG tables in schema {s} ({c['nodes']} nodes, {c['rdf_edges']} edges) are not this namespace's IVG "
                 f"Schema ({schema}) and were left untouched" for s, c in others.items()]
         for line in left:
@@ -2323,6 +2327,72 @@ class SchemaMixin:
         if ready:
             logger.info("%s", ready)
         return status
+
+    @staticmethod
+    def _ledger_seal_plan(iris_obj) -> Dict[str, Any]:
+        """Spec 265 FR-006: what setup does with the namespace's ledger, read from ``^IVG.Ledger`` only (a dry run on a
+        namespace from before 4.8.0 has no ``Graph.KG.LedgerChain`` to ask). The test is ``LedgerChain.NeedsSeal``'s:
+        revisions, no chain entry at the head, and no chain ever written (``ChainDamaged`` otherwise). ``action`` is
+        ``would_seal`` (with ``sealed_through``, the head, and ``seal_seq``, the seal's own seq), ``none`` (nothing to
+        seal) or ``skipped`` (a ledger that needs a seal setup cannot give it); ``detail`` says why."""
+
+        def plan(action: str, detail: str, through: Optional[int] = None) -> Dict[str, Any]:
+            return {"action": action, "sealed_through": through,
+                    "seal_seq": None if through is None else through + 1, "detail": detail}
+
+        if iris_obj is None:
+            return plan("skipped", "no Native API on this connection: the ledger was not looked at")
+        head = int(iris_obj.get("^IVG.Ledger", "head") or 0)
+        if head < 1:
+            return plan("none", "the namespace has no ledger revisions")
+        if int(iris_obj.isDefined("^IVG.Ledger", "chain", head) or 0):
+            return plan("none", f"the ledger has its hash chain through revision {head}")
+        if str(iris_obj.get("^IVG.Ledger", "meta", "chained") or "") == "1":
+            return plan("skipped", f"the chain of revision {head} is missing: the ledger's chain was edited outside "
+                                   "IVG, and a seal would vouch for the records as they are now. Run ledger.verify() "
+                                   "and restore the ledger from a copy")
+        state = str(iris_obj.get("^IVG.Ledger", "meta", "state") or "never-enabled")
+        if state != "enabled":
+            return plan("skipped", f"the ledger is {state} and has revisions 1 to {head} without a hash chain "
+                                   "(written before 4.8.0): enable it, then call ledger.seal() or run "
+                                   "initialize_schema() again")
+        return plan("would_seal", f"revisions 1 to {head} have no hash chain (written before 4.8.0)", head)
+
+    def _seal_old_ledger(self, iris_obj, warnings: List[str]) -> Dict[str, Any]:
+        """Seal a ledger written before 4.8.0 (``_ledger_seal_plan``) with ``ledger.seal()``: one revision of kind
+        ``seal``, actor ``system:ledger-seal``. ``action`` is ``sealed``, ``none`` or ``skipped``; a skip that needs the
+        operator is also a warning. A seal the server refuses or that fails raises ``LedgerError``: setup has committed
+        everything else, the seal is its own transaction, and running setup again (or ``ledger.seal()``) retries it."""
+        from iris_vector_graph._engine.class_deploy import class_exists
+        from iris_vector_graph.ledger.errors import LedgerError
+
+        plan = self._ledger_seal_plan(iris_obj)
+        head = plan["sealed_through"]
+        if plan["action"] == "would_seal" and not class_exists(iris_obj, "Graph.KG.LedgerChain"):
+            plan.update(action="skipped", sealed_through=None, seal_seq=None,
+                        detail=f"revisions 1 to {head} have no hash chain and Graph.KG.LedgerChain is not compiled "
+                               "in the namespace: deploy IVG's classes and run initialize_schema() again")
+        if plan["action"] == "skipped" and iris_obj is not None:
+            warnings.append(f"ledger not sealed: {plan['detail']}")
+            logger.warning("IVG setup: %s", warnings[-1])
+        if plan["action"] != "would_seal":
+            return plan
+        try:
+            result = self.ledger.seal()
+        except Exception as exc:
+            raise LedgerError(
+                f"initialize_schema() set the namespace up and committed it, but sealing its ledger (revisions 1 to "
+                f"{head}, written before 4.8.0) failed: {exc}. The seal is one transaction and wrote nothing; run "
+                "initialize_schema() again or call engine.ledger.seal()"
+            ) from exc
+        if not result.created:
+            return {"action": "none", "sealed_through": None, "seal_seq": None,
+                    "detail": "the ledger was sealed by another process first"}
+        logger.info("IVG setup: sealed the ledger: revision %s hashes revisions 1 to %s", result.seal_seq,
+                    result.sealed_through)
+        return {"action": "sealed", "sealed_through": result.sealed_through, "seal_seq": result.seal_seq,
+                "detail": f"revision {result.seal_seq} (kind seal) computed the hash chain over revisions 1 to "
+                          f"{result.sealed_through}"}
 
     def _base_tables(self, cursor) -> set:
         """The base tables of the IVG Schema, by name."""

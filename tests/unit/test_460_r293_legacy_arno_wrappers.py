@@ -314,6 +314,9 @@ def test_setup_and_its_dry_run_report_both(monkeypatch):
                         raising=False)
     monkeypatch.setattr(IRISGraphEngine, "_refuse_width_change", lambda self, cur, dim, rewidth: None)  # 4.7.0 row 25
     monkeypatch.setattr(IRISGraphEngine, "_plan_setup", lambda self, *a: {})  # R050's plan: not this test's subject
+    # spec 265 FR-006's seal: not this test's subject
+    monkeypatch.setattr(IRISGraphEngine, "_ledger_seal_plan", staticmethod(lambda native: {}))
+    monkeypatch.setattr(IRISGraphEngine, "_seal_old_ledger", lambda self, native, warnings: {})
 
     class Conn:
         def cursor(self):

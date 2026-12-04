@@ -126,7 +126,8 @@ fourth record by a raw write that bypasses the triggers: `verify()` names revisi
 7. **Given** a graph state, **When** a tool outside IVG, written from the published construction without importing IVG,
    reads the byte-stable export of that state (spec 263) and computes its root, **Then** it equals the state root IVG
    reports for that revision.
-8. **Given** a ledger created before 4.8.0, **When** it is first used on 4.8.0, **Then** its history is sealed (FR-006):
+8. **Given** a ledger created before 4.8.0, **When** `initialize_schema()` runs on 4.8.0 (or, where setup has not
+   sealed it, at its first commit), **Then** its history is sealed (FR-006):
    one revision of kind `seal` computes the chain over the existing history and records the anchor, and `verify()`
    reports from which `seq` the chain is original and which part was sealed.
 9. **Given** any of the failures above, **When** `verify()` reports them, **Then** the live-store comparison (the
@@ -440,7 +441,12 @@ back; filter history by instance; export PROV-O for the range and find the field
   committed once, which computes record digests and chain hashes for the existing revisions and records the anchor at
   the seal. The seal MUST NOT edit any earlier revision's existing columns beyond filling the new digest and chain
   columns, once. `verify()` MUST report the first `seq` from which the chain is original and the span that was sealed.
-  [Open question 3.]
+  [Open question 3.] The seal MUST be made by `initialize_schema()`, the upgrade step run once per namespace, after the
+  classes are deployed (decided 2026-12-03), with actor `system:ledger-seal`; setup's status MUST report it as
+  `ledger_seal` (`sealed`, `none`, or `skipped` with a warning when the ledger is disabled, its chain damaged or the
+  chain class missing), `initialize_schema(dry_run=True)` MUST report `would_seal` and write nothing, and a seal that
+  fails MUST raise after the rest of setup is committed. A second setup and `ledger.seal()` MUST write nothing on a
+  sealed ledger. The first commit or redaction on a ledger setup has not sealed MUST seal it in the same transaction.
 - **FR-007**: The system MUST expose an anchor (head `seq` and chain hash) and accept one in `verify(anchor=...)`. A
   mismatch MUST be reported as one of: the chain is shorter than the anchor, or the hash at the anchor's `seq` differs.
 - **FR-008**: The construction of the state root MUST be published as a standalone document in `docs/` with test vectors,
@@ -642,7 +648,7 @@ back; filter history by instance; export PROV-O for the range and find the field
   of the three; a descriptor containing a credential is refused in 100% of a fixed set of at least 10 credential
   shapes.
 - **SC-013 Compatibility**: With no ledger, the unit suite, the openCypher conformance suite and the existing ledger
-  end-to-end files pass with no new failures. With a 4.7.x ledger sealed on first use, the full history verifies and
+  end-to-end files pass with no new failures. With a 4.7.x ledger sealed by setup, the full history verifies and
   the existing read APIs return what they returned.
 - **SC-014 Test-first**: Every user story has at least one end-to-end test against the project's enterprise container
   that fails before the work and passes after. The answers in these tests come from the hand-kept expected state, not

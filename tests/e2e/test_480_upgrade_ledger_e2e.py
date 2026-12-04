@@ -4,7 +4,9 @@ The starting point is 4.7.2's own code, not a ledger made to look old: `scripts/
 checks the tag out, sets a scratch namespace up with it, and runs `run_legacy_history` through it (rows written before
 the ledger, the ledger enabled, four changesets, an erase and a redaction; the history is spelled out in
 `_legacy_history_child`). Then this checkout upgrades the namespace in place: `initialize_schema()`, the call the
-upgrade notes name, then `ledger.seal()`.
+upgrade notes name, which seals the ledger (FR-006); `ledger.seal()` after it finds nothing to do. A second 4.7.2 ledger
+gets this checkout's classes without setup (`deploy_packaged_classes`, as an operator who compiles the classes some
+other way does): it stays unsealed until its first commit seals it.
 
 Two scratch namespaces, each dropped and made anew by the fixture (IVG_NS_IVG470UP: the legacy one; IVG_NS_IVG470UPL: a
 fresh deploy for comparison):
@@ -143,6 +145,7 @@ def up():
     from build_release_namespace import build, run_legacy_history
 
     from iris_vector_graph import IRISGraphEngine
+    from iris_vector_graph._engine.class_deploy import deploy_packaged_classes
     from iris_vector_graph.ledger import Changeset
     from iris_vector_graph.ledger.errors import LedgerNotSealedError
 
@@ -167,14 +170,8 @@ def up():
     ev["v0"] = led.verify()
     ev["head0"] = led.head()
     ev["history0"] = sorted(led.history(limit=50).revisions, key=lambda r: r.seq)
-    state0 = led.reconstruct(ev["history0"][4].revision_id)  # revision 5: the tenant's last changeset, before its erase
-    ev["reconstruct0"] = ({i: (sorted(n.labels), dict(n.props)) for i, n in state0.nodes.items()},
-                          sorted((st.s, st.p, st.o) for st in state0.statements.values()))
-    try:
-        led.anchor()
-        ev["anchor_error"] = None
-    except LedgerNotSealedError as exc:
-        ev["anchor_error"] = exc
+    ev["reconstruct0"] = _reconstruct(led, ev["history0"][4].revision_id)
+    ev["anchor0"] = led.anchor()
 
     ev["seal1"] = led.seal()
     ev["post"] = _snapshot(conn)
@@ -201,12 +198,24 @@ def up():
                                        "AND TABLE_TYPE = 'BASE TABLE' ORDER BY 1", [SCHEMA])
     conn.close()
 
-    # a second 4.7.2 ledger, never sealed by a call: its first commit on 4.8.0 seals it in the same transaction
+    # a second 4.7.2 ledger with this checkout's classes and no setup: unsealed until its first commit on 4.8.0, which
+    # seals it in the same transaction
     build("v4.7.2", NS_FRESH, seed=False)
     run_legacy_history("v4.7.2", NS_FRESH)
     cconn = ns262.connect(NS_FRESH)
+    deployed = deploy_packaged_classes(cconn)
+    assert deployed is not None and not deployed.failed, deployed
     cengine = IRISGraphEngine(cconn, embedding_dimension=8, namespace=NS_FRESH, native_cypher=False)
-    cengine.initialize_schema()
+    cled = cengine.ledger
+    unsealed = {"verify": cled.verify(), "head": cled.head(), "classes": _classes(cconn)}
+    unsealed["history"] = sorted(cled.history(limit=50).revisions, key=lambda r: r.seq)
+    unsealed["reconstruct"] = _reconstruct(cled, unsealed["history"][4].revision_id)
+    try:
+        cled.anchor()
+        unsealed["anchor_error"] = None
+    except LedgerNotSealedError as exc:
+        unsealed["anchor_error"] = exc
+    ev["unsealed"] = unsealed
     cs = Changeset(actor="user:ada", actor_type="user", message="after the upgrade")
     cs.create_node("post:n", ["Late"], {"s": "é"})
     cs.create_relationship("post:n", "KNOWS", "pre:a", {"w": "9"})
@@ -241,6 +250,13 @@ def up():
     ev["fresh_shapes_set"] = _can_write_shape_log(fnat)
     fconn.close()
     yield ev
+
+
+def _reconstruct(led, revision_id):
+    """The nodes and relationships `reconstruct(revision_id)` gives, comparable by value."""
+    state = led.reconstruct(revision_id)
+    return ({i: (sorted(n.labels), dict(n.props)) for i, n in state.nodes.items()},
+            sorted((st.s, st.p, st.o) for st in state.statements.values()))
 
 
 def _can_write_shape_log(nat) -> bool:
@@ -340,6 +356,11 @@ def test_a_dry_run_changes_nothing_in_the_namespace(up):
     assert up["after_dry"] == up["before"]
 
 
+def test_a_dry_run_says_it_would_seal_the_ledger(up):
+    plan = up["dry"]["ledger_seal"]
+    assert (plan["action"], plan["sealed_through"], plan["seal_seq"]) == ("would_seal", 6, 7)
+
+
 def test_initialize_schema_adds_the_new_classes(up):
     assert set(NEW_CLASSES) <= up["mid"]["classes"]
     assert up["status"]["objectscript_deployed"]
@@ -352,22 +373,29 @@ def test_initialize_schema_loses_no_row_and_changes_none(up):
 
 
 def test_ledger_revisions_keeps_every_old_column_and_gains_the_new_ones_empty(up):
-    same, cols = _same_old_columns(up["before"], up["mid"], "ledger_revisions")
-    assert same
-    assert NEW_COLUMNS <= {c.lower() for c in cols}
-    after_cols, after_rows = up["mid"]["tables"]["ledger_revisions"]
+    """The six rows 4.7.2 wrote, column for column, and the seal's row (revision 7) added by setup."""
+    (cols_b, rows_b), (cols_a, rows_a) = up["before"]["tables"]["ledger_revisions"], up["mid"]["tables"]["ledger_revisions"]
+    idx = [cols_a.index(c) for c in cols_b]
+    assert set(rows_b) <= {tuple(row[i] for i in idx) for row in rows_a}
+    assert len(rows_b) == 6 and len(rows_a) == 7
+    assert NEW_COLUMNS <= {c.lower() for c in cols_a}
     for name in NEW_COLUMNS:
-        i = [c.lower() for c in after_cols].index(name)
-        assert {row[i] for row in after_rows} <= {"None", "''"}, name
-    assert len(after_rows) == 6
+        i = [c.lower() for c in cols_a].index(name)
+        assert {row[i] for row in rows_a} <= {"None", "''"}, name
 
 
 def test_ledger_stats_keeps_every_old_column(up):
-    """The counters row 4.7.2 wrote (one row): head, commit counts, the last verify and the enabled time."""
-    same, cols = _same_old_columns(up["before"], up["mid"], "ledger_stats")
-    assert same
-    assert "unchanged_commits" in {c.lower() for c in cols}
-    assert len(up["mid"]["tables"]["ledger_stats"][1]) == 1
+    """The counters row 4.7.2 wrote (one row): head, commit counts, the last verify and the enabled time. Every old
+    column is as it was but the two the seal's revision moves, the head and the commit count, each by one."""
+    (cols_b, [row_b]), (cols_a, rows_a) = up["before"]["tables"]["ledger_stats"], up["mid"]["tables"]["ledger_stats"]
+    [row_a] = rows_a
+    after = {c.lower(): v for c, v in zip(cols_a, row_a)}
+    for c, v in zip(cols_b, row_b):
+        if c.lower() in ("head_seq", "commits_ok"):
+            assert int(after[c.lower()]) == int(v) + 1, c
+        else:
+            assert after[c.lower()] == v, c
+    assert "unchanged_commits" in after
 
 
 def test_stats_reads_the_counters_4_7_2_wrote(up):
@@ -375,23 +403,33 @@ def test_stats_reads_the_counters_4_7_2_wrote(up):
     cols, rows = up["before"]["tables"]["ledger_stats"]
     [row] = rows
     raw = {c.lower(): v for c, v in zip(cols, row)}
-    stats = up["stats0"]
-    assert stats.state == "enabled" and stats.head_seq == int(raw["head_seq"]) == 6
-    assert stats.commits_ok == int(raw["commits_ok"]) > 0
+    stats = up["stats0"]  # after setup, whose seal is one more revision
+    assert stats.state == "enabled" and stats.head_seq == int(raw["head_seq"]) + 1 == 7
+    assert stats.commits_ok == int(raw["commits_ok"]) + 1 > 1
     assert repr(stats.enabled_ms) == raw["enabled_ms"]
     assert repr(stats.last_verify_ms) == raw["last_verify_ms"] and raw["last_verify_ms"] != "None"
     assert stats.last_verify_result == "equal"
     assert stats.unchanged_commits == 0  # a counter 4.7.2 never wrote reads as none counted, not as someone else's value
 
 
-def test_initialize_schema_touches_no_ledger_global_and_adds_no_chain(up):
-    assert up["mid"]["ledger"] == up["before"]["ledger"]
+def test_initialize_schema_seals_the_ledger_once(up):
+    seal = up["status"]["ledger_seal"]
+    assert (seal["action"], seal["sealed_through"], seal["seal_seq"]) == ("sealed", 6, 7)
+    assert not [w for w in up["status"]["warnings"] if "seal" in w]
+    mid, before = up["mid"]["ledger"], up["before"]["ledger"]
+    # every ^IVG.Ledger node the 4.7.2 ledger held is there with its value, but the head pointer, which names the seal
+    for subs, value in before.items():
+        if subs != ("head",):
+            assert mid.get(subs) == value, subs
+    assert {int(k[1]) for k in mid if k[:1] == ("chain",) and len(k) == 2} == {1, 2, 3, 4, 5, 6, 7}
+    assert up["head0"].seq == 7
     # ^KG is derived from the rows (setup rebuilds the counters beside it); the adjacency itself is what it was
     for part in ("out", "in"):
         assert _kg_part(up["mid"], part) == _kg_part(up["before"], part) != {}, part
 
 
 def test_a_second_initialize_schema_changes_nothing(up):
+    assert up["status_again"]["ledger_seal"]["action"] == "none"
     assert up["mid_again"]["tables"] == up["mid"]["tables"]
     assert up["mid_again"]["ledger"] == up["mid"]["ledger"]
     assert up["mid_again"]["classes"] == up["mid"]["classes"]
@@ -404,12 +442,16 @@ def test_the_namespace_holds_the_same_ledger_classes_and_tables_as_a_fresh_deplo
 
 
 # --------------------------------------------------------------------------- #
-# (a) before the seal
+# (a) a 4.7.2 ledger with 4.8.0's classes and no setup: unsealed until its first commit
 # --------------------------------------------------------------------------- #
 
 
+def test_the_unsealed_namespace_has_the_new_classes(up):
+    assert set(NEW_CLASSES) <= up["unsealed"]["classes"]
+
+
 def test_before_the_seal_verify_says_unsealed_and_not_intact(up):
-    report = up["v0"]
+    report = up["unsealed"]["verify"]
     assert report.chain.status == "unsealed"
     assert not report.chain.intact and not report.ok
     assert report.chain.failures == []  # a ledger that was never sealed is not a broken one
@@ -417,15 +459,26 @@ def test_before_the_seal_verify_says_unsealed_and_not_intact(up):
 
 
 def test_before_the_seal_the_history_reads_as_it_did(up):
-    assert [(r.seq, r.revision_id, r.kind) for r in up["history0"]] == [tuple(r) for r in up["legacy"]["revisions"]]
-    assert up["head0"].seq == 6 and up["head0"].chain_hash is None
+    got = up["unsealed"]
+    assert [r.kind for r in got["history"]] == [k for _s, _r, k in up["legacy"]["revisions"]]
+    assert got["head"].seq == 6 and got["head"].chain_hash is None
 
 
-def test_before_the_seal_a_past_revision_reconstructs_from_the_4_7_2_records(up):
+def test_before_the_seal_there_is_no_anchor_to_keep(up):
+    error = up["unsealed"]["anchor_error"]
+    assert error is not None and "seal()" in str(error)
+
+
+# --------------------------------------------------------------------------- #
+# (a) the seal setup made
+# --------------------------------------------------------------------------- #
+
+
+def _expected_revision_5(rec):
     """Revision 5, by hand: pre:a and pre:b as they were (c:1 was deleted in 4). The tenant's three nodes and their
     relationship were created in 2 and 5, and the redaction in 6 tombstoned every record of them: a tombstone keeps the
     record's digest and nothing to replay, so they are not in the reconstruction."""
-    nodes, rels = up["reconstruct0"]
+    nodes, rels = rec
     assert nodes == {
         "pre:a": (["Employee", "Person"], {"name": "Ada", "age": "41"}),
         "pre:b": (["Person"], {"name": "Zoë"}),
@@ -433,18 +486,29 @@ def test_before_the_seal_a_past_revision_reconstructs_from_the_4_7_2_records(up)
     assert rels == [("pre:a", "KNOWS", "pre:b")]
 
 
-def test_before_the_seal_there_is_no_anchor_to_keep(up):
-    assert up["anchor_error"] is not None and "seal()" in str(up["anchor_error"])
+def test_a_past_revision_reconstructs_from_the_4_7_2_records_before_and_after_the_seal(up):
+    _expected_revision_5(up["unsealed"]["reconstruct"])
+    _expected_revision_5(up["reconstruct0"])
 
 
-# --------------------------------------------------------------------------- #
-# (a) the seal
-# --------------------------------------------------------------------------- #
+def test_after_setup_the_history_is_the_4_7_2_history_and_the_seal(up):
+    assert [(r.seq, r.revision_id, r.kind) for r in up["history0"][:6]] == [tuple(r) for r in up["legacy"]["revisions"]]
+    assert [(r.seq, r.kind, r.actor) for r in up["history0"][6:]] == [(7, "seal", "system:ledger-seal")]
+    assert up["head0"].seq == 7 and up["head0"].chain_hash
+    assert up["anchor0"].seq == 7 and up["anchor0"].hash == up["head0"].chain_hash
 
 
-def test_seal_writes_exactly_one_revision_of_kind_seal(up):
+def test_after_setup_verify_is_intact_and_names_the_sealed_span(up):
+    report = up["v0"]
+    assert report.ok, [str(f) for f in report.chain.failures] + [str(report.roots)]
+    assert (report.chain.status, report.chain.sealed_through, report.chain.original_from) == ("intact", 6, 7)
+    assert report.result == "equal"
+
+
+def test_seal_after_setup_writes_nothing(up):
     seal = up["seal1"]
-    assert seal.created and (seal.seal_seq, seal.sealed_through) == (7, 6)
+    assert not seal.created and (seal.seal_seq, seal.sealed_through) == (7, 6)
+    assert up["post"]["ledger"] == up["mid"]["ledger"]
     assert [(r.seq, r.kind) for r in up["history2"] if r.seq >= 7] == [(7, "seal"), (8, "changeset")]
     assert [r.kind for r in up["history2"]].count("seal") == 1
 
