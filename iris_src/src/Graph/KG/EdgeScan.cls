@@ -261,8 +261,12 @@ ClassMethod RegisterDefaultNode(pNodeId As %String, ByRef pSeen, pWithId As %Boo
 	If SQLCODE = -119 { Return 0 }
 	If SQLCODE '= 0 { Return SQLCODE }
 	If 'pWithId { Return 0 }
-	&sql(INSERT INTO Graph_KG.rdf_props (graph_id, s, "key", val) SELECT '', :pNodeId, 'id', :pNodeId WHERE NOT EXISTS (SELECT 1 FROM Graph_KG.rdf_props WHERE graph_id = '' AND s = :pNodeId AND "key" = 'id'))
-	If SQLCODE < 0 { Return SQLCODE }
+	// The node is this call's own, so an id row is there only when an SQL DELETE removed its node and left the row
+	// (rdf_props has no foreign key): pk_props refuses the INSERT (-119, ~33us) and that row is kept. Asking first
+	// cost more than the write: in a namespace whose rdf_props statistics were taken near empty the optimizer read
+	// idx_props_key, every node's id row, for the NOT EXISTS (7.6ms a row over 10,000 nodes; this INSERT 37us).
+	&sql(INSERT INTO Graph_KG.rdf_props (graph_id, s, "key", val) VALUES ('', :pNodeId, 'id', :pNodeId))
+	If (SQLCODE < 0) && (SQLCODE '= -119) { Return SQLCODE }
 	Return 0
 }
 

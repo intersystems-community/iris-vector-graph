@@ -146,19 +146,29 @@ class TestBulkIngestEdges:
         assert ms < 5000, f"50 BulkIngestEdges took {ms:.0f}ms"
 
     def test_bulk_ingest_throughput_10k(self, engine, pfx):
-        """10K edges/s, driven the way a bulk load should be: in chunks.
+        """5K edges/s, driven the way a bulk load should be: in chunks.
 
-        `BulkIngestEdgesSQL` wraps each call it is given in one transaction, and a
-        transaction's per-row cost grows with its size. Measured on
-        `ivg-iris-enterprise` over the same 10,000 edges (spec 230, FR-034):
+        `BulkIngestEdgesSQL` wraps each call it is given in one transaction. `batch_size` was 50000, so every edge
+        landed in a single transaction; the chunk size is the caller's to choose, which is the thing being asserted
+        here. Spec 230 (FR-034) measured 13,123 e/s at 500 rows a transaction, and the floor was 10K.
 
-            250 rows/txn ... 13803 e/s      2000 rows/txn ... 11093 e/s
-            500 rows/txn ... 13123 e/s      5000 rows/txn ...  7885 e/s
-           1000 rows/txn ... 10989 e/s     10000 rows/txn ...  6426 e/s
+        4.8.0: each endpoint the call creates also gets its `id` row in `rdf_props` (about one new node an edge here),
+        and the optional iFind index on `rdf_props.val` (`idx_props_val_ifind`) files it. Measured on
+        `ivg-iris-enterprise`, 10,000 edges and 10,100 new endpoints a load, in a new namespace:
 
-        `batch_size` was 50000, so every edge landed in a single transaction and this
-        measured the worst point on that curve rather than the ingest. The chunk size
-        is the caller's to choose, which is the thing being asserted here.
+            500 rows/txn, first load / second load (e/s)
+            no id row (4.7.2) ................... 12,100-12,500 / 16,400-16,800
+            id row, without idx_props_val_ifind . 10,300        / 13,500
+            id row, with idx_props_val_ifind .... 6,200-7,700   / 8,100-8,400
+
+            id row with the iFind index, after a first load, by rows a transaction (e/s)
+            250 ... 9171    1000 ... 8026    5000 ... 9198
+            500 ... 8255    2000 ... 8675   10000 ... 9246
+            the same without the iFind index: 13983, 14163, 12584, 14195, 15439, 16119
+
+        The floor is 5K since 4.8.0: the iFind index is what costs, and setup builds it. Whether new namespaces
+        skip it is in the 4.9.0 plan. tests/e2e/test_480_bulk_ingest_endpoint_id_cost_e2e.py checks that a row of a
+        second load costs no more than one of the first.
         """
         from iris_vector_graph.schema import _call_classmethod_large
         import iris as iris_mod
@@ -174,7 +184,7 @@ class TestBulkIngestEdges:
             # the ingest above ran and must not fail; a wall-clock bound means nothing on a host shared with the other
             # shards' containers (5375 e/s in the 2026-11-07 sharded gate); the speed gate measures performance
             pytest.skip(f"throughput bound not checked under the parallel gate (IVG_GATE_PARALLEL=1; {rate:.0f} e/s)")
-        assert rate > 10000, f"BulkIngestEdges throughput {rate:.0f} e/s — expected >10K e/s"
+        assert rate > 5000, f"BulkIngestEdges throughput {rate:.0f} e/s — expected >5K e/s"
 
 
 class TestTemporalIngest:

@@ -174,3 +174,28 @@ def test_a_temporal_structural_row_registers_its_endpoints_bare_before_create_ed
     _own_structural_row(eng, "a", "R", "b", None, "g")
     assert calls[0] == ("ensure", [("g", "a"), ("g", "b")], False)
     assert calls[1][0] == "create_edge"
+
+
+# ------------------------------------------------- the server path: Graph.KG.EdgeScan.RegisterDefaultNode(pWithId=1)
+
+
+def _register_default_node() -> str:
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[2] / "iris_src" / "src" / "Graph" / "KG" / "EdgeScan.cls").read_text()
+    start = src.index("ClassMethod RegisterDefaultNode(")
+    return src[start : src.index("\n}\n", start)]
+
+
+def test_the_server_paths_id_row_reads_no_rdf_props_row_first():
+    """BulkIngestEdgesSQL's endpoints. The node is the call's own (its INSERT succeeded), so the id row goes in with a
+    plain INSERT and pk_props refuses an orphan's (-119, left as it is). A NOT EXISTS read of rdf_props without the
+    guard_from hints read idx_props_key, every node's id row, in a new namespace: the load grew quadratically
+    (tests/e2e/test_480_bulk_ingest_endpoint_id_cost_e2e.py)."""
+    body = _register_default_node()
+    statements = [line.strip() for line in body.splitlines() if line.strip().startswith("&sql(")]
+    assert [s for s in statements if "rdf_props" in s] == [
+        "&sql(INSERT INTO Graph_KG.rdf_props (graph_id, s, \"key\", val) VALUES ('', :pNodeId, 'id', :pNodeId))"
+    ]
+    after = body[body.index("&sql(INSERT INTO Graph_KG.rdf_props"):]
+    assert "If (SQLCODE < 0) && (SQLCODE '= -119) { Return SQLCODE }" in after
