@@ -74,8 +74,8 @@ ClassMethod NextDue(pRows As %Integer) As %String
 /// instead of TABLES.
 ClassMethod AfterWrite(pSchema As %String = "Graph_KG", pTables As %String = "") As %String
 {
-    Set tTables = $Select(pTables = "": ..#TABLES, 1: pTables)
     If $TLevel > 0 Quit ""
+    Set tTables = $Select(pTables = "": ..#TABLES, 1: pTables)
     Set tOut = ""
     Try {
         Set tDue = ""
