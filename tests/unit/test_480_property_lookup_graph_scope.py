@@ -217,7 +217,8 @@ def test_ids_by_label_read_the_graph_asked_for(graph, want):
     eng, log = _engine([("rdf_labels", lambda params: [(s,) for s in LABELLED[params[-1]]])])
     assert eng.get_node_ids_by_label("T", graph=graph) == want
     [(sql, params)] = log
-    assert "graph_id = ?" in sql
+    # both spellings of the default graph ('' and NULL), as the guard in test_graph_index_key_helper requires
+    assert "COALESCE(graph_id, '') = COALESCE(?, '')" in sql
     assert params == ["T", "" if graph is None else graph]
 
 

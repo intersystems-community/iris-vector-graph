@@ -782,7 +782,7 @@ class NodesEdgesMixin:
         gid = validate_graph_name(graph)
         cursor = self.conn.cursor()
         try:
-            cursor.execute(f"SELECT s FROM {self._t('rdf_labels')} WHERE label = ? AND graph_id = ?", [label, gid])
+            cursor.execute(f"SELECT s FROM {self._t('rdf_labels')} WHERE label = ? AND COALESCE(graph_id, '') = COALESCE(?, '')", [label, gid])
             return [row[0] for row in cursor.fetchall() if row and row[0]]
         finally:
             cursor.close()

@@ -2,7 +2,7 @@
 the namespace): a route to take a table's statistics, by name, and the warm global references of the ledger's two
 lookups (Graph.KG.LedgerApply SetProp and AddLabel) as a commit's process runs them.
 
-Used by tests/e2e/test_480_tune_privilege_probe_e2e.py and tests/e2e/test_480_retune_growth_e2e.py.
+Used by tests/e2e/test_480_retune_growth_e2e.py.
 """
 
 from __future__ import annotations
