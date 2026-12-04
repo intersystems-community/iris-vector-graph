@@ -185,6 +185,9 @@ GROUPS: Dict[str, Group] = {
     # catalog) and builds the tables with no classes in an empty one (the engine's missing-classes warning).
     "r472vis": Group("IVG_SETUP_VIS_NS", "472V", "graph_kg"),
     "r472nocls": Group("IVG_NOCLASSES_NS", "472N", "empty"),
+    # 4.8.0: test_480_retune_growth_e2e grows its tables to 200,000 nodes from as setup tuned them and tunes them
+    # (TUNE TABLE drops the namespace's cached plans), so no other file may share it.
+    "retune480": Group("IVG_RETUNE_NAMESPACE", "480RT", "graph_kg", exclusive=True),
 }
 #: Namespace variables an E2E module cannot be given per run, and why (tests/unit/test_460_gate_namespace_vars.py).
 SESSION_NAMESPACES: Dict[str, str] = {

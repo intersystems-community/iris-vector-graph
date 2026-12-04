@@ -1842,6 +1842,7 @@ class NodesEdgesMixin:
                 # 4.7.0 row 14: as the batch path checks (a refused label was skipped there too)
                 self._check_nodes_written(txn.cursor, "bulk_create_nodes", nodes)
                 txn.commit()
+                self._tune_after_write("bulk_create_nodes", txn, iris_obj)
                 return created
             except Exception as e:
                 txn.rollback()
@@ -1950,7 +1951,6 @@ class NodesEdgesMixin:
 
             # One transaction (4.6.4): the nodes were committed before their labels, so a failed label left them
             txn.commit()
-            return created_ids
 
         except Exception as e:
             txn.rollback()
@@ -1960,6 +1960,30 @@ class NodesEdgesMixin:
             if disable_indexes:
                 _rebuild_after_load(cursor, self._ivg_schema, "bulk_create_nodes")
                 self.conn.commit()
+        # after the rebuild: statistics taken while the indexes were dropped would know nothing of them
+        self._tune_after_write("bulk_create_nodes", txn)
+        return created_ids
+
+    def _tune_after_write(self, who: str, txn: WriteTxn, iris_obj=None) -> Optional[dict]:
+        """4.8.0: once a write has committed, have the server tune the graph tables it grew past the size their
+        statistics were taken at (Graph.KG.TableTune; a ledger commit does it server-side). Not inside the caller's
+        transaction (a tune waits for a write outside one), not inside bulk_load_session (which tunes when it
+        ends), and not where the classes are not known to be deployed. A failure is logged, never raised: the write
+        has committed."""
+        if txn.joined or getattr(self, "_in_bulk_load", False):
+            return None
+        if not self._known_capabilities.objectscript_deployed:
+            return None
+        from iris_vector_graph import table_tune
+
+        if iris_obj is None:
+            try:
+                iris_obj = self._iris_obj()
+            except Exception as exc:
+                logger.warning("%s: no Native API connection to check %s's table statistics (%s). The write "
+                               "committed", who, self._ivg_schema, exc)
+                return None
+        return table_tune.after_write(iris_obj, self._ivg_schema, who)
 
     def bulk_create_edges(
         self,

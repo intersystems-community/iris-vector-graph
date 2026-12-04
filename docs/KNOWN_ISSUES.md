@@ -1074,15 +1074,16 @@ count(n)`), or return the unwound rows and group them in Python.
 
 ### A graph grown one edge at a time inserts its edges about 15 times slower until its tables are tuned
 
-- **Symptom:** `create_edge`, Cypher `CREATE` of a relationship and ledger commits get slower as the graph grows, to
+- **Symptom:** `create_edge`, Cypher `CREATE` of a relationship and `bulk_create_edges` get slower as the graph grows, to
   about 6 ms an edge at 20,000 edges, against 0.4 ms. Setup tunes the tables while they are empty (it must: a table
   IRIS first tunes itself at about one row plans its point lookups as scans of the whole table, which only a
   `TUNE TABLE` at size undoes). With those statistics, each edge insert's existence check is planned as an
   intersection of three indexes: `EXPLAIN SELECT 1 FROM Graph_KG.rdf_edges WHERE s = ? AND p = ? AND o_id = ? AND
 COALESCE(graph_id, '') = ?` shows cost 607 and `idx_edges_graph_oid INTERSECT idx_edges_p_oid INTERSECT
 idx_edges_s_p`, where tuned statistics give cost 200 and `Read index map Graph_KG.rdf_edges.u_spo_graph_ekey`. The
-  bulk loaders tune the tables after a load (`bulk_load_session`); the row-at-a-time writers never do. The answers
-  are correct.
+  bulk loaders tune the tables after a load (`bulk_load_session`), and since 4.8.0 a ledger commit and
+  `bulk_create_nodes` tune each table they grow past 10,000 rows, and each tenfold after (ADMIN_GUIDE section 9,
+  Table statistics); the writers named above never do. The answers are correct.
 - **Versions:** 4.0.0 and later (setup tunes since spec 230), on any IVG Schema.
 - **Workaround:** once a graph has grown by row-at-a-time writes, run `TUNE TABLE <schema>.rdf_edges` and
   `TUNE TABLE <schema>.nodes` (and again after it has grown by an order of magnitude), or load it with the bulk

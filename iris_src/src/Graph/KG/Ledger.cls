@@ -613,11 +613,46 @@ ClassMethod CommitAs(pPayload As %String, pMetaJson As %String, pAdoption As %Bo
         While $TLevel > tTxnLevel { TROLLBACK 1 }
         Lock -^IVG.Ledger("head")
         Set tResult = ..Err("inconsistent", ex.DisplayString())
-        Set tBump = ""
+        Set tBump = "", tOk = 0
     }
     If tToken '= "" Kill ^||IVG.LedgerStage(tToken)
     If tBump '= "" Do ##class(Graph.KG.LedgerStats).Bump(tBump)
+    // 4.8.0: a commit that grew a graph table past the size its statistics were taken at tunes it, once the
+    // revision is committed and outside any transaction (a commit nested in the caller's leaves it to a later
+    // write). The answer names what was tuned or failed (table_stats); nothing due costs two global reads a table.
+    If tOk && ($TLevel = 0) {
+        Set tTune = ##class(Graph.KG.TableTune).AfterWrite(..SchemaOfMeta(pMetaJson))
+        If tTune '= "" Set tResult = ..WithTableStats(tResult, tTune)
+    }
     Return ..LargeOut(tResult)
+}
+
+/// The IVG Schema a commit's meta names (Graph_KG when it names none).
+ClassMethod SchemaOfMeta(pMetaJson As %String) As %String
+{
+    Set tSchema = "Graph_KG"
+    Try {
+        Set tSchema = ..MetaGet({}.%FromJSON(pMetaJson), "schema", "Graph_KG")
+    } Catch ex {
+        // CommitInTxn refuses a meta it cannot read, so a committed revision has a readable one
+        Do ##class(Graph.KG.TableTune).Log("a commit's meta could not be read for its schema: " _ ex.DisplayString())
+    }
+    Quit tSchema
+}
+
+/// pResult (a commit's answer) with pTune (Graph.KG.TableTune.AfterWrite's report) as its table_stats.
+ClassMethod WithTableStats(pResult As %String, pTune As %String) As %String
+{
+    Set tOut = pResult
+    Try {
+        Set tObj = {}.%FromJSON(pResult)
+        Do tObj.%Set("table_stats", {}.%FromJSON(pTune))
+        Set tOut = tObj.%ToJSON()
+    } Catch ex {
+        // the report is in Graph.KG.TableTune's state and messages.log already; the commit's answer stands
+        Do ##class(Graph.KG.TableTune).Log("a commit's answer could not carry its table_stats: " _ ex.DisplayString())
+    }
+    Quit tOut
 }
 
 /// Body of Commit, executed inside TSTART. Sets pOk=1 only when everything was applied

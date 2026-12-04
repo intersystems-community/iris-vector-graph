@@ -4,6 +4,21 @@
 
 ### Unreleased
 
+**Fixed: a ledger commit slowed down as the graph grew (4.8.0)**
+
+- **A ledger commit and `bulk_create_nodes` tune the tables they grow.** Setup tunes the tables while they are empty,
+  and nothing but `bulk_load_session` tuned them again, so the commit's lookups by subject (`SetProp`, `AddLabel`)
+  were answered from `idx_props_key` and `idx_labels_label`, every row holding the key or label: a 1,000-node commit
+  took 5.4 s at 10,000 nodes, 22 s at 50,000 and 81 s at 200,000 (4.7.2 the same), and 0.42 s once tuned. The new
+  `Graph.KG.TableTune` tunes `nodes`, `rdf_edges`, `rdf_labels`, `rdf_props` and `rdf_reifications` when one reaches
+  10,000 rows and again at each tenfold, after the write has committed and outside any transaction, one process at a
+  time. `Graph.KG.Ledger.Commit` runs it server-side, so a commit from ObjectScript tunes too; its answer names what
+  was tuned or failed (`table_stats`). The tune is `$SYSTEM.SQL.Stats.Table.GatherTableStats`, which needs no
+  privilege beyond the ADMIN_GUIDE writing role's (`TUNE TABLE` needs `%ALTER_TABLE`), so that role's commits tune
+  too. A tune that fails leaves the commit committed, is logged as a WARNING and in `messages.log`, and is tried
+  again at twice the rows. `create_edge`, Cypher `CREATE` and `bulk_create_edges` still tune nothing (Known
+  issues).
+
 **Added: `IRISGraphEngine.close()` and `with IRISGraphEngine.from_connect(...) as engine:`**
 
 - **An engine closes the connections it opened.** It had no `close()`: the second connection an engine opens for its
