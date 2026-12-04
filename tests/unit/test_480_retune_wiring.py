@@ -298,3 +298,16 @@ def test_the_tables_are_the_ones_commits_read_by_subject():
     m = re.search(r'Parameter TABLES = "([^"]+)";', text)
     assert m and m.group(1).split(",") == ["nodes", "rdf_edges", "rdf_labels", "rdf_props", "rdf_reifications"]
     assert re.search(r"Parameter FIRST = 10000;", text)
+
+
+def test_no_native_connection_is_a_warning_not_a_failed_write(caplog):
+    """The SQL path opens the Native API connection only to ask; one it cannot open does not fail the write."""
+    eng = _engine()
+    with patch.object(eng, "_iris_obj", side_effect=TypeError("argument 1 must be irissdk.IRISConnection")), \
+            patch("iris_vector_graph._engine.nodes_edges.write_txn", side_effect=lambda *a, **k: _Txn(False, [])), \
+            patch.object(type(eng), "_check_nodes_written", lambda *a, **k: None), \
+            patch.object(type(eng), "_drop_orphaned_props", lambda *a, **k: None), \
+            caplog.at_level(logging.WARNING, logger="iris_vector_graph._engine.nodes_edges"):
+        created = eng.bulk_create_nodes([{"id": "n1", "labels": [], "properties": {}, "graph": "g"}])
+    assert created == ["n1"]
+    assert any("irissdk.IRISConnection" in r.getMessage() and "committed" in r.getMessage() for r in caplog.records)

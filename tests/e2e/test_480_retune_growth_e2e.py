@@ -239,6 +239,28 @@ def test_a_tune_the_user_may_not_run_fails_without_failing_the_commit(env):
         rr.drop_reader(tag, namespace=env.ns)
 
 
+def test_the_check_reads_a_few_globals_when_nothing_is_due(env):
+    """Every commit runs the check: with nothing due it reads the state and the highest row ID of each of the five
+    tables, and writes nothing. Measured warm on one process, net of the measuring calls themselves."""
+    env.configure(10**12, 10)
+    nat = env.nat
+    for _ in range(2):  # warm: the state is found once a process
+        assert nat.classMethodValue(TUNE, "AfterWrite", SCHEMA) == ""
+
+    pid = nat.classMethodValue("%SYSTEM.SYS", "ProcessID")
+
+    def grefs():
+        return int(nat.classMethodValue("%SYSTEM.Process", "GlobalReferences", pid))
+
+    base = [grefs() for _ in range(4)]
+    idle = min(b - a for a, b in zip(base, base[1:]))  # what a measuring call itself costs
+    a = grefs()
+    assert nat.classMethodValue(TUNE, "AfterWrite", SCHEMA) == ""
+    b = grefs()
+    check = (b - a) - idle
+    assert check <= 25, (b - a, idle)
+
+
 # --------------------------------------------------------------------------- the budget
 
 

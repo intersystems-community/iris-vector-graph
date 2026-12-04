@@ -1928,7 +1928,14 @@ class NodesEdgesMixin:
             return None
         from iris_vector_graph import table_tune
 
-        return table_tune.after_write(iris_obj if iris_obj is not None else self._iris_obj(), self._ivg_schema, who)
+        if iris_obj is None:
+            try:
+                iris_obj = self._iris_obj()
+            except Exception as exc:
+                logger.warning("%s: no Native API connection to check %s's table statistics (%s). The write "
+                               "committed", who, self._ivg_schema, exc)
+                return None
+        return table_tune.after_write(iris_obj, self._ivg_schema, who)
 
     def bulk_create_edges(
         self,
