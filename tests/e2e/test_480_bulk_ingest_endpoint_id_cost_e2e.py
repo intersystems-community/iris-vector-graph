@@ -7,10 +7,10 @@ a namespace whose ``rdf_props`` statistics were taken near empty read ``idx_prop
 first 10,000, 16 ms on the next; a plain ``INSERT ... VALUES`` 37 us. The load of 10,000 edges ran at 779, 289 and 175
 e/s on three runs in a row, each call slower than the last.
 
-With the plain INSERT the calls take the same time from the first to the last. The floor is a separate matter: the
-first and second loads here ran at about 6,300 and 8,200 e/s, 12,100 and 16,400 with no id row, and 10,300 and 13,500
-with the id row but without the optional iFind index on ``rdf_props.val`` (``idx_props_val_ifind``), whose upkeep is
-most of the id row's cost (about 60 of its 75 us an edge on the first load).
+With the plain INSERT a row of the second load costs no more than a row of the first (GROWTH below). The floor is a
+separate matter: the first and second loads here ran at about 6,300 and 8,200 e/s, 12,100 and 16,400 with no id row,
+and 10,300 and 13,500 with the id row but without the optional iFind index on ``rdf_props.val``
+(``idx_props_val_ifind``), whose upkeep is most of the id row's cost (about 60 of its 75 us an edge on the first load).
 
 The file's own namespace, made anew with this checkout's tables and classes, so the first run is the first load
 there; dropped at the end:
@@ -35,6 +35,15 @@ pytestmark = [pytest.mark.e2e, ns262.requires_container, scratch_vars.requires("
 EDGES = 10_000
 BATCH = 500
 FLOOR = 10_000  # edges a second, tests/e2e/test_stress_ingest.py's
+#: The second load's cost a row over the first's, the most it may be. Each load writes the same rows (10,000 edges,
+#: 10,100 new endpoints), so a write whose cost does not grow with the rows already there costs the same or less the
+#: second time: measured 0.77 and 0.78 with the plain INSERT (four runs), 0.74 with no id row, 0.76 without the iFind
+#: index. The NOT EXISTS read every id row there: 2.71 and 2.70 (790 then 291 e/s; 779 then 289). 1.5 is about twice
+#: the plain INSERT's, for a host busier during the second load than the first, and well under the quadratic's 2.7.
+#: It compares the run with itself, so the parallel gate keeps it while it skips the floor.
+GROWTH = 1.5
+#: Seconds a row of each load, by load
+COST: dict = {}
 
 
 @pytest.fixture(scope="module")
@@ -58,17 +67,13 @@ def native(namespace):
     return iris.createIRIS(namespace)
 
 
-def _ingest(native, edges, seconds=None) -> int:
-    """Edges landed; `seconds` gets each call's wall time."""
+def _ingest(native, edges) -> int:
     from iris_vector_graph.schema import _call_classmethod_large
 
     landed = 0
     for i in range(0, len(edges), BATCH):
         chunk = json.dumps(edges[i:i + BATCH])
-        t0 = time.perf_counter()
         landed += int(str(_call_classmethod_large(native, "Graph.KG.EdgeScan", "BulkIngestEdgesSQL", chunk, "THR")))
-        if seconds is not None:
-            seconds.append(time.perf_counter() - t0)
     return landed
 
 
@@ -112,48 +117,41 @@ def _assert_every_endpoint_has_its_id(conn, pfx: str) -> None:
     assert _one(conn, "SELECT COUNT(*) FROM Graph_KG.rdf_edges WHERE graph_id = '' AND s LIKE ?", like) == [EDGES]
 
 
-def _timed(native, pfx: str) -> tuple:
+def _timed(native, pfx: str) -> float:
     edges = _edges(pfx)
-    calls: list = []
     t0 = time.perf_counter()
-    landed = _ingest(native, edges, calls)
-    rate = EDGES / (time.perf_counter() - t0)
+    landed = _ingest(native, edges)
+    seconds = time.perf_counter() - t0
     assert landed == EDGES
-    return rate, _assert_flat(calls)
+    COST[pfx] = seconds / EDGES
+    return EDGES / seconds
 
 
-def _assert_flat(calls: list) -> None:
-    """Each call writes as many rows as the one before it, so it takes about as long. A write whose cost grows with
-    the rows already there fails this on any host, the parallel gate's included: it compares the run with itself.
-    The NOT EXISTS above, on a new namespace: 155 ms for the second call, 1,144 for the twentieth, the last calls
-    4.6 times the first ones."""
-    first = sorted(calls[1:5])[1:3]  # the first call also registers the 100 sources
-    last = sorted(calls[-4:])[1:3]
-    ratio = sum(last) / sum(first)
-    assert ratio < 3, f"the last calls took {ratio:.1f}x the first ones ({[round(c * 1000) for c in calls]} ms)"
-    return ratio
-
-
-def _floor(rate: float, ratio: float, run: str) -> None:
+def _floor(rate: float, run: str) -> None:
     if os.environ.get("IVG_GATE_PARALLEL") == "1":
         # as test_stress_ingest: a wall-clock bound means nothing on a host shared with the other shards' containers
         pytest.skip(f"throughput bound not checked under the parallel gate (IVG_GATE_PARALLEL=1; {run} {rate:.0f} e/s)")
     assert rate > FLOOR, (
-        f"{run} BulkIngestEdgesSQL load {rate:.0f} e/s, {BATCH} edges a call (last calls {ratio:.1f}x the first); "
-        f"expected > {FLOOR}"
+        f"{run} BulkIngestEdgesSQL load {rate:.0f} e/s, {BATCH} edges a call; expected > {FLOOR}"
     )
 
 
 def test_the_first_load_in_a_new_namespace_writes_every_id_and_keeps_the_floor(namespace, native):
-    rate, ratio = _timed(native, "thr1")
+    rate = _timed(native, "thr1")
     _assert_every_endpoint_has_its_id(namespace, "thr1")
-    _floor(rate, ratio, "first")
+    _floor(rate, "first")
 
 
-def test_a_second_load_keeps_the_floor(namespace, native):
-    rate, ratio = _timed(native, "thr2")
+def test_a_row_of_the_second_load_costs_no_more_than_one_of_the_first_and_it_keeps_the_floor(namespace, native):
+    assert "thr1" in COST, "the first load did not run: this compares the second load with it"
+    rate = _timed(native, "thr2")
     _assert_every_endpoint_has_its_id(namespace, "thr2")
-    _floor(rate, ratio, "second")
+    growth = COST["thr2"] / COST["thr1"]
+    assert growth < GROWTH, (
+        f"a row of the second load cost {growth:.2f}x one of the first ({COST['thr1'] * 1e6:.0f} us, then "
+        f"{COST['thr2'] * 1e6:.0f}); expected < {GROWTH}: the write's cost grows with the rows already there"
+    )
+    _floor(rate, "second")
 
 
 def test_an_endpoint_already_there_is_left_as_it_is(namespace, native):
