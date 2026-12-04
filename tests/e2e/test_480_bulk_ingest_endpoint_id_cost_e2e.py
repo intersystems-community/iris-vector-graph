@@ -1,4 +1,4 @@
-"""4.8.0: the id row ``BulkIngestEdgesSQL`` gives each endpoint it creates is cheap, from the first load in a new namespace.
+"""4.8.0: the cost of the id row ``BulkIngestEdgesSQL`` gives each endpoint it creates, from a new namespace's first load.
 
 ``Graph.KG.EdgeScan.RegisterDefaultNode(..., pWithId=1)`` writes ``rdf_props (graph_id, s, 'id', s)`` for every node the
 edge path inserts. Written as ``INSERT ... SELECT ... WHERE NOT EXISTS (SELECT 1 FROM rdf_props ...)``, the optimizer of
@@ -7,10 +7,17 @@ a namespace whose ``rdf_props`` statistics were taken near empty read ``idx_prop
 first 10,000, 16 ms on the next; a plain ``INSERT ... VALUES`` 37 us. The load of 10,000 edges ran at 779, 289 and 175
 e/s on three runs in a row, each call slower than the last.
 
-With the plain INSERT a row of the second load costs no more than a row of the first (GROWTH below). The floor is a
-separate matter: the first and second loads here ran at about 6,300 and 8,200 e/s, 12,100 and 16,400 with no id row,
-and 10,300 and 13,500 with the id row but without the optional iFind index on ``rdf_props.val``
-(``idx_props_val_ifind``), whose upkeep is most of the id row's cost (about 60 of its 75 us an edge on the first load).
+With the plain INSERT a row of the second load costs no more than a row of the first (GROWTH below). The floor is 5,000
+e/s (4.8.0; it was 10,000), because the id row is filed by the optional iFind index on ``rdf_props.val``
+(``idx_props_val_ifind``), which setup builds. Measured here, 500 rows a transaction, first load / second load:
+
+    no id row (4.7.2) ................... 12,100-12,500 / 16,400-16,800 e/s
+    id row, without idx_props_val_ifind . 10,300        / 13,500
+    id row, with idx_props_val_ifind .... 6,200-7,700   / 8,100-8,400
+
+The iFind upkeep is about 60 of the id row's 75 us an edge on the first load. By rows a transaction, after a first
+load, with the iFind index: 250: 9,171 e/s, 500: 8,255, 1,000: 8,026, 2,000: 8,675, 5,000: 9,198, 10,000: 9,246;
+without it 13,983, 14,163, 12,584, 14,195, 15,439, 16,119.
 
 The file's own namespace, made anew with this checkout's tables and classes, so the first run is the first load
 there; dropped at the end:
@@ -34,7 +41,7 @@ pytestmark = [pytest.mark.e2e, ns262.requires_container, scratch_vars.requires("
 
 EDGES = 10_000
 BATCH = 500
-FLOOR = 10_000  # edges a second, tests/e2e/test_stress_ingest.py's
+FLOOR = 5_000  # edges a second, tests/e2e/test_stress_ingest.py's
 #: The second load's cost a row over the first's, the most it may be. Each load writes the same rows (10,000 edges,
 #: 10,100 new endpoints), so a write whose cost does not grow with the rows already there costs the same or less the
 #: second time: measured 0.77 and 0.78 with the plain INSERT (four runs), 0.74 with no id row, 0.76 without the iFind

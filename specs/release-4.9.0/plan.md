@@ -50,3 +50,34 @@ only to named graphs is no longer refused because the empty default vector table
 the width belongs to each graph, and `initialize_schema()` checks a width only against the tables that graph writes
 to. Tests: default graph at one width and two named graphs at two others in one namespace, each with a known
 nearest-neighbour answer; a mismatched write refused per graph; an upgrade case from a 4.8.0 namespace. Size M.
+
+## 5. iFind on property values opt-in
+
+4.8.0 (fix-480-thr). Every endpoint `bulk_ingest_edges` creates gets its `id` row in `rdf_props`, and setup builds
+the iFind index on `rdf_props.val` (`idx_props_val_ifind`) in every namespace, so the index files each of those rows.
+No IVG query reads it (it is in `GraphSchema.OPTIONAL_INDEXES`); only a caller's own
+`%FIND search_index(idx_props_val_ifind, ...)` does. Dropping it does not last: `ensure_indexes` sends its
+`CREATE INDEX` on every `initialize_schema()`, which builds it again over every row. 4.8.0 lowered the
+`BulkIngestEdgesSQL` floor from 10,000 to 5,000 edges/s for it.
+
+Cost, measured on `ivg-iris-enterprise`, 10,000 edges with 10,100 new endpoints a load, in a new namespace:
+
+| 500 edges a call                     | first load (e/s) | second load (e/s) |
+| ------------------------------------ | ---------------- | ----------------- |
+| no `id` row (4.7.2)                  | 12,100–12,500    | 16,400–16,800     |
+| `id` row, without the iFind index    | 10,300           | 13,500            |
+| `id` row, with the iFind index (4.8) | 6,200–7,700      | 8,100–8,400       |
+
+By edges a call, after a first load: with the index 9,171 (250), 8,255 (500), 8,026 (1,000), 8,675 (2,000), 9,198
+(5,000), 9,246 (10,000); without it 13,983, 14,163, 12,584, 14,195, 15,439, 16,119. Per row, a plain `INSERT` into
+`rdf_props` costs 45–65 µs with the index and about 18 without it (10,000 rows, 500 a transaction); the index is
+about 60 of the 75 µs the `id` row adds per edge on a first load. Other writes of a property row (`create_node`,
+`bulk_create_nodes`, Cypher `SET`) pay the same per row.
+
+Proposal: new namespaces skip `idx_props_val_ifind` unless asked for (a setup option, say
+`initialize_schema(property_text_index=True)`); `ensure_indexes` stops re-creating it in a namespace that does not
+have it; a namespace that has it keeps it, and `status()` says which. Then restore the 10,000 e/s floor in
+`tests/e2e/test_stress_ingest.py` and `tests/e2e/test_480_bulk_ingest_endpoint_id_cost_e2e.py` for a namespace
+without it. Tests: a new namespace has no index and loads above the old floor; the option builds it and a `%FIND`
+query finds a stored value; an upgraded namespace keeps its index; setup run twice after a `DROP INDEX` leaves it
+dropped. Size S–M.

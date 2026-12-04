@@ -62,6 +62,19 @@
   (one statement per 500), so an edge between existing nodes sends no node insert at all. A temporal edge's endpoints
   stay bare, as before (see Changed, above). Found by the same LlamaIndex store.
 
+**Changed: `bulk_ingest_edges` is slower when it creates endpoints**
+
+- **A load that creates its endpoints runs at about half the rate it did in 4.7.2.** Each endpoint it creates now
+  gets its `id` row in `rdf_props` (above), and the optional iFind index on property values (`idx_props_val_ifind`)
+  files that row. Measured on the enterprise test container, 10,000 edges with 10,100 new endpoints, 500 edges a call,
+  first and second load in a new namespace: without the `id` row (as in 4.7.2) 12,100–12,500 and 16,400–16,800
+  edges/s; with it 6,200–7,700 and 8,100–8,400; with it and without the iFind index 10,300 and 13,500. So most of the
+  cost (about 60 of the 75 µs the `id` row adds per edge) is the index. An edge between nodes that already exist
+  writes no `id` row.
+- **Dropping the index does not last.** No IVG query reads `idx_props_val_ifind`, so dropping it breaks nothing in
+  IVG, only your own `%FIND search_index(idx_props_val_ifind, ...)` queries. But `initialize_schema()` creates it
+  again, over every row, each time it runs. The 4.9.0 plan has new namespaces skip it unless asked for.
+
 **Fixed: a SHACL shape on a class did not check the nodes of its subclasses (4.8.0 gate)**
 
 - **`validate_shacl(shapes, node_ids=...)` and the ledger's commit-time shape gate follow `rdfs:subClassOf`.** SHACL
