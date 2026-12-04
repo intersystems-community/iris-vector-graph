@@ -57,7 +57,13 @@ class Env:
         return {t["table"]: t for t in out["tables"]}
 
     def rows(self, table: str = "nodes") -> int:
+        """The size Graph.KG.TableTune compares: the highest row ID in the table's data global."""
         return self.status()[table]["rows"]
+
+    def ceiling(self, table: str = "nodes") -> int:
+        """The table's $Sequence counter: no row a write makes from now on has a lower ID than this plus one, unless
+        a process still holds a range it reserved below it."""
+        return max(int(self.nat.get(self.status()[table]["global"]) or 0), self.rows(table))
 
     def configure(self, first, factor) -> None:
         for key, value in (("first", first), ("factor", factor)):
@@ -120,7 +126,8 @@ def env():
 
 
 def test_a_commit_below_the_threshold_tunes_nothing(env):
-    first = env.rows() + 200
+    # above every ID the 50 rows can take, whichever range the process draws them from
+    first = env.ceiling() + 200
     env.configure(first, 10)
     out = env.commit_from_objectscript("below", 50)
     assert out["ok"] is True and "table_stats" not in out
@@ -129,7 +136,9 @@ def test_a_commit_below_the_threshold_tunes_nothing(env):
 
 
 def test_the_commit_that_crosses_it_tunes_once_and_the_next_does_not(env):
-    first = env.rows() + 100
+    # The process that wrote last (the case above) writes again: its IDs continue above the highest there. One row
+    # past the table's size is due.
+    first = env.rows() + 1
     env.configure(first, 10)
     before = env.stats_taken()
     out = env.commit_from_objectscript("cross", 120)
@@ -154,20 +163,20 @@ def test_the_commit_that_crosses_it_tunes_once_and_the_next_does_not(env):
     assert env.stats_taken() == taken
 
 
-def test_bulk_create_nodes_tunes_when_it_crosses(env, caplog):
-    first = env.rows() + 100
-    env.configure(first, 10)
+def test_bulk_create_nodes_tunes_when_it_is_due(env, caplog):
+    """The tables are due before the write (first 1); nothing tunes them until bulk_create_nodes asks."""
+    env.configure(1, 10)
+    assert env.status()["nodes"]["tuned_rows"] == 0
     with caplog.at_level(logging.INFO, logger="iris_vector_graph.table_tune"):
         created = env.bulk("bulk", 0, 150)
     assert len(created) == 150
     st = env.status()["nodes"]
-    assert st["tuned_rows"] >= first, st
+    assert st["tuned_rows"] >= 150, st
     assert any("bulk_create_nodes: tuned Graph_KG.nodes" in r.getMessage() for r in caplog.records)
 
 
 def test_a_commit_in_the_callers_transaction_leaves_the_tune_to_a_later_write(env):
-    first = env.rows() + 50
-    env.configure(first, 10)
+    env.configure(1, 10)  # every table is due before the commit
     cur = env.conn.cursor()
     cur.execute("START TRANSACTION")
     try:
@@ -183,8 +192,7 @@ def test_a_commit_in_the_callers_transaction_leaves_the_tune_to_a_later_write(en
 def test_a_held_lock_skips_the_tune_and_the_next_write_does_it(env):
     import iris
 
-    first = env.rows() + 50
-    env.configure(first, 10)
+    env.configure(1, 10)  # due before the commit
     other = iris.connect(own_data_ns.HOST, own_data_ns.PORT, env.ns, "_SYSTEM", "SYS")
     holder = iris.createIRIS(other)
     try:
@@ -203,8 +211,8 @@ def test_a_tune_the_user_may_not_run_fails_without_failing_the_commit(env):
     """ADMIN_GUIDE section 3's writing role (the database RW, INSERT/UPDATE/DELETE/SELECT/EXECUTE on the schema)
     holds no %ALTER, which TUNE TABLE needs: its commit commits, the failure is in the answer and the state, and the
     table is not tried again until it has twice the rows."""
-    first = env.rows() + 50
-    env.configure(first, 10)
+    first = 1
+    env.configure(first, 10)  # due before the commit
     tag = "R480RT"
     user = rr.make_reader(tag, rr.reading_resources(database="RW", namespace=env.ns),
                           sql_privileges=("SELECT", "EXECUTE", "INSERT", "UPDATE", "DELETE"), namespace=env.ns)

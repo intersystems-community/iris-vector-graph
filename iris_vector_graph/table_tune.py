@@ -2,7 +2,7 @@
 
 Schema setup tunes the tables while they are empty, and a table's statistics stay what they were when it was last
 tuned. The ledger's lookups by subject then read every row holding a key or label: a 1,000-node commit took 81 s at
-200,000 nodes, and 0.42 s once the tables were tuned. Graph.KG.TableTune.AfterWrite tunes a table whose row counter
+200,000 nodes, and 0.42 s once the tables were tuned. Graph.KG.TableTune.AfterWrite tunes a table whose size
 has reached 10,000 rows, then each tenfold; Graph.KG.Ledger.CommitAs calls it after a commit, and
 ``bulk_create_nodes`` after its own.
 
