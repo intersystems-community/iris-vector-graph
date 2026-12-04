@@ -497,8 +497,7 @@ An empty line after each `Create` means it worked, and `0` after a `GRANT` that 
 held it). `MYNS` is your IVG namespace. Where its globals and routines are in two databases (the split layout) the
 resource list holds both databases' resources, each with `R`, as written above; where they are one database, name its
 resource once. For the "reading, fully" and writing rows change `:R` on the `<database resource>` to `:RW`, and for
-writing add `GRANT INSERT, UPDATE, DELETE ON SCHEMA <IVG Schema> TO ivg_reader` (and `GRANT %ALTER_TABLE TO
-ivg_reader` for its ledger commits to tune the tables they grow: section 9, Table statistics). The user then connects to `MYNS` as
+writing add `GRANT INSERT, UPDATE, DELETE ON SCHEMA <IVG Schema> TO ivg_reader`. The user then connects to `MYNS` as
 `ivg_reader_user` with that password.
 
 - `<database resource>` is the resource of the namespace's globals database. Look it up rather than assume it: in the
@@ -1113,10 +1112,11 @@ status = json.loads(iris.createIRIS(conn).classMethodValue("Graph.KG.TableTune",
 #    "due": 2060070, "tuned_rows": 206007, "tuned_at": "2026-12-04 16:40:12.512", "seconds": 0.61, "error": "", ...}]}
 ```
 
-`TUNE TABLE` needs `%ALTER_TABLE`, which section 3's writing role does not hold. Its commits commit; each tune they
-were due to run fails with `SQLCODE -99`, which IVG logs as a WARNING (and IRIS's `messages.log`), records in the
-table's `error`, and tries again only at twice the rows. Grant the role `%ALTER_TABLE` (`GRANT %ALTER_TABLE TO role`)
-or tune as an administrator. The other row-at-a-time writers (`create_edge`, Cypher `CREATE`, `bulk_create_edges`)
+The tune is `$SYSTEM.SQL.Stats.Table.GatherTableStats`, which takes the statistics `TUNE TABLE` takes and replaces
+the table's cached plans as it does, and needs no privilege beyond section 3's writing role: a commit by that role
+tunes as an administrator's does (`TUNE TABLE` itself needs `%ALTER_TABLE`, which IVG does not ask for). A tune that
+fails leaves the write committed; IVG logs it as a WARNING (and in IRIS's `messages.log`), records it in the table's
+`error`, and tries again only at twice the rows. The other row-at-a-time writers (`create_edge`, Cypher `CREATE`, `bulk_create_edges`)
 still tune nothing: run `TUNE TABLE <schema>.rdf_edges` and `TUNE TABLE <schema>.nodes` once such a graph has grown,
 and again after it grows by an order of magnitude ([KNOWN_ISSUES](KNOWN_ISSUES.md)).
 

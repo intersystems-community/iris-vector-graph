@@ -6,7 +6,8 @@ tuned. The ledger's lookups by subject then read every row holding a key or labe
 has reached 10,000 rows, then each tenfold; Graph.KG.Ledger.CommitAs calls it after a commit, and
 ``bulk_create_nodes`` after its own.
 
-A tune that fails leaves the write as it was: it has committed. It is logged here as a warning (and in messages.log,
+The tune is ``$SYSTEM.SQL.Stats.Table.GatherTableStats`` (no %ALTER_TABLE needed, so the ADMIN_GUIDE writing role's
+writes tune too). A tune that fails leaves the write as it was: it has committed. It is logged here as a warning (and in messages.log,
 and in ``Graph.KG.TableTune.Status``), never raised.
 """
 
@@ -31,11 +32,11 @@ def report(table_stats: Optional[Mapping[str, Any]], who: str) -> None:
         logger.info("%s: tuned %s.%s at %s rows (%ss): the table had grown past the size its statistics were "
                     "taken at", who, schema, t.get("table"), t.get("rows"), t.get("seconds"))
     for t in table_stats.get("failed") or ():
-        logger.warning("%s: TUNE TABLE %s.%s at %s rows failed: %s. The write committed; the table keeps its "
+        logger.warning("%s: taking the statistics of %s.%s at %s rows failed: %s. The write committed; the table keeps its "
                        "earlier statistics and is tried again at twice the rows (Graph.KG.TableTune.Status)",
                        who, schema, t.get("table"), t.get("rows"), t.get("error"))
     if table_stats.get("busy"):
-        logger.info("%s: %s's tables are due for TUNE TABLE and another process holds the tune lock; a later write "
+        logger.info("%s: %s's tables are due for a tune and another process holds the tune lock; a later write "
                     "tunes them", who, schema)
 
 

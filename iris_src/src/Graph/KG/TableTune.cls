@@ -13,7 +13,7 @@
 ///
 /// A table's size is the highest row ID in its data global (the storage's DataLocation; IVG's tables number their
 /// rows with $Sequence): never fewer than the rows there. A deleted row below the highest still counts, so a table
-/// that churns is tuned a little early, which costs one TUNE TABLE. The ID counter itself is not used: $Sequence
+/// that churns is tuned a little early, which costs one tune. The ID counter itself is not used: $Sequence
 /// reserves a range of IDs for each process, so the counter runs ahead of the rows by that range.
 /// A size below half the rows a table was last tuned at (the table emptied, or dropped and made again) starts its
 /// state again from FIRST.
@@ -25,9 +25,17 @@
 /// ^IVG.TableTune("lock", schema) is locked while a process tunes; another process that finds it held tunes nothing
 /// and leaves the table due, so the next write that finds the lock free tunes it.
 ///
+/// The tune is $SYSTEM.SQL.Stats.Table.GatherTableStats, what TUNE TABLE does without its SQL privilege check: TUNE
+/// TABLE needs %ALTER_TABLE, an admin privilege on every table of the namespace, which ADMIN_GUIDE section 3's writing
+/// role does not hold (its commits failed with SQLCODE -99). GatherTableStats needs nothing beyond what that role
+/// holds, and the role can call it over the Native API itself, so tuning here gives a user no power it lacked.
+/// Measured on 2026.3: the same statistics and plans as an administrator's TUNE TABLE, and the cached plans of the
+/// tuned table replaced as TUNE TABLE replaces them (the ledger's SetProp lookup, warm, 24,006 global references
+/// before and 8 after). It writes nothing to the current device (no log file is named).
+///
 /// A tune that fails leaves the commit as it was (it has committed). The failure is in the state, in the answer
 /// (failed) and in messages.log, and the table is due again at twice the rows it failed at, so a tune that cannot
-/// succeed (a user without %ALTER on the table) is not tried on every write.
+/// succeed is not tried on every write.
 Class Graph.KG.TableTune Extends %RegisteredObject [ Final ]
 {
 
@@ -62,15 +70,17 @@ ClassMethod NextDue(pRows As %Integer) As %String
 
 /// Tune each graph table of pSchema that is due. Answers "" when none was due (or a transaction is open: a tune
 /// waits for a write outside one), else JSON {"schema", "tuned": [{"table", "rows", "seconds"}],
-/// "failed": [{"table", "rows", "error"}], "busy"}. Never throws.
-ClassMethod AfterWrite(pSchema As %String = "Graph_KG") As %String
+/// "failed": [{"table", "rows", "error"}], "busy"}. Never throws. pTables (comma-separated) checks those tables
+/// instead of TABLES.
+ClassMethod AfterWrite(pSchema As %String = "Graph_KG", pTables As %String = "") As %String
 {
+    Set tTables = $Select(pTables = "": ..#TABLES, 1: pTables)
     If $TLevel > 0 Quit ""
     Set tOut = ""
     Try {
         Set tDue = ""
-        For tI = 1:1:$Length(..#TABLES, ",") {
-            Set tTable = $Piece(..#TABLES, ",", tI)
+        For tI = 1:1:$Length(tTables, ",") {
+            Set tTable = $Piece(tTables, ",", tI)
             If ..IsDue(pSchema, tTable) Set tDue = tDue _ $ListBuild(tTable)
         }
         If tDue '= "" Set tOut = ..TuneDue(pSchema, tDue)
@@ -164,7 +174,7 @@ ClassMethod TuneDue(pSchema As %String, pDue As %List) As %String
     Return tReport.%ToJSON()
 }
 
-/// TUNE TABLE pSchema.pTable and record it in the state and in pReport.
+/// Take pSchema.pTable's statistics (GatherTableStats) and record it in the state and in pReport.
 ClassMethod TuneOne(pSchema As %String, pTable As %String, pReport As %DynamicObject)
 {
     Set tState = ..State(pSchema, pTable)
@@ -173,8 +183,8 @@ ClassMethod TuneOne(pSchema As %String, pTable As %String, pReport As %DynamicOb
     Set tStart = $ZHorolog
     Set tError = ""
     Try {
-        Set tRS = ##class(%SQL.Statement).%ExecDirect(, "TUNE TABLE " _ pSchema _ "." _ pTable)
-        If tRS.%SQLCODE < 0 Set tError = "SQLCODE " _ tRS.%SQLCODE _ ": " _ tRS.%Message
+        Set tSC = $SYSTEM.SQL.Stats.Table.GatherTableStats(pSchema _ "." _ pTable)
+        If $$$ISERR(tSC) Set tError = $SYSTEM.Status.GetErrorText(tSC)
     } Catch ex {
         Set tError = ex.DisplayString()
     }
@@ -190,17 +200,18 @@ ClassMethod TuneOne(pSchema As %String, pTable As %String, pReport As %DynamicOb
     Set $List(tState, 2) = tRetry
     Set $List(tState, 6, 7) = $ListBuild(tError, tRows)
     Set ^IVG.TableTune("t", pSchema, pTable) = tState
-    Do ..Log("TUNE TABLE " _ pSchema _ "." _ pTable _ " at " _ tRows _ " rows failed (tried again at " _ tRetry _ " rows): " _ tError)
+    Do ..Log("GatherTableStats(" _ pSchema _ "." _ pTable _ ") at " _ tRows _ " rows failed (tried again at " _ tRetry _ " rows): " _ tError)
     Do pReport.failed.%Push({"table": (pTable), "rows": (tRows), "error": (tError)})
 }
 
 /// Each graph table's state as JSON: {"schema", "first", "factor", "tables": [{"table", "global", "rows", "due",
-/// "tuned_rows", "tuned_at", "seconds", "error", "error_rows"}]}.
-ClassMethod Status(pSchema As %String = "Graph_KG") As %String
+/// "tuned_rows", "tuned_at", "seconds", "error", "error_rows"}]}. pTables as AfterWrite's.
+ClassMethod Status(pSchema As %String = "Graph_KG", pTables As %String = "") As %String
 {
+    Set tTables = $Select(pTables = "": ..#TABLES, 1: pTables)
     Set tOut = {"schema": (pSchema), "first": (..First()), "factor": (..Factor()), "tables": []}
-    For tI = 1:1:$Length(..#TABLES, ",") {
-        Set tTable = $Piece(..#TABLES, ",", tI)
+    For tI = 1:1:$Length(tTables, ",") {
+        Set tTable = $Piece(tTables, ",", tI)
         Set tState = ..State(pSchema, tTable)
         Set tLoc = $ListGet(tState, 1)
         Set tRow = {"table": (tTable), "global": (tLoc)}

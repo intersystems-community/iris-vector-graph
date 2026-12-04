@@ -13,8 +13,10 @@
   `Graph.KG.TableTune` tunes `nodes`, `rdf_edges`, `rdf_labels`, `rdf_props` and `rdf_reifications` when one reaches
   10,000 rows and again at each tenfold, after the write has committed and outside any transaction, one process at a
   time. `Graph.KG.Ledger.Commit` runs it server-side, so a commit from ObjectScript tunes too; its answer names what
-  was tuned or failed (`table_stats`). A tune that fails (a user without `%ALTER_TABLE`) leaves the commit committed,
-  is logged as a WARNING and in `messages.log`, and is tried again at twice the rows. `create_edge`, Cypher `CREATE`
+  was tuned or failed (`table_stats`). The tune is `$SYSTEM.SQL.Stats.Table.GatherTableStats`, which needs no
+  privilege beyond the ADMIN_GUIDE writing role's (`TUNE TABLE` needs `%ALTER_TABLE`), so that role's commits tune
+  too. A tune that fails leaves the commit committed, is logged as a WARNING and in `messages.log`, and is tried
+  again at twice the rows. `create_edge`, Cypher `CREATE`
   and `bulk_create_edges` still tune nothing (Known issues).
 
 **Fixed: a SHACL shape on a class did not check the nodes of its subclasses (4.8.0 gate)**

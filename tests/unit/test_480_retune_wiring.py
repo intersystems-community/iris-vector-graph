@@ -310,3 +310,12 @@ def test_no_native_connection_is_a_warning_not_a_failed_write(caplog):
         created = eng.bulk_create_nodes([{"id": "n1", "labels": [], "properties": {}, "graph": "g"}])
     assert created == ["n1"]
     assert any("irissdk.IRISConnection" in r.getMessage() and "committed" in r.getMessage() for r in caplog.records)
+
+
+def test_the_tune_is_gather_table_stats_with_no_log_file():
+    """TUNE TABLE needs %ALTER_TABLE, which the ADMIN_GUIDE writing role lacks (its commits failed with -99);
+    GatherTableStats takes the same statistics without that check. No log file is named and nothing is written."""
+    body = _method("TableTune", "TuneOne")
+    assert 'Set tSC = $SYSTEM.SQL.Stats.Table.GatherTableStats(pSchema _ "." _ pTable)' in body
+    assert "$SYSTEM.Status.GetErrorText(tSC)" in body
+    assert "TUNE TABLE" not in body and "%ExecDirect" not in body and "Write " not in body
