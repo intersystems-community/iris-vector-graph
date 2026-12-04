@@ -580,10 +580,10 @@ Retrieve a node by ID using optimized direct SQL, as a dict of `id`, `labels` an
 #### `get_node_ids_by_label`
 
 ```python
-def get_node_ids_by_label(label: str) -> List[str]
+def get_node_ids_by_label(label: str, graph: Optional[str] = None) -> List[str]
 ```
 
-Return all node IDs with the given label via a direct `rdf_labels` scan, in all graphs.
+Return the IDs of the nodes in `graph` with the given label via a direct `rdf_labels` scan.
 
 #### `get_node_ids_by_property`
 
@@ -592,10 +592,11 @@ def get_node_ids_by_property(
     key: str,
     val: Optional[str] = None,
     limit: Optional[int] = None,
+    graph: Optional[str] = None,
 ) -> List[str]
 ```
 
-Subject ids carrying property `key`, optionally filtered to `= val`.
+Ids of the nodes in `graph` carrying property `key`, optionally filtered to `= val`.
 
 #### `get_node_ids_like`
 
@@ -640,10 +641,10 @@ def get_nodes_by_ids(node_ids: List[str]) -> List[Dict[str, Any]]
 #### `get_nodes_by_label`
 
 ```python
-def get_nodes_by_label(label: str) -> List[Dict[str, Any]]
+def get_nodes_by_label(label: str, graph: Optional[str] = None) -> List[Dict[str, Any]]
 ```
 
-Return hydrated nodes (id, labels, properties) with the given label.
+Return hydrated nodes (id, labels, properties) of `graph` with the given label, each with that graph's labels and properties.
 
 #### `get_nodes_by_property`
 
@@ -652,10 +653,11 @@ def get_nodes_by_property(
     key: str,
     val: Optional[str] = None,
     limit: Optional[int] = None,
+    graph: Optional[str] = None,
 ) -> List[Dict[str, Any]]
 ```
 
-Hydrated nodes carrying property `key` (optionally `= val`).
+Hydrated nodes of `graph` carrying property `key` (optionally `= val`), each with that graph's labels and properties.
 
 #### `get_property_pairs`
 

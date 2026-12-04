@@ -41,6 +41,7 @@ from iris_vector_graph._validate import (
     TemporalEdgeInput,
     VecSearchInput,
     VectorSearchInput,
+    validate_graph_name,
 )
 from iris_vector_graph.capabilities import IRISCapabilities
 from iris_vector_graph.exceptions import ClassesUnreadable
@@ -63,6 +64,7 @@ from iris_vector_graph.schema_name import (
     resolve_schema_name,
     unwrap_connection,
 )
+from iris_vector_graph.prop_values import apoc_type_name
 from iris_vector_graph.security import validate_table_name, vector_element_type
 from iris_vector_graph.status import (
     AdjacencyStatus,
@@ -1336,33 +1338,21 @@ class IRISGraphEngine(
         rels = schema.get("relationships", [])
         return IVGResult(columns=["nodes", "relationships"], rows=[[nodes, rels]])
 
-    def _proc_db_schema_nodetypeproperties(self, proc) -> Optional[Dict[str, Any]]:
-        cursor = self.conn.cursor()
-        cursor.execute(f"SELECT DISTINCT label FROM {self._ivg_schema}.rdf_labels ORDER BY label")
-        labels = [row[0] for row in cursor.fetchall()]
-        rows = []
-        for label in labels:
-            cursor.execute(
-                f"SELECT TOP 1 rl.s FROM {self._ivg_schema}.rdf_labels rl WHERE rl.label = ?",
-                [label],
-            )
-            sample = cursor.fetchone()
-            if sample:
-                cursor.execute(
-                    f'SELECT DISTINCT TOP 20 "key" FROM {self._ivg_schema}.rdf_props '
-                    'WHERE s = ? ORDER BY "key"',
-                    [sample[0]],
-                )
-                for (prop_name,) in cursor.fetchall():
-                    rows.append(
-                        [
-                            f":`{label}`",
-                            [label],
-                            prop_name,
-                            ["String"],
-                            False,
-                        ]
-                    )
+    def _proc_db_schema_nodetypeproperties(self, proc, graph=None) -> Optional[Dict[str, Any]]:
+        """``CALL db.schema.nodeTypeProperties()``: a row per label and property key, ``propertyTypes`` the Neo4j type
+        names of the values sampled (``SchemaMixin.SCHEMA_SAMPLE_NODES`` nodes of the label in each graph read, each
+        value typed as ``get_nodes`` reads it: Long, Double, Boolean, String, Map, ``<element>Array``, List), sorted.
+        ``mandatory`` is False: a sample cannot say every node has the key.
+
+        ``USE GRAPH g`` reads graph ``g`` (``''`` the default graph); without it, every graph, and a key's types are
+        the union of each graph's own. Before 4.8.0 every type was String and the sampled node's properties were read
+        from every graph holding its ID."""
+        by_label = self._label_property_types(graph)
+        rows = [
+            [f":`{label}`", [label], key, sorted(types), False]
+            for label in sorted(by_label)
+            for key, types in sorted(by_label[label].items())
+        ]
         return IVGResult(
             columns=[
                 "nodeType",
@@ -1620,26 +1610,33 @@ class IRISGraphEngine(
             ],
         )
 
-    def _proc_apoc_meta_data(self, proc) -> Optional[Dict[str, Any]]:
-        cursor = self.conn.cursor()
-        cursor.execute(f"SELECT DISTINCT label FROM {self._ivg_schema}.rdf_labels ORDER BY label")
-        labels = [row[0] for row in cursor.fetchall()]
+    def _proc_apoc_meta_data(self, proc, graph=None) -> Optional[Dict[str, Any]]:
+        """``CALL apoc.meta.data()``: a row per label (the first 50, sorted) and property key, then one per
+        relationship type. A property's ``type`` is APOC's name for the types of the values sampled, as
+        ``db.schema.nodeTypeProperties`` samples them: INTEGER, FLOAT, BOOLEAN, STRING, MAP, LIST, or ANY when they
+        disagree; a label with no property has one row with ``property`` None. ``USE GRAPH g`` reads graph ``g``
+        (``''`` the default graph), labels, keys and relationship types; without it, every graph. Before 4.8.0 every
+        type was STRING and a label's keys were read from every graph holding a node of the same ID."""
         rows = []
-        for label in labels[:50]:
-            cursor.execute(
-                f'SELECT DISTINCT TOP 20 "key" FROM {self._ivg_schema}.rdf_props rp '
-                f"JOIN {self._ivg_schema}.rdf_labels rl ON rl.s = rp.s "
-                'WHERE rl.label = ? ORDER BY "key"',
-                [label],
-            )
-            props = [row[0] for row in cursor.fetchall()]
-            if props:
-                for prop_name in props:
-                    rows.append([label, prop_name, "STRING", "node", False, False, False])
+        for label, keys in list(self._label_property_types(graph).items())[:50]:
+            if keys:
+                for prop_name, types in sorted(keys.items()):
+                    rows.append([label, prop_name, apoc_type_name(types), "node", False, False, False])
             else:
                 rows.append([label, None, "STRING", "node", False, False, False])
-        cursor.execute(f"SELECT DISTINCT p FROM {self._ivg_schema}.rdf_edges ORDER BY p")
-        for (rel_type,) in cursor.fetchall():
+        cursor = self.conn.cursor()
+        try:
+            if graph is None:
+                cursor.execute(f"SELECT DISTINCT p FROM {self._ivg_schema}.rdf_edges ORDER BY p")
+            else:
+                cursor.execute(
+                    f"SELECT DISTINCT p FROM {self._ivg_schema}.rdf_edges WHERE graph_id = ? ORDER BY p",
+                    [validate_graph_name(graph)],
+                )
+            rel_types = [row[0] for row in cursor.fetchall()]
+        finally:
+            cursor.close()
+        for rel_type in rel_types:
             rows.append(
                 [
                     rel_type,
@@ -1664,11 +1661,11 @@ class IRISGraphEngine(
             rows=rows,
         )
 
-    def _proc_apoc_meta_schema(self, proc) -> Optional[Dict[str, Any]]:
+    def _proc_apoc_meta_schema(self, proc, graph=None) -> Optional[Dict[str, Any]]:
         """``CALL apoc.meta.schema() YIELD value``: one map, each label and relationship type of ``apoc.meta.data``
         to ``{"type": "node" | "relationship", "properties": {name: {"type", "indexed", "unique", "existence"}}}``.
         Before 4.6.0 (R314) ``value`` was ``apoc.meta.data``'s IVGResult object, not a map."""
-        data = self._proc_apoc_meta_data(proc)
+        data = self._proc_apoc_meta_data(proc, graph=graph)
         schema: Dict[str, Any] = {}
         for row in data.rows:
             r = dict(zip(data.columns, row))

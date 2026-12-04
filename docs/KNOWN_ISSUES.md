@@ -65,6 +65,22 @@ rows
 # → [['', 'bos'], ['trips', 'bos']]
 ```
 
+### Some catalogue and property reads answer every graph's rows together
+
+- **Symptom:** `get_property_pairs`, `get_property_values`, `property_value_exists`, `get_property_pairs_like` and
+  `get_property_keys(label)` read every graph, and do not say which graph a row came from: a node ID held in two graphs
+  gives two pairs, and `get_property_keys('L')` lists another graph's keys for a node of the same ID. `CALL db.labels()`,
+  `CALL db.propertyKeys()` and `CALL db.relationshipTypes()` list every graph's names under `USE GRAPH` too.
+- **Symptom (reifications):** `get_reifications(edge_id)` joins the reifier's properties on its ID alone, so a node of
+  the same ID in another graph adds its properties to the reifier's.
+- **Symptom (reifying):** `reify_edge` checks for an existing label or property of the reifier by its ID alone, so
+  another graph's node of the same ID holding that label or key makes it skip writing the reifier's own.
+- **Versions:** all 4.x, found on 4.8.0. `get_nodes_by_property`, `get_nodes_by_label`, `db.schema.nodeTypeProperties`
+  and `apoc.meta.data` read one graph from 4.8.0.
+- **Workaround:** read one graph in Cypher, `USE GRAPH 'g' MATCH (n) WHERE n.k IS NOT NULL RETURN n.id, n.k`, or
+  `get_node_ids_by_property(key, graph='g')` and `get_nodes(ids, graph='g')`.
+- **Check:** a node ID held in two graphs with different values of one key, read both ways.
+
 ### A product of a constant `WITH` value inside a `CALL { }` answers null
 
 - **Symptom:** `WITH 5 AS w CALL (w) { RETURN w * 2 AS y } RETURN w, y` answers `[[5, None]]`; `w + 2` answers 7, and

@@ -1932,10 +1932,10 @@ class TestGetSchemaVisualization:
             # Third fetchone: edges WHERE p = ? (returns src_id, tgt_id)
             # Fourth/fifth: label lookups for src/tgt
             if fetchone_calls[0] == 1:
-                return ("n1",)  # sample node id
-            if fetchone_calls[0] == 3:
-                return ("n1", "n2")  # edge src/tgt
-            if fetchone_calls[0] in (4, 5):
+                return ("", "n1")  # sample node (graph, id); its labels' sample reads fetchall: none
+            if fetchone_calls[0] == 2:
+                return ("", "n1", "n2")  # edge graph, src, tgt
+            if fetchone_calls[0] in (3, 4):
                 return ("Gene",)  # label for src/tgt
             return None
         cur.fetchall.side_effect = fetchall_se

@@ -118,7 +118,7 @@ class TestGetNodesByPropertyUnit:
         engine, _ = _make_engine({"rdf_props": [("id1",), ("id2",)]})
         engine.get_nodes = MagicMock(return_value=[{"id": "id1"}, {"id": "id2"}])
         result = engine.get_nodes_by_property("type", val="Gene")
-        engine.get_nodes.assert_called_once_with(["id1", "id2"])
+        engine.get_nodes.assert_called_once_with(["id1", "id2"], graph="")
         assert len(result) == 2
 
     def test_empty_ids_skips_get_nodes(self):

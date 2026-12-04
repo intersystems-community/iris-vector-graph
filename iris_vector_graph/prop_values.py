@@ -82,7 +82,7 @@ import json
 import math
 import numbers
 import re
-from typing import Any
+from typing import Any, Optional
 
 TRUE_SPELLINGS = ("true", "1", "True")
 FALSE_SPELLINGS = ("false", "0", "False")
@@ -277,3 +277,40 @@ def read_node_value(value: Any) -> Any:
         return decode_typed_text(value)
     decoded = decode_json_list_map(value)
     return parse_prop_text(value) if decoded is value else decoded
+
+
+#: A list's Neo4j type, by the one Python type every element has (bool before int: a bool is an int).
+_ARRAY_TYPES = ((bool, "BooleanArray"), (int, "LongArray"), (float, "DoubleArray"), (str, "StringArray"))
+
+
+def schema_type_name(value: Any) -> Optional[str]:
+    """The Neo4j type name `db.schema.nodeTypeProperties` reports for a value as a read answers it (`read_node_value`'s
+    answer): Boolean, Long, Double, String, Map, `<element>Array` for a list whose elements share one of those four
+    types, and List for any other list (empty, mixed, or holding lists or maps). None for a missing value."""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return "Boolean"
+    if isinstance(value, int):
+        return "Long"
+    if isinstance(value, float):
+        return "Double"
+    if isinstance(value, dict):
+        return "Map"
+    if isinstance(value, list):
+        kinds = {next((name for t, name in _ARRAY_TYPES if isinstance(e, t)), None) for e in value}
+        return kinds.pop() if len(kinds) == 1 and None not in kinds else "List"
+    return "String"
+
+
+#: `schema_type_name`'s names as APOC's `apoc.meta.data` spells them; every list type is LIST.
+_APOC_TYPES = {"Long": "INTEGER", "Double": "FLOAT", "Boolean": "BOOLEAN", "String": "STRING", "Map": "MAP"}
+
+
+def apoc_type_name(types) -> str:
+    """The one type `apoc.meta.data` reports for a property whose sampled values have the `schema_type_name` names
+    `types`: INTEGER, FLOAT, BOOLEAN, STRING, MAP or LIST (any list), ANY when the values disagree, NULL for none."""
+    names = {_APOC_TYPES.get(t, "LIST" if t.endswith("Array") or t == "List" else "ANY") for t in types}
+    if not names:
+        return "NULL"
+    return names.pop() if len(names) == 1 else "ANY"

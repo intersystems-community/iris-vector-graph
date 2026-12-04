@@ -35,7 +35,7 @@ from iris_vector_graph.embedding_identity import (
     identity_from_config,
 )
 from iris_vector_graph.exceptions import EmbeddingIdentityConflict
-from iris_vector_graph.prop_values import prop_value
+from iris_vector_graph.prop_values import prop_value, read_node_value, schema_type_name
 from iris_vector_graph._engine.ledger import ledger_check as _ledger_check
 from iris_vector_graph._validate import graph_index_key
 
@@ -2863,13 +2863,68 @@ class SchemaMixin:
         return status
 
 
+    #: How many nodes of a label, in one graph, a schema procedure reads the properties of: a sample, not every node.
+    SCHEMA_SAMPLE_NODES = 50
+
+    def _sampled_property_types(self, cursor, graph_id: str, label: str, sample: int = SCHEMA_SAMPLE_NODES):
+        """``{key: {type name}}`` over the first ``sample`` nodes labelled ``label`` in graph ``graph_id`` (4.8.0).
+
+        Each value is read as ``get_nodes`` reads it (``CY_TYPED``, then ``read_node_value``) and named by
+        ``schema_type_name``: Long, Double, Boolean, String, Map, ``<element>Array`` or List. Both reads name the graph,
+        so a node ID held in two graphs gives the sampled graph's properties only. A key whose sampled values are all
+        null is left out, as openCypher has no null-valued property."""
+        cursor.execute(
+            f"SELECT TOP {int(sample)} s FROM {self._ivg_schema}.rdf_labels WHERE graph_id = ? AND label = ?",
+            [graph_id, label],
+        )
+        ids = [row[0] for row in cursor.fetchall() if row and row[0]]
+        types: Dict[str, set] = {}
+        if not ids:
+            return types
+        marks = ",".join("?" * len(ids))
+        cursor.execute(
+            f'SELECT s, "key", {self._ivg_schema}.CY_TYPED(val) FROM {self._ivg_schema}.rdf_props '
+            f"WHERE graph_id = ? AND s IN ({marks})",
+            [graph_id] + ids,
+        )
+        for _s, key, val in [tuple(row) for row in cursor.fetchall()]:
+            name = schema_type_name(read_node_value(val))
+            if name is not None:
+                types.setdefault(key, set()).add(name)
+        return types
+
+    def _label_property_types(self, scope: Optional[str]) -> Dict[str, Dict[str, set]]:
+        """``{label: {key: {type name}}}`` for every label in graph ``scope`` (``""`` the default graph), or in every
+        graph when ``scope`` is None, a key's types then the union of each graph's own (4.8.0). Each (graph, label) is
+        sampled by ``_sampled_property_types``. The schema procedures' one read of property types."""
+        gid = None if scope is None else validate_graph_name(scope)
+        cursor = self.conn.cursor()
+        try:
+            if gid is None:
+                cursor.execute(f"SELECT DISTINCT graph_id, label FROM {self._ivg_schema}.rdf_labels")
+            else:
+                cursor.execute(
+                    f"SELECT DISTINCT graph_id, label FROM {self._ivg_schema}.rdf_labels WHERE graph_id = ?", [gid]
+                )
+            pairs = sorted({(validate_graph_name(g), label) for g, label in cursor.fetchall() if label},
+                           key=lambda p: (p[1], p[0]))
+            by_label: Dict[str, Dict[str, set]] = {}
+            for g, label in pairs:
+                keys = by_label.setdefault(label, {})
+                for key, types in self._sampled_property_types(cursor, g, label).items():
+                    keys.setdefault(key, set()).update(types)
+            return {label: by_label[label] for label in sorted(by_label)}
+        finally:
+            cursor.close()
+
     def get_schema_visualization(self) -> dict:
         """A schema diagram as ``{"nodes": [...], "relationships": [...]}``: one node per label, one
         relationship per predicate, read from ``rdf_labels``, ``rdf_props`` and ``rdf_edges``.
 
-        Sampled, not exact: a label's properties are the first 20 keys of one node carrying it,
-        and a predicate's start and end labels are those of one edge's endpoints (0 if none).
-        Across all graphs; reads only.
+        Sampled, not exact: a label's properties are the first 20 keys of one node carrying it, read in that node's
+        graph, each with the type its value reads as (Long, Double, Boolean, String, Map, ``<element>Array``, List;
+        4.8.0, every one was String before); a predicate's start and end labels are those of one edge's endpoints in
+        the edge's graph (0 if none). The sampled node and edge come from any graph; reads only.
         """
         cursor = self.conn.cursor()
 
@@ -2882,27 +2937,23 @@ class SchemaMixin:
         nodes = []
         for i, label in enumerate(labels):
             cursor.execute(
-                f"SELECT TOP 1 rl.s FROM {self._ivg_schema}.rdf_labels rl WHERE rl.label = ?",
+                f"SELECT TOP 1 rl.graph_id, rl.s FROM {self._ivg_schema}.rdf_labels rl WHERE rl.label = ?",
                 [label],
             )
             row = cursor.fetchone()
-            sample_id = row[0] if row else None
+            sample = (validate_graph_name(row[0]), row[1]) if row and row[1] else None
 
-            prop_names = []
-            if sample_id:
-                cursor.execute(
-                    f'SELECT DISTINCT TOP 20 "key" FROM {self._ivg_schema}.rdf_props WHERE s = ? '
-                    'ORDER BY "key"',
-                    [sample_id],
-                )
-                prop_names = [r[0] for r in cursor.fetchall()]
+            props = []
+            if sample:
+                types = self._sampled_property_types(cursor, sample[0], label, sample=1)
+                props = [{"name": k, "type": "|".join(sorted(types[k]))} for k in sorted(types)[:20]]
 
             nodes.append(
                 {
                     "id": i,
                     "name": label,
                     "labels": [label],
-                    "properties": [{"name": p, "type": "String"} for p in prop_names],
+                    "properties": props,
                 }
             )
 
@@ -2916,21 +2967,24 @@ class SchemaMixin:
             # connection under the caller — <COMMUNICATION ERROR> Message out of
             # order, then <COMMUNICATION LINK ERROR> on everything after it.
             cursor.execute(
-                f"SELECT TOP 1 s, o_id FROM {self._ivg_schema}.rdf_edges WHERE p = ?", [rel_type]
+                f"SELECT TOP 1 graph_id, s, o_id FROM {self._ivg_schema}.rdf_edges WHERE p = ?", [rel_type]
             )
             row = cursor.fetchone()
             start_label_id = 0
             end_label_id = 0
             if row:
-                src_id, tgt_id = row
+                # the endpoints' labels in the edge's own graph (4.8.0: any graph's node of the same ID)
+                edge_graph, src_id, tgt_id = validate_graph_name(row[0]), row[1], row[2]
                 cursor.execute(
-                    f"SELECT TOP 1 label FROM {self._ivg_schema}.rdf_labels WHERE s = ?", [src_id]
+                    f"SELECT TOP 1 label FROM {self._ivg_schema}.rdf_labels WHERE graph_id = ? AND s = ?",
+                    [edge_graph, src_id],
                 )
                 src_row = cursor.fetchone()
                 if src_row:
                     start_label_id = label_to_id.get(src_row[0], 0)
                 cursor.execute(
-                    f"SELECT TOP 1 label FROM {self._ivg_schema}.rdf_labels WHERE s = ?", [tgt_id]
+                    f"SELECT TOP 1 label FROM {self._ivg_schema}.rdf_labels WHERE graph_id = ? AND s = ?",
+                    [edge_graph, tgt_id],
                 )
                 tgt_row = cursor.fetchone()
                 if tgt_row:

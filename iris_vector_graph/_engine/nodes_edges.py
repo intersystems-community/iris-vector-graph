@@ -757,41 +757,56 @@ class NodesEdgesMixin:
         result = cursor.fetchone()
         return result[0] if result else 0
 
-    def get_node_ids_by_label(self, label: str) -> List[str]:
+    def get_node_ids_by_label(self, label: str, graph: Optional[str] = None) -> List[str]:
         """
-        Return all node IDs with the given label via a direct ``rdf_labels`` scan, in all graphs.
+        Return the IDs of the nodes in ``graph`` with the given label via a direct ``rdf_labels`` scan.
 
         Mirrors Neo4j's NodeByLabelScan: label-membership lookup is a distinct,
         common-enough access pattern to warrant its own primitive rather than
         going through the Cypher MATCH translator, whose generated multi-table
         JOIN can hit the IRIS %qaqpre compiler fault on some builds/instances.
 
+        ``graph`` omitted (or None, ``""``) is the default graph, as for ``get_nodes`` and ``count_nodes``; before
+        4.8.0 the scan read every graph, so an ID held in two graphs came back twice.
+
         Args:
             label: Label to filter by.
+            graph: The graph read.
 
         Returns:
             List of node IDs (empty list if none match).
+
+        Raises:
+            ValueError: a graph name that cannot be one, before anything is read.
         """
+        gid = validate_graph_name(graph)
         cursor = self.conn.cursor()
-        cursor.execute(f"SELECT s FROM {self._t('rdf_labels')} WHERE label = ?", [label])
-        return [row[0] for row in cursor.fetchall() if row and row[0]]
+        try:
+            cursor.execute(f"SELECT s FROM {self._t('rdf_labels')} WHERE label = ? AND graph_id = ?", [label, gid])
+            return [row[0] for row in cursor.fetchall() if row and row[0]]
+        finally:
+            cursor.close()
 
-    def get_nodes_by_label(self, label: str) -> List[Dict[str, Any]]:
+    def get_nodes_by_label(self, label: str, graph: Optional[str] = None) -> List[Dict[str, Any]]:
         """
-        Return hydrated nodes (id, labels, properties) with the given label.
+        Return hydrated nodes (id, labels, properties) of ``graph`` with the given label, each with that graph's
+        labels and properties.
 
-        The IDs come from every graph and are hydrated from the default graph.
-        Equivalent to get_node_ids_by_label + get_nodes, avoiding the JOIN-based
-        Cypher MATCH translation path.
+        Equivalent to ``get_node_ids_by_label(label, graph)`` + ``get_nodes(ids, graph)``, avoiding the JOIN-based
+        Cypher MATCH translation path. ``graph`` omitted (or None, ``""``) is the default graph. Before 4.8.0 the IDs
+        came from every graph and were hydrated from the default graph: a named graph's node came back as the default
+        graph's node of the same ID, or not at all. Raises ``ValueError`` for a graph name that cannot be one.
 
         Args:
             label: Label to filter by.
+            graph: The graph read.
 
         Returns:
             List of node dicts (see get_nodes), empty list if none match.
         """
-        ids = self.get_node_ids_by_label(label)
-        return self.get_nodes(ids) if ids else []
+        gid = validate_graph_name(graph)
+        ids = self.get_node_ids_by_label(label, graph=gid)
+        return self.get_nodes(ids, graph=gid) if ids else []
 
     # ------------------------------------------------------------------
     # Property-side primitives (v2.5.0)
@@ -803,26 +818,38 @@ class NodesEdgesMixin:
         key: str,
         val: Optional[str] = None,
         limit: Optional[int] = None,
+        graph: Optional[str] = None,
     ) -> List[str]:
-        """Subject ids carrying property `key`, optionally filtered to `= val`.
+        """Ids of the nodes in ``graph`` carrying property `key`, optionally filtered to `= val`.
 
         Direct mirror of get_node_ids_by_label for the property dimension.
         Single-table scan; no JOIN; uses TOP n (never FETCH FIRST).
+
+        ``graph`` omitted (or None, ``""``) is the default graph, as for ``get_nodes`` and ``count_nodes``; before
+        4.8.0 the scan read every graph, so an id held in two graphs came back twice and a named graph's match was
+        answered by ``get_nodes_by_property`` with the default graph's node.
 
         Args:
             key: Property name.
             val: Optional exact value filter.  None means "carries the key at all".
             limit: Cap on returned rows.  Non-positive means no limit.
+            graph: The graph read.
 
         Returns:
             List of node ids.
+
+        Raises:
+            ValueError: a graph name that cannot be one, before anything is read.
         """
+        gid = validate_graph_name(graph)
         top = f"TOP {int(limit)} " if limit and int(limit) > 0 else ""
         sql = f'SELECT {top}s FROM {self._t("rdf_props")} WHERE "key" = ?'
         params: List[Any] = [key]
         if val is not None:
             sql += " AND val = ?"
             params.append(val)
+        sql += " AND graph_id = ?"
+        params.append(gid)
         cursor = self.conn.cursor()
         try:
             cursor.execute(sql, params)
@@ -835,13 +862,19 @@ class NodesEdgesMixin:
         key: str,
         val: Optional[str] = None,
         limit: Optional[int] = None,
+        graph: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
-        """Hydrated nodes carrying property `key` (optionally `= val`).
+        """Hydrated nodes of ``graph`` carrying property `key` (optionally `= val`), each with that graph's labels and
+        properties.
 
-        Equivalent to get_node_ids_by_property + get_nodes.
+        Equivalent to ``get_node_ids_by_property(key, val, limit, graph)`` + ``get_nodes(ids, graph)``. ``graph``
+        omitted (or None, ``""``) is the default graph. Before 4.8.0 the ids came from every graph and were hydrated
+        from the default graph: a named graph's match came back as the default graph's node of the same id, or not
+        at all. Raises ``ValueError`` for a graph name that cannot be one.
         """
-        ids = self.get_node_ids_by_property(key, val=val, limit=limit)
-        return self.get_nodes(ids) if ids else []
+        gid = validate_graph_name(graph)
+        ids = self.get_node_ids_by_property(key, val=val, limit=limit, graph=gid)
+        return self.get_nodes(ids, graph=gid) if ids else []
 
     def get_property_pairs(self, key: str) -> List[tuple]:
         """(subject, value) pairs for every row under property `key`.

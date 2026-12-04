@@ -176,16 +176,22 @@ class TestProcDbSchemaNodeTypeProperties:
     def test_returns_properties(self):
         eng, conn, cursor = _make_eng()
         call_seq = iter([
-            [("Gene",), ("Disease",)],   # DISTINCT labels
-            [("name",)],                  # props for Gene
-            [("description",)],          # props for Disease
-            [],                           # rel types (if queried)
+            [("", "Gene"), ("", "Disease")],        # DISTINCT (graph, label)
+            [("d1",)],                               # Disease's sample (labels sorted)
+            [("d1", "description", "x")],            # its properties
+            [("g1",)],                               # Gene's sample
+            [("g1", "name", "TP53"), ("g1", "rank", "\x01D0.5")],
         ])
         cursor.fetchall.side_effect = lambda: next(call_seq)
         proc = _make_proc("db.schema.nodeTypeProperties")
         result = eng._proc_db_schema_nodetypeproperties(proc)
         assert isinstance(result, IVGResult)
-        assert "label" in result.columns or "nodeType" in result.columns or len(result.columns) > 0
+        assert result.columns == ["nodeType", "nodeLabels", "propertyName", "propertyTypes", "mandatory"]
+        assert result.rows == [
+            [":`Disease`", ["Disease"], "description", ["String"], False],
+            [":`Gene`", ["Gene"], "name", ["String"], False],
+            [":`Gene`", ["Gene"], "rank", ["Double"], False],
+        ]
 
     def test_no_labels_returns_empty(self):
         eng, conn, cursor = _make_eng()
