@@ -74,9 +74,10 @@ class Env:
             cur.execute("SELECT TOP 1 ExtentSize, EndTime FROM %ExtentMgr.TableStatsInfo WHERE TableStats = ? "
                         "ORDER BY EndTime DESC", [table_class])
             row = cur.fetchone()
+            out = None if row is None else (int(row[0]), str(row[1]))  # read before close: the row dies with it
         finally:
             cur.close()
-        return None if row is None else (int(row[0]), row[1])
+        return out
 
     # -- writes
     def changeset(self, tag: str, n: int):
@@ -143,7 +144,7 @@ def test_the_commit_that_crosses_it_tunes_once_and_the_next_does_not(env):
     assert taken is not None and taken != before
     cur = env.conn.cursor()
     cur.execute(f"SELECT COUNT(*) FROM {SCHEMA}.nodes")
-    count = cur.fetchone()[0]
+    count = int(cur.fetchone()[0])
     cur.close()
     assert taken[0] >= count * 0.5, (taken, count)
 
