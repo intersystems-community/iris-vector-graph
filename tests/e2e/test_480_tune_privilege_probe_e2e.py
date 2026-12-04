@@ -172,7 +172,7 @@ def _stats(conn) -> dict:
 def _plan(conn, sql) -> dict:
     text = " ".join(r[0] or "" for r in _rows(conn, "EXPLAIN " + sql))
     maps = re.findall(r"(?:index|master) map ([\w.]+)", text)
-    cost = re.findall(r'cost="?(\d+)', text) or re.findall(r"<cost value=\"(\d+)\"", text)
+    cost = re.findall(r"[Cc]ost[^0-9]{0,12}(\d+)", text)
     return {"maps": sorted(set(maps)), "cost": cost[0] if cost else None}
 
 
@@ -181,14 +181,16 @@ def _plans(conn) -> dict:
 
 
 def _cached(conn) -> dict:
-    """The statement index's entry for each lookup as Dynamic SQL prepared it: plan timestamp and the maps it reads."""
+    """The statement index's entries for each lookup as Dynamic SQL prepared it (the text holds the table and a `?`
+    for `s`): plan timestamp and the maps the plan reads."""
     out = {}
-    for name, frag in (("SetProp", "rdf_props WHERE s = ?"), ("AddLabel", "rdf_labels WHERE s = ?")):
-        rows = _rows(conn, "SELECT Timestamp, Plan FROM INFORMATION_SCHEMA.STATEMENTS WHERE Statement [ ? "
-                           "ORDER BY Timestamp DESC", [frag])
-        out[name] = None if not rows else {"timestamp": rows[0][0],
-                                           "maps": sorted(set(re.findall(r"(?:index|master) map ([\w.]+)",
-                                                                         rows[0][1] or "")))}
+    for name, table in (("SetProp", "rdf_props"), ("AddLabel", "rdf_labels")):
+        rows = _rows(conn, "SELECT Statement, Timestamp, Plan FROM INFORMATION_SCHEMA.STATEMENTS "
+                           "WHERE Statement [ ? ORDER BY Timestamp DESC", [table])
+        hits = [r for r in rows if "COALESCE" in (r[0] or "").upper() and "?" in (r[0] or "")]
+        out[name] = [{"statement": (r[0] or "")[:110], "timestamp": r[1],
+                      "maps": sorted(set(re.findall(r"(?:index|master) map ([\w.]+)", r[2] or "")))}
+                     for r in hits[:3]]
     return out
 
 
