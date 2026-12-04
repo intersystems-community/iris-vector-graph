@@ -12,6 +12,9 @@ itself. The policy cases set the threshold relative to the counters they find (^
 assert the same thing on a namespace with rows left in it; the budget case needs one whose nodes table has fewer
 than 10,000 rows ever inserted (a fresh one: the gate makes it).
 
+The budget case grows the graph through commits by ADMIN_GUIDE section 3's writing role (no %ALTER_TABLE): its
+commits tune (GatherTableStats), and the lookups' warm global references show the plan they leave.
+
 Every assertion reads the database after the call: Graph.KG.TableTune.Status (the state), %ExtentMgr.TableStatsInfo
 (the statistics TUNE TABLE took), the revision the commit wrote.
 """
@@ -28,6 +31,7 @@ import pytest
 
 from tests.e2e import own_data_ns
 from tests.e2e import reading_role460 as rr
+from tests.e2e.tune_probe import load_probe
 
 pytestmark = [pytest.mark.e2e]
 
@@ -74,13 +78,14 @@ class Env:
         self.nat.classMethodValue(TUNE, "Reset", SCHEMA)
 
     def stats_taken(self, table_class: str = "Graph.KG.nodes"):
-        """(ExtentSize, EndTime) of the last statistics TUNE TABLE took for the class, or None."""
+        """(ExtentSize, EndTime, UserName) of the last statistics taken for the class, or None."""
         cur = self.conn.cursor()
         try:
-            cur.execute("SELECT TOP 1 ExtentSize, EndTime FROM %ExtentMgr.TableStatsInfo WHERE TableStats = ? "
-                        "ORDER BY EndTime DESC", [table_class])
+            cur.execute("SELECT TOP 1 ExtentSize, EndTime, UserName FROM %ExtentMgr.TableStatsInfo "
+                        "WHERE TableStats = ? ORDER BY EndTime DESC", [table_class])
             row = cur.fetchone()
-            out = None if row is None else (int(row[0]), str(row[1]))  # read before close: the row dies with it
+            # read before close: the row dies with it
+            out = None if row is None else (int(row[0]), str(row[1]), str(row[2]))
         finally:
             cur.close()
         return out
@@ -208,35 +213,42 @@ def test_a_held_lock_skips_the_tune_and_the_next_write_does_it(env):
     assert out["table_stats"]["busy"] is False and "nodes" in {t["table"] for t in out["table_stats"]["tuned"]}
 
 
-def test_a_tune_the_user_may_not_run_fails_without_failing_the_commit(env):
-    """ADMIN_GUIDE section 3's writing role (the database RW, INSERT/UPDATE/DELETE/SELECT/EXECUTE on the schema)
-    holds no %ALTER, which TUNE TABLE needs: its commit commits, the failure is in the answer and the state, and the
-    table is not tried again until it has twice the rows."""
-    first = 1
-    env.configure(first, 10)  # due before the commit
-    tag = "R480RT"
-    user = rr.make_reader(tag, rr.reading_resources(database="RW", namespace=env.ns),
-                          sql_privileges=("SELECT", "EXECUTE", "INSERT", "UPDATE", "DELETE"), namespace=env.ns)
-    import iris
+def test_a_failed_tune_is_in_the_answer_and_the_state_and_waits_for_twice_the_rows(env):
+    """A table whose statistics cannot be taken: a name GatherTableStats refuses (no such table), given a state that
+    makes it due (the nodes table's data global, so its size is the nodes table's). The answer names it and IRIS's
+    error, the state keeps the error and the rows it failed at, and the table is due again at twice those rows."""
+    env.configure(1, 10)
+    nodes = env.status()["nodes"]
+    from tests.helpers.iris_lines import run
 
-    wconn = rr.connect(user, rr.PASSWORD, namespace=env.ns)
     try:
-        w = iris.createIRIS(wconn)
-        head = int(env.nat.get("^IVG.Ledger", "head"))
-        out = env.commit_from_objectscript("writer", 60, nat=w)
-        assert out["ok"] is True, out
-        assert int(env.nat.get("^IVG.Ledger", "head")) == head + 1  # the revision is there
-        failed = {t["table"]: t for t in out["table_stats"]["failed"]}
-        assert "nodes" in failed and failed["nodes"]["error"], out
-        st = env.status()["nodes"]
-        assert st["tuned_rows"] == 0 and st["error"] == failed["nodes"]["error"]
-        assert st["error_rows"] == failed["nodes"]["rows"] and st["due"] == max(first, 2 * st["error_rows"])
-        # the next write does not try again (nothing new is due)
-        out2 = env.commit_from_objectscript("writer2", 1, nat=w)
-        assert out2["ok"] is True and "table_stats" not in out2
+        # the nodes table's data global, as if `nosuch` held the nodes' rows, due at 1
+        run([f'set ^IVG.TableTune("t","{SCHEMA}","nosuch")=$ListBuild("{nodes["global"]}",1,0,"","","","")'],
+            env.ns, check=True)
+        out = json.loads(str(env.nat.classMethodValue(TUNE, "AfterWrite", SCHEMA, "nosuch")))
+        [failed] = out["failed"]
+        assert failed["table"] == "nosuch" and failed["rows"] == nodes["rows"] and failed["error"], out
+        assert out["tuned"] == [] and out["busy"] is False
+        st = json.loads(str(env.nat.classMethodValue(TUNE, "Status", SCHEMA, "nosuch")))["tables"][0]
+        assert st["error"] == failed["error"] and st["error_rows"] == nodes["rows"] and st["tuned_rows"] == 0
+        assert st["due"] == 2 * nodes["rows"]
+        # not tried again until it has twice the rows
+        assert env.nat.classMethodValue(TUNE, "AfterWrite", SCHEMA, "nosuch") in ("", None)
     finally:
-        wconn.close()
-        rr.drop_reader(tag, namespace=env.ns)
+        env.nat.kill("^IVG.TableTune", "t", SCHEMA, "nosuch")
+
+
+def test_a_tune_writes_nothing_to_the_device(env):
+    """GatherTableStats is asked for no log file; a Native API caller (and an `iris session` user) reads only the
+    answer. The lines run in a process of their own, whose device text is everything written."""
+    from tests.helpers.iris_lines import run
+
+    env.configure(1, 10)  # every table due
+    out = run(['set r=##class(Graph.KG.TableTune).AfterWrite("Graph_KG")', 'write "<<",r,">>"'], env.ns, check=True)
+    text = out.output
+    assert text.startswith("<<{"), text[:300]
+    report = json.loads(text[2:text.rindex(">>")])
+    assert report["failed"] == [] and {t["table"] for t in report["tuned"]} >= {"nodes", "rdf_props", "rdf_labels"}
 
 
 def test_the_check_reads_a_few_globals_when_nothing_is_due(env):
@@ -280,11 +292,34 @@ def test_a_1000_node_commit_at_200k_nodes_stays_fast(env, capsys):
     start = env.rows()
     assert start < 10_000, f"{env.ns}: nodes has {start} rows ever inserted; this case needs a fresh namespace"
     times, t0 = {}, time.perf_counter()
-    # 20,000 nodes through commits: the one that crosses 10,000 tunes, server-side, after TCOMMIT
-    for i in range(4):
-        env.commit(f"grow{i}", 5000)
-    after_commits = env.status()
-    assert after_commits["nodes"]["tuned_rows"] >= 10_000, after_commits["nodes"]
+    # 20,000 nodes through commits by ADMIN_GUIDE section 3's writing role, which holds no %ALTER_TABLE: the commit
+    # that crosses 10,000 tunes, server-side, after TCOMMIT, as that user (GatherTableStats)
+    import iris
+
+    tag = "R480RT"
+    user = rr.make_reader(tag, rr.reading_resources(database="RW", namespace=env.ns),
+                          sql_privileges=("SELECT", "EXECUTE", "INSERT", "UPDATE", "DELETE"), namespace=env.ns)
+    wconn = rr.connect(user, rr.PASSWORD, namespace=env.ns)
+    try:
+        w = iris.createIRIS(wconn)
+        for i in range(4):
+            out = env.commit_from_objectscript(f"grow{i}", 5000, nat=w)
+            assert out["ok"] is True and not (out.get("table_stats") or {}).get("failed"), out.get("table_stats")
+        after_commits = env.status()
+        for table, cls in (("nodes", "Graph.KG.nodes"), ("rdf_labels", "Graph.KG.rdflabels"),
+                           ("rdf_props", "Graph.KG.rdfprops")):
+            assert after_commits[table]["tuned_rows"] >= 10_000 and after_commits[table]["error"] == "", (
+                after_commits[table])
+            extent, _end, by = env.stats_taken(cls)
+            assert extent >= 5_000 and by.upper() == user.upper(), (table, extent, by)
+        # the plan the next commit runs: each lookup reads the subject's rows, not every row of the key or label
+        load_probe(env.nat)
+        grefs = json.loads(str(w.classMethodValue("IVGProbe.Tune", "LookupGrefs")))
+        assert grefs["SetProp"] <= 9 and grefs["AddLabel"] <= 9, grefs
+    finally:
+        wconn.close()
+        rr.drop_reader(tag, namespace=env.ns)
+        env.nat.classMethodValue("%SYSTEM.OBJ", "Delete", "IVGProbe.Tune", "-d")
     times["20k"] = _timed_commit(env, "t20k")
     size = start + 21_000
     for target, label in ((50_000, "50k"), (200_000, "200k")):
