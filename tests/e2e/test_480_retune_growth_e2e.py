@@ -239,7 +239,7 @@ def test_a_failed_tune_is_in_the_answer_and_the_state_and_waits_for_twice_the_ro
 
 
 def test_a_tune_writes_nothing_to_the_device(env):
-    """GatherTableStats is asked for no log file; a Native API caller (and an `iris session` user) reads only the
+    """GatherTableStats logs to the null device, not the current one; a Native API caller (and an `iris session` user) reads only the
     answer. The lines run in a process of their own, whose device text is everything written."""
     from tests.helpers.iris_lines import run
 

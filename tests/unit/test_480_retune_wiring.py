@@ -312,10 +312,11 @@ def test_no_native_connection_is_a_warning_not_a_failed_write(caplog):
     assert any("irissdk.IRISConnection" in r.getMessage() and "committed" in r.getMessage() for r in caplog.records)
 
 
-def test_the_tune_is_gather_table_stats_with_no_log_file():
+def test_the_tune_is_gather_table_stats_logging_to_the_null_device():
     """TUNE TABLE needs %ALTER_TABLE, which the ADMIN_GUIDE writing role lacks (its commits failed with -99);
-    GatherTableStats takes the same statistics without that check. No log file is named and nothing is written."""
+    GatherTableStats takes the same statistics without that check, its log sent to the null device."""
     body = _method("TableTune", "TuneOne")
-    assert 'Set tSC = $SYSTEM.SQL.Stats.Table.GatherTableStats(pSchema _ "." _ pTable)' in body
+    # with no log file it writes its log to the current device: a Native API caller's connection
+    assert 'Set tSC = $SYSTEM.SQL.Stats.Table.GatherTableStats(pSchema _ "." _ pTable, ..NullDevice())' in body
     assert "$SYSTEM.Status.GetErrorText(tSC)" in body
     assert "TUNE TABLE" not in body and "%ExecDirect" not in body and "Write " not in body

@@ -31,7 +31,7 @@
 /// holds, and the role can call it over the Native API itself, so tuning here gives a user no power it lacked.
 /// Measured on 2026.3: the same statistics and plans as an administrator's TUNE TABLE, and the cached plans of the
 /// tuned table replaced as TUNE TABLE replaces them (the ledger's SetProp lookup, warm, 24,006 global references
-/// before and 8 after). It writes nothing to the current device (no log file is named).
+/// before and 8 after). Its log goes to the null device: with no log file named it writes to the current device.
 ///
 /// A tune that fails leaves the commit as it was (it has committed). The failure is in the state, in the answer
 /// (failed) and in messages.log, and the table is due again at twice the rows it failed at, so a tune that cannot
@@ -183,7 +183,9 @@ ClassMethod TuneOne(pSchema As %String, pTable As %String, pReport As %DynamicOb
     Set tStart = $ZHorolog
     Set tError = ""
     Try {
-        Set tSC = $SYSTEM.SQL.Stats.Table.GatherTableStats(pSchema _ "." _ pTable)
+        // its log goes to the null device: with no log file it is written to the current device, which for a
+        // Native API caller is the connection (measured: "Starting statistics collection using block sampling ...")
+        Set tSC = $SYSTEM.SQL.Stats.Table.GatherTableStats(pSchema _ "." _ pTable, ..NullDevice())
         If $$$ISERR(tSC) Set tError = $SYSTEM.Status.GetErrorText(tSC)
     } Catch ex {
         Set tError = ex.DisplayString()
@@ -202,6 +204,12 @@ ClassMethod TuneOne(pSchema As %String, pTable As %String, pReport As %DynamicOb
     Set ^IVG.TableTune("t", pSchema, pTable) = tState
     Do ..Log("GatherTableStats(" _ pSchema _ "." _ pTable _ ") at " _ tRows _ " rows failed (tried again at " _ tRetry _ " rows): " _ tError)
     Do pReport.failed.%Push({"table": (pTable), "rows": (tRows), "error": (tError)})
+}
+
+/// The operating system's null device, as GatherTableStats's log file.
+ClassMethod NullDevice() As %String
+{
+    Quit $Select($ZVersion(1) = 2: "//./nul", 1: "/dev/null")
 }
 
 /// Each graph table's state as JSON: {"schema", "first", "factor", "tables": [{"table", "global", "rows", "due",
