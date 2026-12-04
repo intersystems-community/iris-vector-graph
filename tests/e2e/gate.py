@@ -120,6 +120,9 @@ GROUPS: Dict[str, Group] = {
     "upledger480fresh": Group("IVG_NS_IVG470UPL", "480UPL", "name"),
     # 4.8.0: engine close() and implicit edge endpoints' id (tests/e2e/test_480_llx_engine_e2e.py)
     "llx480": Group("IVG_NS_IVG470LXE", "LXE", "graph_kg"),
+    # 4.8.0: setup with no embedding_dimension keeps the width (tests/e2e/test_480_setup_keeps_width_e2e.py, which
+    # makes and drops its namespace)
+    "llx480w": Group("IVG_NS_IVG470LXW", "LXW", "name"),
     "fx8": Group("IVG_NS_IVG262FX8", "FX8", "name"),
     "fx8d": Group("IVG_NS_IVG262FX8D", "FX8D", "name"),
     "rcd262": Group("IVG_NS_IVG262RCD", "RCD", "name"),

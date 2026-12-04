@@ -16,6 +16,27 @@
   the connection opened for it. Found by a LlamaIndex property-graph store built on IVG, which reached into
   `_native_conn` to close it.
 
+**Fixed: a second model's width in one namespace (setup with no `embedding_dimension`)**
+
+- **`initialize_schema()` on an engine built without `embedding_dimension` keeps the namespace's width.** It raised
+  `ValueError` ("embedding_dimension must be set"), and an engine given its model's width raised
+  `EmbeddingIdentityConflict` when the namespace's default vector tables (`kg_NodeEmbeddings`,
+  `kg_NodeEmbeddings_optimized`, `kg_EdgeEmbeddings`) were empty at another width. A named graph's vectors never go
+  there: they go to a table of the graph and model's own, at the vector's width (spec 227), so a second model of
+  another width needs no change to those tables. With no width, setup now neither checks nor changes their widths;
+  it builds a missing one at the width `kg_NodeEmbeddings` declares (else the first default vector table there is),
+  or at `DEFAULT_EMBEDDING_DIMENSION` (768, the `ivg` CLI's and the server's) on a namespace that has none, and its
+  status's `embedding_dimension` names that width. The engine keeps no width of its own and reads the namespace's
+  when it needs one, as before. An engine given a width is checked as in 4.7.0. Found by a LlamaIndex
+  property-graph store built on IVG, whose second store, for another model, was refused at setup.
+
+**Changed: an endpoint an ordinary edge creates is no longer retired by the retention purge**
+
+- Ordinary edge endpoints that an edge write creates now carry an `id` property, so the retention purge
+  (`purge_raw_before(retire_bare_nodes=True)` and `erase_bare_nodes`, which remove only property-less nodes) no
+  longer removes them after their edges are deleted, as for a node `create_node` made. Temporal-edge endpoints are
+  unchanged: they stay bare, and the purge retires them as before.
+
 **Fixed: a node an edge write creates for an endpoint has its `id` property**
 
 - **`MATCH (n {id: 'x'})` and `properties(n)` see an endpoint an edge created.** `create_node`, `bulk_create_nodes` and
@@ -24,9 +45,7 @@
   of them now writes `id` too, in the edge's graph, for a node it creates; an endpoint already there keeps the
   properties it has, and a node an earlier release created this way stays without one. The endpoints are read first
   (one statement per 500), so an edge between existing nodes sends no node insert at all. A temporal edge's endpoints
-  stay bare, as before: `purge_raw_before(retire_bare_nodes=True)` and `erase_bare_nodes` retire a node with no label
-  and no property once its edges are gone. Because the endpoint of a structural edge now has a property, those two no
-  longer retire it after its edges are deleted, as for a node `create_node` made. Found by the same LlamaIndex store.
+  stay bare, as before (see Changed, above). Found by the same LlamaIndex store.
 
 **Fixed: a SHACL shape on a class did not check the nodes of its subclasses (4.8.0 gate)**
 

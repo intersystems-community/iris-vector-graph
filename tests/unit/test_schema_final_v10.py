@@ -706,11 +706,19 @@ class TestBootstrapKgGlobal:
 # ---------------------------------------------------------------------------
 
 class TestInitializeSchema:
-    def test_raises_when_no_embedding_dimension(self):
+    def test_no_embedding_dimension_keeps_the_namespaces_width(self):
+        """4.8.0: it raised "embedding_dimension must be set"; an engine with no width now builds at the namespace's
+        (tests/unit/test_480_setup_keeps_width.py)."""
         eng, conn, cur = make_engine()
         eng.embedding_dimension = None
-        with pytest.raises(ValueError, match="embedding_dimension must be set"):
-            eng.initialize_schema()
+        cur.fetchone.return_value = (0,)
+        with patch.object(GraphSchema, "ensure_indexes", return_value={}), \
+             patch.object(GraphSchema, "get_embedding_dimension", return_value=128), \
+             patch.object(GraphSchema, "get_procedures_sql_list", return_value=[]), \
+             patch.object(GraphSchema, "bootstrap_kg_global", return_value=False):
+            status = eng.initialize_schema(auto_deploy_objectscript=False)
+        assert status["embedding_dimension"] == 128
+        assert eng.embedding_dimension is None
 
     def test_basic_success_path(self):
         eng, conn, cur = make_engine()

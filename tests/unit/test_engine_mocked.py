@@ -430,11 +430,18 @@ class TestEngineExecuteCypherPaths:
 
 class TestEngineInitializeSchema:
 
-    def test_initialize_schema_raises_without_dimension(self):
+    def test_initialize_schema_without_dimension_builds_at_the_namespaces_width(self):
+        """4.8.0: it raised ValueError; no width now means the namespace's (tests/unit/test_480_setup_keeps_width.py)."""
         engine, _, _ = _make_engine()
         engine.embedding_dimension = None
-        with pytest.raises(ValueError, match="embedding_dimension"):
+        with patch.object(type(engine), "_namespace_width", autospec=True, return_value=12) as width, \
+             patch.object(type(engine), "_initialize_schema", autospec=True,
+                          return_value={"warnings": []}) as setup, \
+             patch.object(type(engine), "_refuse_width_change", autospec=True) as refuse:
             engine.initialize_schema()
+        width.assert_called_once()
+        refuse.assert_not_called()
+        assert setup.call_args.kwargs["kept_width"] == 12
 
     def test_initialize_schema_with_dimension(self):
         engine, _, cursor = _make_engine()

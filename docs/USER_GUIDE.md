@@ -30,7 +30,9 @@ The engine works in the namespace its connection is in. `initialize_schema()` co
 that namespace and creates its tables, functions and procedures in the **IVG Schema**, `Graph_KG` unless you name
 another with `schema_prefix=` (or `IVG_SCHEMA_PREFIX`;
 [choosing a name](ADMIN_GUIDE.md#one-ivg-schema-per-namespace)). It is safe to run again; run it after each upgrade of
-the package. `embedding_dimension` is the width of the vectors you will store (section 7); setup needs it.
+the package. `embedding_dimension` is the width of the vectors you will store (section 7). An engine built without
+one sets up at the width the namespace's vector tables already have (768 on a namespace that has none), and checks
+and changes no table's width (4.8.0).
 The [README](../README.md#where-ivg-lives-in-a-namespace) explains what goes where.
 
 An engine refuses a namespace that 4.6.0's `initialize_schema()` has not set up: its first database call raises
@@ -1015,7 +1017,23 @@ such as the default 768 of the `ivg` CLI and the server. A table that holds vect
 raises for it too, and plain `initialize_schema()` leaves it, logging an error and listing it in the status's
 `warnings`, so every write at the new width is then refused. To change the width of a table that holds vectors,
 delete its vectors, run `initialize_schema(rewidth=True)` and store them again at the new width.
-`initialize_schema(dry_run=True)` shows which it would be (`embedding_dimension` in its answer). These test
+`initialize_schema(dry_run=True)` shows which it would be (`embedding_dimension` in its answer).
+
+A named graph's vectors are not in `kg_NodeEmbeddings`: each graph and model has a table of its own, at the width of
+the first vector stored there, so one namespace holds several widths. A second application with a model of another
+width builds its engine without `embedding_dimension`: its `initialize_schema()` then leaves the namespace's width
+as it is (4.8.0; given its model's width it is refused, as above), and its vectors go to its graph's table:
+
+<!-- doc-test: skip reason="needs a namespace set up at another width than the 4-wide vectors below" -->
+
+```python
+second = IRISGraphEngine(conn)  # no embedding_dimension: keep the namespace's width
+second.initialize_schema()
+second.store_embeddings([{"node_id": "n1", "embedding": [0.0, 1.0, 0.0, 0.0]}], graph="model-b")
+second.kg_KNN_VEC("[0.0, 1.0, 0.0, 0.0]", k=1, graph="model-b")
+```
+
+These test
 vectors are 768 wide, with only their first two dimensions set:
 
 ```python

@@ -2098,8 +2098,14 @@ class SchemaMixin:
     ) -> dict:
         """Create IVG's tables, functions and classes in the IVG Schema and return a status dict.
 
-        Safe to rerun on an installed namespace. Raises ``ValueError`` when the engine has no
-        ``embedding_dimension``; ``auto_deploy_objectscript=False`` skips deploying the classes.
+        Safe to rerun on an installed namespace. ``auto_deploy_objectscript=False`` skips deploying the classes.
+
+        4.8.0: an engine with no ``embedding_dimension`` keeps the namespace's width. Setup then neither checks nor
+        changes the default vector tables' widths, and builds a missing one at the width ``kg_NodeEmbeddings``
+        declares (else the first default vector table there is), or at ``DEFAULT_EMBEDDING_DIMENSION`` (768) on a
+        namespace that has none; the status's ``embedding_dimension`` is that width. A named graph's vectors go to a
+        table of their own at their own width (spec 227), so a second model of another width sets up this way. (It
+        raised ``ValueError``.)
 
         Spec 262: setup's DDL and catalog probes are written for `Graph_KG`; on another IVG Schema they run through a
         connection that rewrites them for it (`schema_name.in_schema`), the way the class sources are. After setup the
@@ -2223,8 +2229,6 @@ class SchemaMixin:
         # an engine with no dimension on such a namespace was told about the dimension instead (4.6.0 R173).
         if recorded is not None and not same_schema(recorded, schema):
             raise IVGSchemaError.mismatch(recorded, schema, native_namespace(iris_obj))
-        if not dry_run and getattr(self, "embedding_dimension", None) is None:
-            return self._initialize_schema(auto_deploy_objectscript)  # raises, naming the missing dimension
         # No Native API: no record to read or write, so nothing to infer either (the status says so, below)
         held = {} if recorded is not None or iris_obj is None else self._ivg_table_schemas()
         others = {s: c for s, c in held.items() if not same_schema(s, schema)}
@@ -2272,16 +2276,21 @@ class SchemaMixin:
                 **self._plan_setup(in_schema(self.conn, schema), iris_obj, auto_deploy_objectscript),
             }
 
-        # 4.7.0 row 25: a width change is refused before setup writes anything
+        # 4.7.0 row 25: a width change is refused before setup writes anything. 4.8.0: an engine with no width keeps
+        # the namespace's, so there is no change to refuse
+        kept = None
         cursor = self.conn.cursor()
         try:
-            self._refuse_width_change(cursor, self.embedding_dimension, rewidth)
+            if self.embedding_dimension is None:
+                kept = self._namespace_width(cursor)
+            else:
+                self._refuse_width_change(cursor, self.embedding_dimension, rewidth)
         finally:
             cursor.close()
         conn = self.conn
         self.conn = in_schema(conn, schema)
         try:
-            status = self._initialize_schema(auto_deploy_objectscript, rewidth=rewidth)
+            status = self._initialize_schema(auto_deploy_objectscript, rewidth=rewidth, kept_width=kept)
         finally:
             self.conn = conn
         # Test seam (T038): an upgrade interrupted here, with the IVG Schema's functions created and nothing recorded,
@@ -2484,7 +2493,19 @@ class SchemaMixin:
             out[name] = "present" if row and int(row[0]) else "created"
         return out
 
-    def _initialize_schema(self, auto_deploy_objectscript: bool = True, rewidth: bool = False) -> dict:
+    def _namespace_width(self, cursor) -> int:
+        """The width setup builds with for an engine that has none (4.8.0): the one ``kg_NodeEmbeddings`` declares,
+        else the first other default vector table there is, else ``DEFAULT_EMBEDDING_DIMENSION`` (768, the ivg CLI's
+        and the server's) on a namespace that has none yet."""
+        for name in VECTOR_TABLES:
+            dim = GraphSchema.get_embedding_dimension(cursor, self._t(name))
+            if dim:
+                return dim
+        return DEFAULT_EMBEDDING_DIMENSION
+
+    def _initialize_schema(
+        self, auto_deploy_objectscript: bool = True, rewidth: bool = False, kept_width: Optional[int] = None
+    ) -> dict:
         """
         Create the base schema tables in IRIS.
 
@@ -2495,8 +2516,8 @@ class SchemaMixin:
         the namespace's marker, whichever run had set it).
 
         Safe to call on existing databases — statements that fail with "already exists"
-        are silently ignored.  Raises if ``embedding_dimension`` has not been set (either
-        via the constructor or prior calls to :meth:`store_embedding`).
+        are silently ignored. ``kept_width``: the width an engine with no ``embedding_dimension`` builds at (4.8.0);
+        the vector tables' widths are then neither checked nor changed. Raises ``ValueError`` with neither.
 
         Args:
             auto_deploy_objectscript: When True (default), attempt to load and compile
@@ -2506,7 +2527,8 @@ class SchemaMixin:
         """
         from iris_vector_graph.utils import _split_sql_statements
 
-        dim = self.embedding_dimension
+        # kept_width: the engine has no width, and the namespace's default vector tables keep theirs (4.8.0)
+        dim = kept_width if kept_width is not None else self.embedding_dimension
         if dim is None:
             raise ValueError(
                 "embedding_dimension must be set before calling initialize_schema(). "
@@ -2651,7 +2673,8 @@ class SchemaMixin:
         # only through `logger.error` left the returned status reading as a clean setup.
         vector_migration: Dict[str, Any] = {}
         try:
-            vector_migration = self._migrate_vector_dimensions(cursor, dim, rewidth) or {}
+            if kept_width is None:
+                vector_migration = self._migrate_vector_dimensions(cursor, dim, rewidth) or {}
         except _ALTER_TOLERATED_ERRORS as e:
             logger.warning("Could not verify embedding dimension: %s", e)
         needs_manual_migration = list(vector_migration.get("needs_manual_migration") or [])
