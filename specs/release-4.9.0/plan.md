@@ -29,3 +29,16 @@ for 4.7.2 or 4.8.0; most of 4.8.0's ObjectScript is `Graph.KG.Ledger` and the ch
 - Set `bbsiz` on the test container (needs a restart: only when no other run uses it), run the e2e suite under the
   line monitor at low priority, report per class against the committed baseline, and ratchet it if the run beats it.
 - Never blocks a merge or a release.
+
+## 3. Graph store adapter gaps not taken into 4.8.0
+
+Found by a LlamaIndex property graph store built on IVG (2026-12-03). Tom took the small ones into 4.8.0 (property
+lookups scoped by graph, schema property types, `close()`, the `id` property on implicit edge endpoints). Left:
+
+- **Edge property update.** `create_edge` leaves an existing edge as it is and `bulk_create_edges` refuses
+  `qualifiers` and `weight`. Wanted: an update or merge mode on `create_edge` and qualifiers in the bulk path, in one
+  transaction. Size M.
+- **Vector search with a property filter.** `graph=` and `label_filter` exist; a property predicate or an allow-list
+  of node ids inside the KNN SQL does not, so callers widen k. Size M.
+- **Strings that look like JSON or booleans read back decoded** (`docs/KNOWN_ISSUES.md`). Needs a type marker stored
+  with each value. Size L.
