@@ -30,7 +30,9 @@ The engine works in the namespace its connection is in. `initialize_schema()` co
 that namespace and creates its tables, functions and procedures in the **IVG Schema**, `Graph_KG` unless you name
 another with `schema_prefix=` (or `IVG_SCHEMA_PREFIX`;
 [choosing a name](ADMIN_GUIDE.md#one-ivg-schema-per-namespace)). It is safe to run again; run it after each upgrade of
-the package. `embedding_dimension` is the width of the vectors you will store (section 7); setup needs it.
+the package. `embedding_dimension` is the width of the vectors you will store (section 7). An engine built without
+one sets up at the width the namespace's vector tables already have (768 on a namespace that has none), and checks
+and changes no table's width (4.8.0).
 The [README](../README.md#where-ivg-lives-in-a-namespace) explains what goes where.
 
 An engine refuses a namespace that 4.6.0's `initialize_schema()` has not set up: its first database call raises
@@ -38,7 +40,18 @@ An engine refuses a namespace that 4.6.0's `initialize_schema()` has not set up:
 [Migrating to 4.6.0](migration/v4.6.0.md).
 
 `IRISGraphEngine.from_connect(hostname, port, namespace, username, password, embedding_dimension=768)` opens the
-connection for you.
+connection for you. `engine.close()` closes it, and the second connection the engine opens for its Native API calls
+(one more licence unit on Community); a connection you passed to the constructor stays open, as it is yours. As a
+context manager the engine closes itself on leaving the block:
+
+<!-- doc-test: skip reason="needs an IRIS instance at localhost:1972" -->
+
+```python
+with IRISGraphEngine.from_connect("localhost", 1972, "USER", "_SYSTEM", "SYS", embedding_dimension=768) as engine:
+    engine.execute_cypher("MATCH (n) RETURN count(n)")
+```
+
+A closed engine raises `EngineClosedError` on every call and opens no connection again; `close()` may be called again.
 
 **One namespace per tenant.** Each namespace has its own tables and its own `^KG`, so two tenants in two namespaces
 cannot read each other's graph, whatever a query says. Create the namespaces in IRIS first (an operator's task), then
@@ -138,8 +151,10 @@ r.rows
 ```
 
 `node_id` is the ID you gave the node. In a pattern, `{id: 'x'}` names the node x too, as `CREATE ({id: 'x'})` makes
-it, whether or not the node has an `id` property (a node `bulk_create_edges` created has none); `n.id` in an
-expression reads the property.
+it, whether or not the node has an `id` property; `n.id` in an expression reads the property. Every node an IVG writer
+creates has one: since 4.8.0 that includes an endpoint `create_edge`, `bulk_create_edges`, `store_edge` or
+`bulk_ingest_edges` creates because the edge names it (an endpoint already there is left as it is). A temporal edge's
+endpoints are the exception: they stay bare, so that a purge can retire them (section 8).
 
 The ID is the node's identity, so writing a node whose ID exists adds to that node and does not make a second one. A
 Cypher `CREATE (n:T {id: 'p1', name: 'Dup'})` on an existing `p1` (labelled `P`, with `name: 'Orig'`) answers without
@@ -1002,7 +1017,23 @@ such as the default 768 of the `ivg` CLI and the server. A table that holds vect
 raises for it too, and plain `initialize_schema()` leaves it, logging an error and listing it in the status's
 `warnings`, so every write at the new width is then refused. To change the width of a table that holds vectors,
 delete its vectors, run `initialize_schema(rewidth=True)` and store them again at the new width.
-`initialize_schema(dry_run=True)` shows which it would be (`embedding_dimension` in its answer). These test
+`initialize_schema(dry_run=True)` shows which it would be (`embedding_dimension` in its answer).
+
+A named graph's vectors are not in `kg_NodeEmbeddings`: each graph and model has a table of its own, at the width of
+the first vector stored there, so one namespace holds several widths. A second application with a model of another
+width builds its engine without `embedding_dimension`: its `initialize_schema()` then leaves the namespace's width
+as it is (4.8.0; given its model's width it is refused, as above), and its vectors go to its graph's table:
+
+<!-- doc-test: skip reason="needs a namespace set up at another width than the 4-wide vectors below" -->
+
+```python
+second = IRISGraphEngine(conn)  # no embedding_dimension: keep the namespace's width
+second.initialize_schema()
+second.store_embeddings([{"node_id": "n1", "embedding": [0.0, 1.0, 0.0, 0.0]}], graph="model-b")
+second.kg_KNN_VEC("[0.0, 1.0, 0.0, 0.0]", k=1, graph="model-b")
+```
+
+These test
 vectors are 768 wide, with only their first two dimensions set:
 
 ```python

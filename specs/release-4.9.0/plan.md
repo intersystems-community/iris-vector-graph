@@ -42,3 +42,11 @@ lookups scoped by graph, schema property types, `close()`, the `id` property on 
   of node ids inside the KNN SQL does not, so callers widen k. Size M.
 - **Strings that look like JSON or booleans read back decoded** (`docs/KNOWN_ISSUES.md`). Needs a type marker stored
   with each value. Size L.
+
+## 4. Embedding width per graph
+
+Tom, 2026-12-04. 4.8.0 lets `embedding_dimension=None` keep the namespace's existing width, so an engine that writes
+only to named graphs is no longer refused because the empty default vector tables have another width. The full fix:
+the width belongs to each graph, and `initialize_schema()` checks a width only against the tables that graph writes
+to. Tests: default graph at one width and two named graphs at two others in one namespace, each with a known
+nearest-neighbour answer; a mismatched write refused per graph; an upgrade case from a 4.8.0 namespace. Size M.

@@ -190,6 +190,18 @@ class CallerTransactionOpenError(IVGError, RuntimeError):
         )
 
 
+class EngineClosedError(IVGError, RuntimeError):
+    """A call on an ``IRISGraphEngine`` after its ``close()`` (4.8.0).
+
+    ``close()`` closes the engine's Native API connection and the connections the engine opened itself; a closed
+    engine opens none again, so each later call raises this rather than reconnecting. ``close()`` itself may be
+    called again. Build a new engine to go on."""
+
+    def __init__(self, what: str = "IRISGraphEngine"):
+        super().__init__(f"{what} is closed: close() was called on it, and it opens no connection again. "
+                         "Build a new engine to go on")
+
+
 class PowerIterationFailedConvergence(IVGError, RuntimeError):
     """A power iteration ran ``max_iter`` rounds without converging, as networkx's
     ``nx.PowerIterationFailedConvergence``.

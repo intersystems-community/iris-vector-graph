@@ -149,10 +149,17 @@ def test_initialize_schema_refuses_before_any_sql(dry_run):
     assert conn.cursor.call_count == 0 and native.ran() == []
 
 
-def test_without_a_record_a_missing_dimension_is_still_the_value_error():
+def test_without_a_record_an_engine_with_no_width_goes_on_to_read_the_namespaces():
+    """4.8.0: no width means the namespace's (it was a ValueError); the record is still read first."""
+
+    class _Reached(Exception):
+        pass
+
     eng, conn = _engine(RecordedNative(record=None), dim=None)
-    with pytest.raises(ValueError, match="embedding_dimension"):
-        eng.initialize_schema()
+    with patch.object(type(eng), "_namespace_width", autospec=True, side_effect=_Reached), \
+         patch("iris_vector_graph.schema_name.refuse_package_clash"):
+        with pytest.raises(_Reached):
+            eng.initialize_schema()
 
 
 # --------------------------------------------------------------------------- the test session's raw class load
