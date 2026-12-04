@@ -497,7 +497,8 @@ An empty line after each `Create` means it worked, and `0` after a `GRANT` that 
 held it). `MYNS` is your IVG namespace. Where its globals and routines are in two databases (the split layout) the
 resource list holds both databases' resources, each with `R`, as written above; where they are one database, name its
 resource once. For the "reading, fully" and writing rows change `:R` on the `<database resource>` to `:RW`, and for
-writing add `GRANT INSERT, UPDATE, DELETE ON SCHEMA <IVG Schema> TO ivg_reader`. The user then connects to `MYNS` as
+writing add `GRANT INSERT, UPDATE, DELETE ON SCHEMA <IVG Schema> TO ivg_reader` (and `GRANT %ALTER_TABLE TO
+ivg_reader` for its ledger commits to tune the tables they grow: section 9, Table statistics). The user then connects to `MYNS` as
 `ivg_reader_user` with that password.
 
 - `<database resource>` is the resource of the namespace's globals database. Look it up rather than assume it: in the
@@ -1093,10 +1094,31 @@ engine.conn.commit()
 Without it, `EXPLAIN` of a graph-scoped read says `Warning: Table Graph_KG.nodes is not tuned.`, and
 `WHERE node_id = ? AND graph_id = ?` can plan as a scan of the whole table.
 
-A graph grown by row-at-a-time writes (`create_edge`, Cypher `CREATE`, ledger commits) is never tuned again after
-setup, which tuned it empty: at 20,000 edges each edge insert's existence check then plans as an index intersection,
-about 6 ms an edge against 0.4 ms. Run `TUNE TABLE <schema>.rdf_edges` and `TUNE TABLE <schema>.nodes` once such a
-graph has grown, and again after it grows by an order of magnitude ([KNOWN_ISSUES](KNOWN_ISSUES.md)).
+A ledger commit and `bulk_create_nodes` tune the tables they grow, after the write has committed
+(`Graph.KG.TableTune`, 4.8.0): `nodes`, `rdf_edges`, `rdf_labels`, `rdf_props` and `rdf_reifications`, each when its
+highest row ID reaches 10,000 and again each time it reaches ten times the rows it was last tuned at. The check reads
+two globals a table; a tune at 200,000 nodes takes under a second, and a commit nested in a transaction of yours
+leaves it to the next write outside one. Without it a 1,000-node commit took 81 s at 200,000 nodes, and 0.42 s
+tuned. A commit's answer names what it tuned (`table_stats`), and the state of each table is one call away:
+
+<!-- doc-test: skip reason="reads the state of a namespace that has grown" -->
+
+```python
+import json
+
+import iris
+
+status = json.loads(iris.createIRIS(conn).classMethodValue("Graph.KG.TableTune", "Status", "Graph_KG"))
+# → {"schema": "Graph_KG", "first": 10000, "factor": 10, "tables": [{"table": "nodes", "rows": 206007,
+#    "due": 2060070, "tuned_rows": 206007, "tuned_at": "2026-12-04 16:40:12.512", "seconds": 0.61, "error": "", ...}]}
+```
+
+`TUNE TABLE` needs `%ALTER_TABLE`, which section 3's writing role does not hold. Its commits commit; each tune they
+were due to run fails with `SQLCODE -99`, which IVG logs as a WARNING (and IRIS's `messages.log`), records in the
+table's `error`, and tries again only at twice the rows. Grant the role `%ALTER_TABLE` (`GRANT %ALTER_TABLE TO role`)
+or tune as an administrator. The other row-at-a-time writers (`create_edge`, Cypher `CREATE`, `bulk_create_edges`)
+still tune nothing: run `TUNE TABLE <schema>.rdf_edges` and `TUNE TABLE <schema>.nodes` once such a graph has grown,
+and again after it grows by an order of magnitude ([KNOWN_ISSUES](KNOWN_ISSUES.md)).
 
 ### Bulk loads: choose a chunk size
 
