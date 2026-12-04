@@ -56,36 +56,51 @@ Answers that change in 4.6.0, with no action needed beyond the redeploy:
 
 ## To 4.8.0: the ledger's hash chain and the seal
 
-A namespace that has no ledger needs one step: `pip install -U iris-vector-graph`, then `engine.initialize_schema()`
-once in each namespace, outside a transaction. A namespace whose ledger 4.7.x wrote needs one more call.
+Each namespace needs one step: `pip install -U iris-vector-graph`, then `engine.initialize_schema()` once, outside a
+transaction. In a namespace whose ledger 4.7.x wrote, that step also seals the ledger.
 
-1. `engine.initialize_schema(dry_run=True)` writes nothing and reports what setup would do.
+1. `engine.initialize_schema(dry_run=True)` writes nothing and reports what setup would do. Its `ledger_seal` key says
+   whether it would seal the ledger: `{"action": "would_seal", "sealed_through": 6, "seal_seq": 7, ...}` for a ledger
+   of six revisions, `"none"` for a namespace with no ledger or one that has its chain.
 2. `engine.initialize_schema()` compiles three new classes (`Graph.KG.LedgerChain`, `Graph.KG.LedgerState` and
    `Graph.KG.LedgerShapeLog`), recompiles the ledger's others, and adds columns to two tables: `ledger_revisions`
    gains `obs_instance`, `obs_connection` and `obs_read_ms`, and `ledger_stats` gains `unchanged_commits`. Every row
-   that was there keeps its values, the new columns read empty on it, and nothing in `nodes`, `rdf_edges`, `rdf_props`,
-   `rdf_labels` or `^IVG.Ledger` changes. `^IVG.LedgerShapes` appears when the first shape set is recorded.
-3. Until the ledger is sealed, `engine.ledger.verify()` reports `report.chain.status == "unsealed"` and `report.ok` is
-   false. The ledger is not broken: it has no hash chain yet, because 4.7.x wrote none. `report.result` still says
-   whether the store equals its history, `history()`, `reconstruct()` and every read work as they did, and
-   `engine.ledger.anchor()` raises `LedgerNotSealedError` until the seal.
-4. `engine.ledger.seal()` gives the ledger its chain. It commits one revision of kind `seal` that computes the record
-   digests and chain hashes of the revisions already there and records the state root of the graph at that point. It
-   edits no earlier revision's recorded fields. It is idempotent: a second call finds a chain and writes nothing
-   (`created` is false). The first commit or redaction on an unsealed ledger seals it in the same transaction, so you
-   can skip the call; `seal()` is for sealing now and keeping an anchor.
-5. `engine.ledger.verify()` now says `intact`, with `report.chain.sealed_through` (the last revision hashed after the
-   fact) and `report.chain.original_from` (the seal's `seq`). Keep `engine.ledger.anchor()` outside IVG.
+   that was there keeps its values, the new columns read empty on it, and nothing in `nodes`, `rdf_edges`, `rdf_props`
+   or `rdf_labels` changes. `^IVG.LedgerShapes` appears when the first shape set is recorded.
+3. Last, setup seals the ledger: it commits one revision of kind `seal` (actor `system:ledger-seal`) that computes the
+   record digests and chain hashes of the revisions already there and records the state root of the graph at that
+   point. It edits no earlier revision's recorded fields; in `ledger_stats` the head and the commit count move by the
+   one revision. The status reports it as `ledger_seal`, for example
+   `{"action": "sealed", "sealed_through": 6, "seal_seq": 7, ...}`. A second `initialize_schema()` finds the chain and
+   writes nothing (`"action": "none"`), and so does `engine.ledger.seal()` (`created` is false). On a Mac Studio (M3
+   Ultra) the seal took 2.0 s for 100,000 records in 251 revisions and 15.9 s for 1,000,000 records in 126 revisions (a
+   genesis of 950,000 and 125 changesets of 400), about 60,000 records a second, and grew the journal by about 21 MB
+   per 100,000 records (27 MB and 207 MB).
+4. Setup leaves the ledger unsealed, and says so in `warnings`, when it cannot seal it: a disabled ledger (enable it,
+   then run setup again or call `engine.ledger.seal()`), a chain that has lost its head's entry (damaged, not unsealed:
+   run `engine.ledger.verify()` and restore the ledger from a copy), or `Graph.KG.LedgerChain` not compiled. A seal the
+   server refuses or that fails raises `LedgerError` after the rest of setup is committed; the seal is one transaction
+   and wrote nothing, and running setup again retries it.
+5. `engine.ledger.verify()` says `intact`, with `report.chain.sealed_through` (the last revision hashed after the fact)
+   and `report.chain.original_from` (the seal's `seq`). Keep `engine.ledger.anchor()` outside IVG.
+
+A namespace whose classes are compiled some other way than by setup (`scripts/test-container.sh compile-all`, a package
+manager) and whose ledger 4.7.x wrote stays unsealed until it is sealed: `verify()` reports `report.chain.status ==
+"unsealed"` and `report.ok` is false, `report.result` still says whether the store equals its history, every read works
+as it did, and `engine.ledger.anchor()` raises `LedgerNotSealedError`. `engine.ledger.seal()` seals it, and so does the
+first commit or redaction, in the same transaction.
 
 What the seal does and does not vouch for: from the seal on, any edit to a revision or a record is found, and a rewrite
 of the whole chain is found by an anchor. The revisions up to `sealed_through` were hashed from the records as they were
 at the seal, so an edit made before it cannot be told from the original. If you doubt the history, read `verify()`'s
-`result` and compare the ledger with a backup before you seal. Revisions before the seal record no state root
+`result` and compare the ledger with a backup before you run setup (`initialize_schema(dry_run=True)` and `verify()`
+neither seals). Revisions before the seal record no state root
 (`ledger.state_root(revision_id)` still computes one from the records that remain). The ledger gains one revision, of
 kind `seal`, at the upgrade: code that counts revisions or compares a ledger across the upgrade sees one more.
 
 `tests/e2e/test_480_upgrade_ledger_e2e.py` runs these steps against a ledger built by 4.7.2's own code: six revisions
-with edges, property changes, a deletion, an erase and a redaction, upgraded in place.
+with edges, property changes, a deletion, an erase and a redaction, upgraded in place; and against a second one whose
+classes are deployed without setup, sealed by its first commit.
 
 ## To 4.7.2: redeploy the classes; a ledger's first verify
 

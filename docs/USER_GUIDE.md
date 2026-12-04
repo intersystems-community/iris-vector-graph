@@ -1266,9 +1266,12 @@ anchor = engine.ledger.anchor()               # keep this outside IVG
 engine.ledger.verify(anchor=anchor).ok        # later: proves nothing was cut off or rewritten since
 ```
 
-A ledger written before 4.8.0 has no chain, so `verify()` reports `chain.status == 'unsealed'` until `engine.ledger.seal()`
-(or the first commit or redaction, which seals it in the same transaction) adds one revision of kind `seal` that
-computes the hashes of the revisions already there. The chain is original from the seal on; `report.chain.sealed_through`
+A ledger written before 4.8.0 has no chain. `engine.initialize_schema()`, the upgrade step, seals it: one revision of
+kind `seal` (actor `system:ledger-seal`) that computes the hashes of the revisions already there, reported in setup's
+status as `ledger_seal` (`initialize_schema(dry_run=True)` reports `would_seal` and writes nothing). A ledger setup has
+not sealed (its classes were compiled another way, or it was disabled at setup) reports `chain.status == 'unsealed'`
+until `engine.ledger.seal()`, or the first commit or redaction, which seals it in the same transaction. `seal()` on a
+sealed ledger writes nothing. The chain is original from the seal on; `report.chain.sealed_through`
 and `report.chain.original_from` say which span was hashed after the fact. A redaction (ADR-0013) changes no chain hash.
 A ledger that has had a chain and has lost its head's entry is damaged, not unsealed: `verify()` reports
 `missing_chain_hash`, and `commit`, `seal` and `redact` refuse it (`LedgerInconsistencyError`) and write nothing, because

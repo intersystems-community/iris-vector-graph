@@ -95,17 +95,23 @@ r.weight = 0.0 / 0`) stores the weight as the text `NAN`. The 4.8.0 test was `x 
   back `equal`. Now a lookup that fails, a qualifier it cannot parse and a chain read that fails raise
   `LedgerVerificationReadError`, and a result that cannot be recorded is `could_not_verify` with `report.unread`
   naming what failed. Neither is ever `equal`.
-- **A ledger written before 4.8.0 is sealed once.** It has no chain, so `verify()` reports `chain.status ==
-"unsealed"` (and `report.ok` is false) until it has one. `ledger.seal()` commits one revision of kind `seal` that
-  computes the record digests and chain hashes of the revisions the ledger holds, and records the last of them; it
-  edits no earlier revision and is idempotent. The first commit or redaction on such a ledger seals it in the same
-  transaction, so there is nothing to do. The chain is original from the seal on, and `verify()` says so
+- **A ledger written before 4.8.0 is sealed once, by `initialize_schema()`.** It has no chain, so `verify()` reports
+  `chain.status == "unsealed"` (and `report.ok` is false) until it has one. Setup, the step the upgrade already runs
+  once in each namespace, commits one revision of kind `seal` (actor `system:ledger-seal`) that computes the record
+  digests and chain hashes of the revisions the ledger holds, and records the last of them; it edits no earlier
+  revision. Its status reports what it did as `ledger_seal` (`sealed`, `none`, or `skipped` with a warning for a
+  disabled ledger, a damaged chain or `Graph.KG.LedgerChain` not compiled), and the dry run reports `would_seal` and
+  writes nothing. A seal that fails raises `LedgerError` after the rest of setup is committed; running setup again
+  retries it. The seal took 15.9 s for a ledger of 1,000,000 records in 126 revisions (2.0 s for 100,000), and grew
+  the journal by 207 MB. A second setup, and `ledger.seal()`, find the chain and write nothing. A ledger setup did not seal (its
+  classes compiled some other way) is sealed by `ledger.seal()` or by its first commit or redaction, in the same
+  transaction. The chain is original from the seal on, and `verify()` says so
   (`report.chain.sealed_through`, `report.chain.original_from`): the span the seal hashed after the fact proves
   nothing about edits made before it. A ledger gains one revision, of kind `seal`, at the upgrade. `Graph.KG.Ledger`,
   `Graph.KG.LedgerRedact` and the new `Graph.KG.LedgerChain` changed: run `initialize_schema()` once in each namespace.
 - **A 4.7.x ledger upgrades in place, and the upgrade is tested against one 4.7.2 wrote.** `initialize_schema()` over a
   namespace holding a 4.7.2 ledger adds the new classes and the new columns of `ledger_revisions` and `ledger_stats`,
-  and `ledger.seal()` then gives the ledger its one `seal` revision (`docs/migration/upgrading-from-older-releases.md`,
+  and gives the ledger its one `seal` revision (`docs/migration/upgrading-from-older-releases.md`,
   "To 4.8.0"). Testing it found that the new columns were declared before `stmt_first` and `stmt_last`, and
   `ledger_stats`'s `unchanged_commits` before `last_verify_ms`: the classes have no storage block, so the compiler laid
   each row out in property order, and every row 4.7.2 had written then read its `stmt_first` and `stmt_last` as

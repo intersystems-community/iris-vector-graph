@@ -338,8 +338,9 @@ def _fresh_setup(monkeypatch, grants_per_object=0):
 #: classes the namespace lacks (one %Dictionary.ClassDefinition SELECT), so a half-deployed namespace is named. 535 in 4.8.0: one more class, Graph.KG.LedgerChain
 #: (the ledger's hash chain), at four round trips a class. 539 with Graph.KG.LedgerState (the state root's replay and
 #: tree). 543 with spec 265 story 5: one more class, Graph.KG.LedgerShapeLog (the shape set a revision was validated
-#: against).
-FRESH_SETUP_ROUND_TRIPS = 543
+#: against). 544 with spec 265 FR-006: setup reads ^IVG.Ledger("head") to seal a ledger written before 4.8.0 (a fresh
+#: namespace has none, so nothing more is asked).
+FRESH_SETUP_ROUND_TRIPS = 544
 
 
 def test_a_fresh_setup_makes_a_fixed_number_of_round_trips(monkeypatch):
