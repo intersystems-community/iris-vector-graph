@@ -81,3 +81,16 @@ have it; a namespace that has it keeps it, and `status()` says which. Then resto
 without it. Tests: a new namespace has no index and loads above the old floor; the option builds it and a `%FIND`
 query finds a stored value; an upgraded namespace keeps its index; setup run twice after a `DROP INDEX` leaves it
 dropped. Size S–M.
+
+## 6. BM25 tokenizer calls a method that does not exist
+
+`Graph.KG.BM25Index.Tokenize` (`iris_src/src/Graph/KG/BM25Index.cls:63`) calls `##class(%iFind.Utils).Analyze(...)`,
+which exists on neither IRIS 2026.1 (build 627) nor 2026.3 (build 200). Every call of `Build`, `Search`, `Insert` and
+`Delete` throws `<METHOD DOES NOT EXIST>` inside its Try/Catch, which costs about 8 µs, and falls back to the
+character loop. The loop is the tokenizer that has always run, so answers are unaffected, and the "better
+punctuation handling" comment describes a path that never runs. Fix: drop the call, or check once whether the method
+exists and cache the result. If an Analyze-like tokenizer matters, find the method's real name in `%iFind` first,
+and keep the current loop's tokens as the reference: a change of tokens changes BM25 scores on rebuilt indexes.
+Tests: a unit test that the tokenizer makes no failing call (count exceptions, or time 10,000 calls against a ceiling),
+and an e2e test that a known query gets its known top document before and after. Size S. Found 2026-12-01 in the
+functional-index spike.
