@@ -1863,9 +1863,9 @@ class VectorMixin:
         graph: Optional[str] = None,
     ) -> dict:
         """Build a BM25 index over one graph's nodes (FR-009).
-        Each node's document is the text of its ``text_props`` properties, lower-cased and split into terms by
-        IRIS's English analyzer (``%iFind.Utils.Analyze``: it breaks at punctuation, so ``don't`` is ``don`` and
-        ``t``, and keeps accents), with 77 English stopwords ("a", "and", "at", "for", "the" ...;
+        Each node's document is the text of its ``text_props`` properties, lower-cased and split into terms at
+        every character that is not a letter or a digit (``Graph.KG.BM25Index.Tokenize``: it breaks at punctuation, so
+        ``don't`` is ``don`` and ``t``, and keeps accents), with 77 English stopwords ("a", "and", "at", "for", "the" ...;
         ``Graph.KG.BM25Index.InitStopwords``) left out of documents and queries alike, so they count in neither
         ``avgdl`` nor a score (4.6.0 R225). A document scores, for each query term (counted each time the query
         repeats it), ``idf * tf * (k1 + 1) / (tf + k1 * (1 - b + b * len / avgdl))`` with

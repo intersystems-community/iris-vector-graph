@@ -986,8 +986,8 @@ where `tf` is the term's count in the document, `len` the document's length in t
 nothing. Worked by hand, the query `beta` scores `1.347` against `alpha beta beta` in an index of that and two other
 documents of 4 and 1 terms (N = 3, n = 1, avgdl = 8/3, tf = 2, len = 3).
 
-Text is lower-cased and split into terms by IRIS's English text analyzer (`%iFind.Utils.Analyze`), which breaks at
-punctuation: `state-of-the-art` is `state`, `of`, `the`, `art`; `don't` is `don` and `t`; `3.14` is `3` and `14`. It
+Text is lower-cased and split into terms at every character that is not a letter or a digit (the pattern `?1AN`,
+`Graph.KG.BM25Index.Tokenize`), so it breaks at punctuation and spaces: `state-of-the-art` is `state`, `of`, `the`, `art`; `don't` is `don` and `t`; `3.14` is `3` and `14`. It
 keeps accents (`über` is not `uber`), and it does no stemming. Then 77 common English words are left out of documents
 and queries, so they count in neither a document's length nor a score; `Graph.KG.BM25Index.InitStopwords` is the list:
 a, an, the, and, or, but, in, on, at, to, for, of, with, by, from, is, are, was, were, be, been, being, have, has, had,

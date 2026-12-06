@@ -23,6 +23,13 @@
 
 **Fixed**
 
+- **The BM25 tokenizer makes no failing call.** `Graph.KG.BM25Index.Tokenize` first called
+  `##class(%iFind.Utils).Analyze(...)`, which neither IRIS 2026.1 nor 2026.3 has, inside a `Try`, so every `Build`,
+  `Search`, `Insert` and `Delete` threw `<METHOD DOES NOT EXIST>` and fell back to its character loop. The loop is all
+  that runs now, so the tokens, the indexes and the scores are the ones every earlier release made, and a search of a
+  two-document index on the enterprise test container takes 11.2–11.4 µs where it took 15.9–16.2 (10,000 calls). The User Guide and `bm25_build`'s docstring
+  said the terms came from `%iFind.Utils.Analyze`; they now say what splits them: every character that is not a letter
+  or a digit.
 - **BM25 search and neighbourhood betweenness answer node ids as stored.** Reading the server's JSON put a `0`
   before every bare decimal, inside strings too, so a node stored as `part:.5` came back as `part:0.5` from
   `bm25_search` and `betweenness_centrality_neighborhood`. The repair now changes numbers only, and also mends a
