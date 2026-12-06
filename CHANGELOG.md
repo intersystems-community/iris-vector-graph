@@ -2,6 +2,15 @@
 
 # Changelog
 
+### Unreleased (4.9.0)
+
+**Fixed**
+
+- **BM25 search and neighbourhood betweenness answer node ids as stored.** Reading the server's JSON put a `0`
+  before every bare decimal, inside strings too, so a node stored as `part:.5` came back as `part:0.5` from
+  `bm25_search` and `betweenness_centrality_neighborhood`. The repair now changes numbers only, and also mends a
+  negative one (`-.5`); both readers share it (`iris_vector_graph/_iris_json.py`). Reported in PR #14.
+
 ### v4.8.0 (2026-12-05)
 
 Adds version control for graphs: a revision ledger whose hash chain you can verify, shapes checked when a revision
