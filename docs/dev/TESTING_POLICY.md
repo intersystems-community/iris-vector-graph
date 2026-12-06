@@ -348,6 +348,14 @@ checkout) and drops after. Four rules keep that sound (`tests/xdist_ivg.py`, `te
 - Every worker must collect the same ids in the same order, or xdist aborts the run. A test id that holds a `uuid`, a
   time or a set's order breaks that (`test_lone_label_count_e2e.py` did); `test_480_xdist_isolation.py` collects the
   whole tree twice with different hash seeds and compares.
+- No namespace is created or deleted while workers run. Creating or deleting one closes other processes' connections
+  to the instance: on the first parallel gate (Studio, 2026-12-06, 5,160 errors against 242 serially) every worker's
+  first `Connection closed` fell inside another worker's namespace change in the audit log. So the controller makes
+  every namespace of the parallel phase before the first test (the worker namespaces, a RAG namespace `IVG470W<k>R` per
+  worker when a `rag` file is collected, the gate's), they are kept until the workers and the slices end, and the 39
+  files that make or drop namespaces themselves (a name-only gate group, `recreate`, `build_release_namespace`,
+  `Config.Namespaces`: `python -m tests.xdist_ivg serial-files`) run after, serially, alone. A worker refuses one at
+  collection.
 
 **`--dist loadgroup` does not group with pytest 9.2.0 and pytest-xdist 3.8.0.** xdist reads an `xdist_group` mark through
 `item._nodeid`, which pytest 9.2 stopped reading, so the files and gate groups spread across workers and nothing says so.
