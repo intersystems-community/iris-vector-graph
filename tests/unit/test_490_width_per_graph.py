@@ -20,11 +20,13 @@ from iris_vector_graph._engine.embeddings import EmbeddingRoute
 from iris_vector_graph.capabilities import IRISCapabilities
 from iris_vector_graph.engine import IRISGraphEngine
 from iris_vector_graph.exceptions import EmbeddingIdentityConflict
+from iris_vector_graph.routing import edge_route_table_name, route_table_name
 from iris_vector_graph.schema import GraphSchema
 
 G = "wpg_b"
-NODE_ROUTE = "kg_emb_wpgb_node"
-EDGE_ROUTE = "kg_eemb_wpgb_edge"
+NODE_ROUTE = route_table_name(G, None)
+EDGE_ROUTE = edge_route_table_name(G, None)
+OTHER_ROUTE = route_table_name(G, "model-five")
 DEFAULTS_AT_3 = {"kg_NodeEmbeddings": 3, "kg_NodeEmbeddings_optimized": 3, "kg_EdgeEmbeddings": 3}
 
 
@@ -99,6 +101,8 @@ def _setup(eng, catalog, **kwargs):
          patch.object(GraphSchema, "ensure_indexes", return_value={}), \
          patch.object(GraphSchema, "get_procedures_sql_list", return_value=[]), \
          patch.object(GraphSchema, "bootstrap_kg_global", return_value=False), \
+         patch("iris_vector_graph.migrations.kg_node_stores._table_exists",
+               side_effect=lambda cursor, schema, name: name in catalog.widths), \
          patch.object(type(eng), "_read_route", autospec=True, side_effect=catalog.read_route), \
          patch.object(type(eng), "get_embedding_identity", autospec=True, return_value=None), \
          patch.object(type(eng), "_sync_recorded_dimension", autospec=True) as synced, \
@@ -201,14 +205,27 @@ class TestANamedGraphsWidth:
     def test_only_this_engines_model_routes_are_read(self):
         """Another model's route in the same graph is another width's business (spec 227: one table per pair)."""
         eng = _engine(4, embedding_config="model-four")
-        other = _route("kg_emb_wpgb_other", 5, model_key="model-five")
-        cat = _Catalog({**DEFAULTS_AT_3, "kg_emb_wpgb_other": 5}, routes={(G, "model-five", "node"): other})
+        other = _route(OTHER_ROUTE, 5, model_key="model-five")
+        cat = _Catalog({**DEFAULTS_AT_3, OTHER_ROUTE: 5}, routes={(G, "model-five", "node"): other})
         status, _, _, _ = _setup(eng, cat, graph=G)
         assert {key for _, key, _ in cat.route_reads} == {"model-four"}
         assert {g for g, _, _ in cat.route_reads} == {G}
         assert {k for _, _, k in cat.route_reads} == {"node", "edge"}
         assert status["graph_width"]["unchanged"] == []
         assert cat.altered() == []
+
+    def test_a_named_graphs_engine_claims_no_default_table_for_its_model(self):
+        """The default tables are the default graph's: an engine declaring a model for graph wpg_b records nothing on
+        them (it would name its model as theirs), and the default graph's own engine still does."""
+        eng = _engine(4, embedding_config="model-four")
+        with patch.object(type(eng), "set_embedding_identity", autospec=True) as claimed:
+            _setup(eng, _Catalog(DEFAULTS_AT_3), graph=G)
+        claimed.assert_not_called()
+
+        own = _engine(3, embedding_config="model-three")
+        with patch.object(type(own), "set_embedding_identity", autospec=True) as claimed:
+            _setup(own, _Catalog(DEFAULTS_AT_3))
+        assert {c.args[2] for c in claimed.call_args_list} == set(DEFAULTS_AT_3)
 
     def test_a_graph_with_no_width_keeps_every_width_as_4_8_0(self):
         eng = _engine(None)
@@ -238,7 +255,7 @@ class TestTheDryRun:
              patch.object(type(eng), "_plan_setup", autospec=True, return_value={}), \
              patch("iris_vector_graph._engine.legacy.copy_grants", return_value=[]), \
              patch("iris_vector_graph._engine.legacy.copy_ledger_history", return_value={}), \
-             patch.object(type(eng), "_ledger_seal_plan", autospec=True, return_value=None), \
+             patch.object(type(eng), "_ledger_seal_plan", return_value=None), \
              patch.object(type(eng), "_vector_column_actions", autospec=True) as default_tables:
             status = eng.initialize_schema(auto_deploy_objectscript=False, dry_run=True, graph=G)
         default_tables.assert_not_called()

@@ -6,9 +6,9 @@ then sets up for that graph at width 4 (``initialize_schema(graph=...)``), which
 routes unchanged; answers its known nearest neighbour; and still refuses the same engine for the default graph, and
 keeps every width for an engine with none, as 4.8.0 did.
 
-The 4.8.0 sources: ``IVG_480_SRC`` (a directory holding v4.8.0's ``iris_vector_graph`` and ``iris_src``), else
-extracted from the tag ``v4.8.0`` of this checkout into ``.scratch/ivg-480-src``. The file's own namespace, made anew
-and dropped at the end:
+The 4.8.0 sources: the tag's worktree in ``~/.cache/ivg-bench/releases/v4.8.0``, made on first use
+(scripts/fixtures/build_release_namespace.py ``release_worktree``, as the other upgrade tests take a release). The
+file's own namespace, made anew and dropped at the end:
 
     IVG_NS_IVG470WPU=IVG470E2 pytest tests/e2e/test_490_width_per_graph_upgrade_e2e.py
 """
@@ -45,8 +45,8 @@ from iris_vector_graph import IRISGraphEngine
 
 src = Path(sys.argv[1]).resolve()
 origin = Path(iris_vector_graph.__file__).resolve()
-if src not in origin.parents or iris_vector_graph.__version__ != "4.8.0":
-    sys.exit(f"iris_vector_graph {iris_vector_graph.__version__} imported from {origin}, not 4.8.0 from {src}")
+if src not in origin.parents:
+    sys.exit(f"iris_vector_graph imported from {origin}, not from {src}")
 ns, port, graph, vectors = sys.argv[2], int(sys.argv[3]), sys.argv[4], json.loads(sys.argv[5])
 conn = iris.connect("localhost", port, ns, "_SYSTEM", "SYS")
 IRISGraphEngine(conn, embedding_dimension=3, namespace=ns).initialize_schema()
@@ -54,24 +54,19 @@ eng = IRISGraphEngine(conn, namespace=ns)
 eng.initialize_schema()  # 4.8.0: no width keeps the namespace's
 eng.bulk_create_nodes([{"id": n, "labels": ["Dir"]} for n in vectors], graph=graph)
 eng.store_embeddings([{"node_id": n, "embedding": v} for n, v in vectors.items()], graph=graph)
-print(json.dumps({"version": iris_vector_graph.__version__, "route": eng.resolve_route(graph).table_name}))
+print(json.dumps({"route": eng.resolve_route(graph).table_name}))
 conn.close()
 """
 
 
 def _sources_480() -> Path:
-    given = os.environ.get("IVG_480_SRC")
-    if given:
-        return Path(given)
-    out = ns262.REPO / ".scratch" / "ivg-480-src"
-    if not (out / "iris_vector_graph" / "__init__.py").exists():
-        out.mkdir(parents=True, exist_ok=True)
-        archive = subprocess.run(["git", "-C", str(ns262.REPO), "archive", "v4.8.0", "iris_vector_graph", "iris_src"],
-                                 capture_output=True, check=False)
-        if archive.returncode:
-            pytest.fail(f"no 4.8.0 sources: set IVG_480_SRC, or fetch the tag v4.8.0 ({archive.stderr.decode()[:300]})")
-        subprocess.run(["tar", "-x", "-C", str(out)], input=archive.stdout, check=True)
-    return out
+    """v4.8.0's worktree; its pyproject says 4.8.0 (``__version__`` reads the installed distribution's metadata, so
+    it cannot say which sources were imported)."""
+    from build_release_namespace import release_worktree  # scripts/fixtures, on the path through ns262
+
+    tree = release_worktree("v4.8.0")
+    assert 'version = "4.8.0"' in (tree / "pyproject.toml").read_text()
+    return tree
 
 
 def _default_widths(conn) -> dict:
@@ -91,12 +86,11 @@ def namespace():
     src = _sources_480()
     ns262.recreate(NS)
     try:
-        env = dict(os.environ, PYTHONPATH=str(src))
+        env = dict(os.environ, PYTHONPATH=str(src), IVG_FORCE_CLASS_DEPLOY="1")
         child = subprocess.run([sys.executable, "-c", _AS_480, str(src), NS, str(ns262.PORT), G, json.dumps(VECTORS)],
                                capture_output=True, text=True, env=env, cwd=str(src), timeout=1800)
         assert child.returncode == 0, child.stderr[-3000:]
         built = json.loads(child.stdout.strip().splitlines()[-1])
-        assert built["version"] == "4.8.0"
         conn = ns262.connect(NS)
         try:
             yield conn, built["route"]

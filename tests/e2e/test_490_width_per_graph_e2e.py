@@ -38,7 +38,7 @@ QUERY = {
 }
 #: Per graph: an edge query and the edge it is nearest to.
 EDGE_QUERY = {
-    DEFAULT: ([0.1, 0.95, 0.0], ("q", "NEAR", "r")),
+    DEFAULT: ([0.1, 0.0, 0.95], ("q", "NEAR", "r")),
     GB: ([0.9, 0.0, 0.1, 0.0], ("p", "NEAR", "q")),
     GC: ([0.0, 0.1, 0.0, 0.0, 0.9], ("q", "NEAR", "r")),
 }
@@ -91,11 +91,11 @@ def _count(conn, table: str) -> int:
 def _engine(conn, graph: str, **kwargs):
     from iris_vector_graph import IRISGraphEngine
 
-    return IRISGraphEngine(conn, embedding_dimension=kwargs.pop("width", WIDTH[graph]), namespace=NS, **kwargs)
+    return IRISGraphEngine(conn, embedding_dimension=kwargs.pop("width", WIDTH.get(graph)), namespace=NS, **kwargs)
 
 
 def _setup(conn, graph: str, **kwargs):
-    eng = _engine(conn, graph, width=kwargs.pop("width", WIDTH[graph]))
+    eng = _engine(conn, graph, width=kwargs.pop("width", WIDTH.get(graph)))
     status = eng.initialize_schema(**({} if graph == DEFAULT else {"graph": graph}), **kwargs)
     return eng, status
 
@@ -334,18 +334,25 @@ def test_each_write_path_stores_the_graphs_width(namespace, graph):
     eng.create_node("s2", labels=["Dir"], graph=g)
     eng.create_node("s3", labels=["Dir"], graph=g)
     eng.create_edge("s1", "PATH", "s2", graph=g)
+    ones, half = [1.0] * w, [0.5] * (w - 1) + [-1.0]  # neither near any NEAR edge's basis vector
+
+    def edge():
+        return eng.edge_vector_search(ones, top_k=1, graph=g)[0]
+
     eng.store_embedding("s1", _basis(w, 0), graph=g)
+    assert eng.get_embedding("s1", graph=g)["embedding"] == _basis(w, 0)
     eng.store_embeddings([{"node_id": "s2", "embedding": _basis(w, 1)}], graph=g)
-    eng.store_edge_embedding("s1", "PATH", "s2", _basis(w, 2), graph=g)
-    eng.store_edge_embeddings([{"s": "s1", "p": "PATH", "o_id": "s2", "embedding": _basis(w, 1)}], graph=g)
-    embedder = _engine(conn, graph, embedder=lambda text: _basis(w, w - 1))
+    assert eng.get_embedding("s2", graph=g)["embedding"] == _basis(w, 1)
+    eng.store_edge_embedding("s1", "PATH", "s2", ones, graph=g)
+    assert (edge()["s"], edge()["o_id"], round(edge()["score"], 6)) == ("s1", "s2", 1.0)
+    eng.store_edge_embeddings([{"s": "s1", "p": "PATH", "o_id": "s2", "embedding": half}], graph=g)
+    assert eng.edge_vector_search(half, top_k=1, graph=g)[0]["o_id"] == "s2"
+    embedder = _engine(conn, graph, embedder=lambda text: ones)
     assert embedder.embed_nodes(node_ids=["s3"], force=True, graph=g)["embedded"] == 1
+    assert eng.get_embedding("s3", graph=g)["embedding"] == ones
     assert embedder.embed_edges(predicate="PATH", force=True, graph=g)["embedded"] == 1
+    assert (edge()["s"], edge()["o_id"], round(edge()["score"], 6)) == ("s1", "s2", 1.0)
     assert embedder.enqueue_for_embedding(node_ids=["s2"], graph=g) == 1
     assert embedder.process_embed_queue(batch_size=10) == {"processed": 1, "errors": 0}
-    assert eng.get_embedding("s1", graph=g)["embedding"] == _basis(w, 0)
-    assert eng.get_embedding("s2", graph=g)["embedding"] == _basis(w, w - 1)  # the queue's
-    assert eng.get_embedding("s3", graph=g)["embedding"] == _basis(w, w - 1)
-    hits = eng.edge_vector_search(_basis(w, w - 1), top_k=1, graph=g)
-    assert [(h["s"], h["p"], h["o_id"]) for h in hits] == [("s1", "PATH", "s2")]
+    assert eng.get_embedding("s2", graph=g)["embedding"] == ones  # the queue's
     assert _default_widths(conn) == {t: 3 for t in DEFAULT_TABLES}

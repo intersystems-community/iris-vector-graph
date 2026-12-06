@@ -32,7 +32,8 @@ another with `schema_prefix=` (or `IVG_SCHEMA_PREFIX`;
 [choosing a name](ADMIN_GUIDE.md#one-ivg-schema-per-namespace)). It is safe to run again; run it after each upgrade of
 the package. `embedding_dimension` is the width of the vectors you will store (section 7). An engine built without
 one sets up at the width the namespace's vector tables already have (768 on a namespace that has none), and checks
-and changes no table's width (4.8.0).
+and changes no table's width (4.8.0). The width belongs to each graph: `initialize_schema(graph="g")` checks the
+engine's width only against graph `g`'s own vector tables (4.9.0, section 7).
 The [README](../README.md#where-ivg-lives-in-a-namespace) explains what goes where.
 
 An engine refuses a namespace that 4.6.0's `initialize_schema()` has not set up: its first database call raises
@@ -1019,19 +1020,30 @@ raises for it too, and plain `initialize_schema()` leaves it, logging an error a
 delete its vectors, run `initialize_schema(rewidth=True)` and store them again at the new width.
 `initialize_schema(dry_run=True)` shows which it would be (`embedding_dimension` in its answer).
 
-A named graph's vectors are not in `kg_NodeEmbeddings`: each graph and model has a table of its own, at the width of
-the first vector stored there, so one namespace holds several widths. A second application with a model of another
-width builds its engine without `embedding_dimension`: its `initialize_schema()` then leaves the namespace's width
-as it is (4.8.0; given its model's width it is refused, as above), and its vectors go to its graph's table:
+A named graph's vectors are not in `kg_NodeEmbeddings`: each graph and model has a table of its own (and one for
+its edge vectors), at the width of the first vector stored there, so one namespace holds several widths and the
+width belongs to each graph. A second application with a model of another width names its graph at setup:
+`initialize_schema(graph="model-b")` checks the engine's width against that graph's tables alone, leaves the default
+graph's tables and their width as they are, and reports the graph's tables in the status's `graph_width` (4.9.0).
+Without `graph=`, the same engine is refused, as above, because the default graph's tables have another width:
 
 <!-- doc-test: skip reason="needs a namespace set up at another width than the 4-wide vectors below" -->
 
 ```python
-second = IRISGraphEngine(conn)  # no embedding_dimension: keep the namespace's width
-second.initialize_schema()
+second = IRISGraphEngine(conn, embedding_dimension=4)
+second.initialize_schema(graph="model-b")  # checks model-b's tables only
 second.store_embeddings([{"node_id": "n1", "embedding": [0.0, 1.0, 0.0, 0.0]}], graph="model-b")
 second.kg_KNN_VEC("[0.0, 1.0, 0.0, 0.0]", k=1, graph="model-b")
 ```
+
+A graph's table at another width than the engine's is treated as a default table is: an empty one raises
+`EmbeddingIdentityConflict` naming the graph, and `initialize_schema(graph="model-b", rewidth=True)` re-declares it;
+one that holds vectors is left, named in `warnings` and in `graph_width["needs_manual_migration"]`. A graph with no
+table yet passes, and its first vector decides its width. In every graph a write at another width than the graph's is
+refused and the graph's vectors stay as they were: `store_embedding`, `store_embeddings`, `store_edge_embedding` and
+`store_edge_embeddings` raise `ValueError`, `embed_nodes` and `embed_edges` count the batch in `errors`, and the embed
+queue marks the entry `ERROR`. An engine built without
+`embedding_dimension` checks no width at all, with or without `graph=` (4.8.0).
 
 These test
 vectors are 768 wide, with only their first two dimensions set:

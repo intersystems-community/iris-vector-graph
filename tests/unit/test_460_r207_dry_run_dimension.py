@@ -105,7 +105,7 @@ def test_the_dry_run_reports_the_plan(monkeypatch):
     monkeypatch.setattr(IRISGraphEngine, "_plan_setup", lambda self, *a: {})  # R050's plan: nor this
     monkeypatch.setattr(IRISGraphEngine, "_ledger_seal_plan", staticmethod(lambda native: {}))  # spec 265 FR-006
     planned = {"configured": 384, "alter": [NODE], "unchanged": [], "needs_manual_migration": []}
-    monkeypatch.setattr(IRISGraphEngine, "_plan_vector_dimensions", lambda self, cur, dim, rewidth=False: planned,
+    monkeypatch.setattr(IRISGraphEngine, "_plan_vector_dimensions", lambda self, cur, dim, rewidth=False, graph=None: planned,
                         raising=False)
     status = engine._record_and_initialize(True, True)
     assert status["dry_run"] is True
