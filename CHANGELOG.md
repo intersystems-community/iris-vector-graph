@@ -2,7 +2,14 @@
 
 # Changelog
 
-### Unreleased
+### v4.8.0 (2026-12-05)
+
+Adds version control for graphs: a revision ledger whose hash chain you can verify, shapes checked when a revision
+is committed, and reads of the graph as of a revision or a time. It also fixes a long list of Cypher wrong answers
+and refusals, and keeps ledger commits and `bulk_create_nodes` fast as the graph grows. Eleven ObjectScript classes
+changed, four of them new: run `initialize_schema()` once in each namespace after you upgrade. It also seals a ledger
+written by an earlier release ([Upgrading from an older release](docs/migration/upgrading-from-older-releases.md)).
+`bulk_ingest_edges` is slower when it creates endpoints (see Changed, below).
 
 **Fixed: a ledger commit slowed down as the graph grew (4.8.0)**
 
