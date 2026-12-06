@@ -1,0 +1,3 @@
+.claude/hooks/gates/protect-files.sh
+.claude/hooks/gates/validate-bash.sh
+.claude/hooks/gates/validate-pr.sh

@@ -180,3 +180,19 @@ data/drkg/
 # Throwaway probe scripts and measurement output. Kept out of the tree so a
 # release diff shows only work, not the scaffolding used to verify it.
 scratch/
+
+# spec-gates: the enforcement runtime and the agent hooks are tracked; the
+# installed extension, its registry and the run state are not. .specify/ and
+# .claude/ are ignored above (worktrees live in .claude/worktrees), so each is
+# re-included here and everything else under it stays ignored.
+!/.specify/
+/.specify/*
+!/.specify/gates/
+/.specify/gates/attestations.jsonl
+!/.claude/
+/.claude/*
+!/.claude/settings.json
+!/.claude/hooks/
+/.claude/hooks/*
+!/.claude/hooks/gates/
+/.claude/settings.local.json

@@ -1,0 +1,4 @@
+# spec-gates: vendored and projected files; upgrades overwrite them.
+.specify/gates/
+.specify/extensions/
+.claude/hooks/gates/
