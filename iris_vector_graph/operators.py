@@ -18,13 +18,16 @@ class IRISGraphOperators:
         self._engine = IRISGraphEngine(connection)
 
     def kg_KNN_VEC(self, query_vector, k=50, label_filter=None, graph=None,
-                   model_key=None):
+                   model_key=None, *, property_filters=None, node_ids=None):
         """Same as ``IRISGraphEngine.kg_KNN_VEC``: up to ``k`` ``(node_id, cosine)`` pairs
-        nearest ``query_vector`` in one graph's routed embedding table. ``dtype`` cannot be
-        passed here; the engine's vector type is used."""
+        nearest ``query_vector`` in one graph's routed embedding table, kept to the nodes
+        ``property_filters`` and ``node_ids`` admit. ``dtype`` cannot be passed here; the
+        engine's vector type is used."""
+        from iris_vector_graph._engine.vector import knn_filter_kwargs
+
         return self._engine.kg_KNN_VEC(
             query_vector, k=k, label_filter=label_filter,
-            graph=graph, model_key=model_key,
+            graph=graph, model_key=model_key, **knn_filter_kwargs(property_filters, node_ids),
         )
 
     def kg_TXT(self, query_text, k=50, min_confidence=0, graph=None):

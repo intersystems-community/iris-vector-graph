@@ -409,10 +409,11 @@ def bulk_create_edges(
     graph: Optional[str] = None,
     auto_sync: bool = True,
     auto_rebuild_kg: bool = None,
+    on_exists: str = 'skip',
 ) -> int
 ```
 
-Insert many edges, each a dict with `source_id`, `predicate`, `target_id` and optionally `graph`. Another shape raises `ValueError` before anything is written.
+Insert many edges, each a dict with `source_id`, `predicate`, `target_id` and optionally `graph`, `weight` and `qualifiers`. Another shape raises `ValueError` before anything is written.
 
 #### `bulk_create_nodes`
 
@@ -492,10 +493,11 @@ def create_edge(
     weight: Optional[float] = None,
     qualifiers: Dict[str, Any] = None,
     graph: Optional[str] = None,
+    on_exists: str = 'skip',
 ) -> bool
 ```
 
-Create an edge in the knowledge graph.
+Create an edge in the knowledge graph, or (`on_exists`) update the one that is there.
 
 #### `create_node`
 
@@ -979,6 +981,8 @@ def kg_KNN_VEC(
     *,
     graph: Optional[str] = None,
     model_key: Optional[str] = None,
+    property_filters: Optional[Dict[str, Any]] = None,
+    node_ids: Optional[Sequence[str]] = None,
 ) -> List[Tuple[str, float]]
 ```
 
@@ -1151,6 +1155,8 @@ def search_nodes_by_vector(
     *,
     graph: Optional[str] = None,
     model_key: Optional[str] = None,
+    property_filters: Optional[Dict[str, Any]] = None,
+    node_ids: Optional[Sequence[str]] = None,
 ) -> List[Tuple[str, float]]
 ```
 
@@ -2888,10 +2894,19 @@ Same as `IRISGraphEngine.kg_GRAPH_WALK_TVF`, the older name of `kg_GRAPH_WALK`.
 #### `IRISGraphOperators.kg_KNN_VEC`
 
 ```python
-def kg_KNN_VEC(query_vector, k=50, label_filter=None, graph=None, model_key=None)
+def kg_KNN_VEC(
+    query_vector,
+    k=50,
+    label_filter=None,
+    graph=None,
+    model_key=None,
+    *,
+    property_filters=None,
+    node_ids=None,
+)
 ```
 
-Same as `IRISGraphEngine.kg_KNN_VEC`: up to `k` `(node_id, cosine)` pairs nearest `query_vector` in one graph's routed embedding table. `dtype` cannot be passed here; the engine's vector type is used.
+Same as `IRISGraphEngine.kg_KNN_VEC`: up to `k` `(node_id, cosine)` pairs nearest `query_vector` in one graph's routed embedding table, kept to the nodes `property_filters` and `node_ids` admit. `dtype` cannot be passed here; the engine's vector type is used.
 
 #### `IRISGraphOperators.kg_MENTIONS`
 

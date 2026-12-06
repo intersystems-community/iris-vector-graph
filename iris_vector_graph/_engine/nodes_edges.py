@@ -163,7 +163,34 @@ _INGEST_SHAPES = (
 )
 #: ``bulk_create_edges``'s and ``bulk_create_nodes``'s dict keys (R213).
 _CREATE_EDGE_KEYS = ("source_id", "predicate", "target_id")
-_CREATE_EDGE_OPTIONAL = ("graph",)
+_CREATE_EDGE_OPTIONAL = ("graph", "weight", "qualifiers")
+#: What ``create_edge`` and ``bulk_create_edges`` do with an edge that is already there (4.9.0): ``skip`` leaves it as
+#: it is (the default, as before), ``merge`` writes the given properties over its own and keeps the rest (Cypher's
+#: ``SET r += {...}``), ``replace`` makes the given properties its only ones (``SET r = {...}``).
+ON_EXISTS = ("skip", "merge", "replace")
+
+
+def _check_on_exists(writer: str, on_exists: Any) -> None:
+    """ValueError for an ``on_exists`` that is not one of ON_EXISTS, before anything is written."""
+    if on_exists not in ON_EXISTS:
+        raise ValueError(
+            f"{writer}: on_exists={on_exists!r}; give one of {', '.join(repr(v) for v in ON_EXISTS)}"
+        )
+
+
+def _edge_properties(writer: str, weight: Any, qualifiers: Any) -> Dict[str, Any]:
+    """The properties an edge write stores: ``qualifiers`` with ``weight`` (given) over its ``weight`` key, the weight
+    as the text Cypher's CREATE stores (R215). ValueError for qualifiers that are not a dict or a weight that is not a
+    finite number."""
+    if qualifiers is not None and not isinstance(qualifiers, dict):
+        raise ValueError(f"{writer}: qualifiers is a {type(qualifiers).__name__}, not a dict of properties")
+    quals = dict(qualifiers or {})
+    if weight is not None:
+        try:
+            quals["weight"] = _weight_text(weight)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{writer}: weight {weight!r} is not a finite number") from exc
+    return quals
 _CREATE_NODE_KEYS = ("id", "labels", "properties", "graph")
 
 
@@ -228,9 +255,14 @@ def _check_create_edges(edges: List[Any]) -> None:
         if unknown:
             raise ValueError(
                 f"bulk_create_edges: edge {i} has key(s) {', '.join(repr(k) for k in unknown)}, which it does not "
-                "store; it writes source_id, predicate, target_id and graph only. Use create_edge(..., weight=..., "
-                "qualifiers=...) for an edge with properties"
+                "store; it writes source_id, predicate, target_id, graph, weight and qualifiers only"
             )
+        try:
+            _qualifiers_json(
+                _edge_properties("bulk_create_edges", e.get("weight"), e.get("qualifiers")), "bulk_create_edges"
+            )
+        except ValueError as exc:
+            raise ValueError(f"edge {i}: {exc}") from None
         # 4.7.0 row 14: a refused row of a batch was skipped without an error (iris_vector_graph/_widths.py)
         check_width("bulk_create_edges", "predicate", e["predicate"], PREDICATE_WIDTH, f"edge {i} ")
         for end in ("source_id", "target_id"):
@@ -1235,8 +1267,9 @@ class NodesEdgesMixin:
         weight: Optional[float] = None,
         qualifiers: Dict[str, Any] = None,
         graph: Optional[str] = None,
+        on_exists: str = "skip",
     ) -> bool:
-        """Create an edge in the knowledge graph.
+        """Create an edge in the knowledge graph, or (``on_exists``) update the one that is there.
 
         Args:
             source_id: Source node identifier.
@@ -1251,6 +1284,19 @@ class NodesEdgesMixin:
             qualifiers: Optional relationship properties; ``weight`` overrides a
                 ``"weight"`` key here.
             graph: Optional named graph identifier.
+            on_exists: What the call does with an edge that is already there (4.9.0).
+                ``"skip"``, the default, leaves it as it is. ``"merge"`` writes
+                ``qualifiers`` and ``weight`` over its properties and keeps the others,
+                as Cypher's ``SET r += {...}`` does. ``"replace"`` makes them its only
+                properties, as ``SET r = {...}`` does (with neither given, it has none).
+                Another value raises ``ValueError`` before anything is written.
+
+        The edge that is there is the row this method writes: the triple's row in
+        ``graph`` at edge key 0. Outside multigraph mode (spec 234) that is the triple's
+        only row. In a multigraph, the parallel edges a Cypher ``CREATE`` added (edge
+        keys 1, 2, ...) are left as they are, and with no row at key 0 the call creates
+        one, as with ``"skip"``. The update writes the row's ``qualifiers``, from which
+        the adjacency index takes the edge's ``^KG`` weight in the same transaction.
 
         Both endpoints are registered in `nodes` for `graph` if they are not there
         already (see `_ensure_edge_endpoints`): an edge names its endpoints, and since
@@ -1264,7 +1310,8 @@ class NodesEdgesMixin:
 
         Returns:
             True if a NEW edge was created (or a temporal edge's marked row was adopted).
-            False if the edge already existed (a duplicate is never an error).
+            False if the edge already existed (a duplicate is never an error), also when
+            ``on_exists`` updated it.
 
         Raises:
             GraphWriteError: when IRIS refuses the write (for example SQLCODE -415 for a
@@ -1275,6 +1322,7 @@ class NodesEdgesMixin:
         """
         _ledger_check(self, "create_edge")
         EdgeInput(source_id=source_id, predicate=predicate, target_id=target_id)
+        _check_on_exists("create_edge", on_exists)
         graph_key = graph_index_key(graph)
         quals = dict(qualifiers or {})
         if weight is not None:
@@ -1285,6 +1333,7 @@ class NodesEdgesMixin:
         qual_json = _qualifiers_json(quals, "create_edge")
         cursor = self.conn.cursor()
         kg_failed = kg_written = False
+        updated = None  # (the edge's properties, adopted) after an on_exists update
         txn = WriteTxn(self.conn, self._ivg_schema, cursor)
         try:
             txn.begin()
@@ -1314,6 +1363,15 @@ class NodesEdgesMixin:
                     graph_key,
                 )
                 kg_failed, kg_written = False, True
+            elif not inserted and on_exists != "skip":
+                updated = self._update_existing_edge(cursor, source_id, predicate, target_id, graph, quals, on_exists)
+                if updated is not None and not self._adjacency_indexed:
+                    kg_failed = True
+                    self._iris_obj().classMethodVoid(
+                        "Graph.KG.EdgeScan", "WriteAdjacency", source_id, predicate, target_id,
+                        _adjacency_weight(updated[0]), graph_key,
+                    )
+                    kg_failed, kg_written = False, True
             txn.commit()
         except Exception as e:
             txn.rollback()
@@ -1321,19 +1379,111 @@ class NodesEdgesMixin:
                 raise GraphWriteError(
                     "create_edge", e, kg_adjacency_left("WriteAdjacency", e, "the rows are rolled back, nothing written")
                 ) from e
-            if _is_duplicate(e) and not kg_written:
+            if _is_duplicate(e) and not kg_written and updated is None:
                 # a concurrent writer won the race between the probe and the insert
                 inserted = 0
+                if on_exists != "skip":
+                    # the row is there now, the other writer's: the update runs in a transaction of its own
+                    updated = self._update_existing_edge_txn(source_id, predicate, target_id, graph, quals, on_exists)
             else:
                 # ^KG is written over the Native API; on a connection of its own its entry outlives the rollback
                 left = "the rows are rolled back; the edge's ^KG entry may remain (rebuild_kg() removes it)"
                 raise GraphWriteError("create_edge", e, left if kg_written else "") from e
+        if updated is not None:
+            return updated[1]  # True only for a temporal edge's marked row, which the update adopted
         if not inserted:
             if self._adopt_temporal_row(source_id, predicate, target_id, graph, qual_json):
                 return True
             logger.debug(f"create_edge duplicate: {source_id}-[{predicate}]->{target_id}")
             return False
         return True
+
+    def _update_existing_edge(self, cursor, source_id, predicate, target_id, graph, quals, on_exists, writer="create_edge"):
+        """``on_exists`` for an edge whose row is there: that row (the triple's in ``graph``, at ekey 0 where the
+        column exists) takes ``quals`` over its properties (``merge``) or as them (``replace``), on the caller's cursor
+        and in its transaction. Answers ``(the properties written, adopted)``, adopted True when the row was a temporal
+        edge's marked row (ADR-0009): its marker goes and it keeps none of its own properties. None when there is no
+        such row. Stored qualifier text that is not a JSON object raises ValueError, as set_edge_weight refuses it: a
+        merge over it would drop it without a word."""
+        edges = self._t("rdf_edges")
+        cursor.execute(
+            f"SELECT %ID, qualifiers FROM {edges} WHERE s = ? AND p = ? AND o_id = ? "
+            f"AND COALESCE(graph_id, '') = ?{self._ekey_guard(cursor)}",
+            [source_id, predicate, target_id, graph or ""],
+        )
+        rows = [tuple(r) for r in cursor.fetchall() or ()]
+        if not rows:
+            return None
+        row_id, stored = rows[0]
+        try:
+            own = json.loads(stored) if stored else {}
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"{writer}: the qualifiers of {source_id} -[{predicate}]-> {target_id} are not JSON ({exc}); "
+                f"on_exists={on_exists!r} wrote nothing"
+            ) from exc
+        if not isinstance(own, dict):
+            raise ValueError(
+                f"{writer}: the qualifiers of {source_id} -[{predicate}]-> {target_id} are not a JSON object; "
+                f"on_exists={on_exists!r} wrote nothing"
+            )
+        adopted = own.get("temporal") is True
+        if adopted or on_exists == "replace":
+            new = dict(quals)
+        else:
+            new = {k: _cypher_json_number(v) for k, v in own.items()}
+            new.update(quals)
+        cursor.execute(f"UPDATE {edges} SET qualifiers = ? WHERE %ID = ?", [_qualifiers_json(new, writer), row_id])
+        return new, adopted
+
+    def _update_existing_edge_txn(self, source_id, predicate, target_id, graph, quals, on_exists):
+        """``_update_existing_edge`` in a transaction of its own (``create_edge`` after losing its insert race to
+        another writer), with the hand-written ``^KG`` entry where the adjacency index does not keep it. A failure
+        rolls the update back and raises GraphWriteError."""
+        cursor = self.conn.cursor()
+        txn = WriteTxn(self.conn, self._ivg_schema, cursor)
+        try:
+            txn.begin()
+            updated = self._update_existing_edge(cursor, source_id, predicate, target_id, graph, quals, on_exists)
+            if updated is not None and not self._adjacency_indexed:
+                self._iris_obj().classMethodVoid(
+                    "Graph.KG.EdgeScan", "WriteAdjacency", source_id, predicate, target_id,
+                    _adjacency_weight(updated[0]), graph_index_key(graph),
+                )
+            txn.commit()
+        except Exception as e:
+            txn.rollback()
+            raise GraphWriteError("create_edge", e, "the update is rolled back") from e
+        return updated
+
+    def _bulk_edges_with_properties(self, cursor, edges, graph, on_exists) -> None:
+        """``bulk_create_edges``'s rows for a batch with properties or an ``on_exists`` update, on the caller's cursor
+        and in its transaction, edge by edge: the guarded insert ``create_edge`` makes (qualifiers included, ekey 0),
+        then, for an edge that was there, the ``on_exists`` update, or with ``"skip"`` the adoption of a temporal
+        edge's marked row (ADR-0009) with the edge's own properties."""
+        edges_table = self._t("rdf_edges")
+        guard = self._ekey_guard(cursor)
+        insert_sql = (
+            f"INSERT INTO {edges_table} (s, p, o_id, qualifiers, graph_id) SELECT ?, ?, ?, ?, ? "
+            f"WHERE NOT EXISTS (SELECT 1 FROM {edges_table} WHERE s = ? AND p = ? AND o_id = ? "
+            f"AND COALESCE(graph_id, '') = ?{guard})"
+        )
+        adopt_sql = (
+            f"UPDATE {edges_table} SET qualifiers = ? WHERE s = ? AND p = ? AND o_id = ? "
+            f"AND COALESCE(graph_id, '') = ? AND {_TEMPORAL_MARKED_ROW}"
+        )
+        for e in edges:
+            s, p, o = e["source_id"], e["predicate"], e["target_id"]
+            gid = e.get("graph", graph) or ""
+            quals = _edge_properties("bulk_create_edges", e.get("weight"), e.get("qualifiers"))
+            qual_json = _qualifiers_json(quals, "bulk_create_edges")
+            cursor.execute(insert_sql, [s, p, o, qual_json, gid, s, p, o, gid])
+            if cursor.rowcount:
+                continue
+            if on_exists == "skip":
+                cursor.execute(adopt_sql, [qual_json, s, p, o, gid])
+            else:
+                self._update_existing_edge(cursor, s, p, o, gid, quals, on_exists, writer="bulk_create_edges")
 
     def _ekey_guard(self, cursor) -> str:
         """The guarded edge insert's ekey term: the unique key is (s, p, o_id, graph_id, ekey) and a plain insert lands
@@ -1992,21 +2142,33 @@ class NodesEdgesMixin:
         graph: Optional[str] = None,
         auto_sync: bool = True,
         auto_rebuild_kg: bool = None,
+        on_exists: str = "skip",
     ) -> int:
         """Insert many edges, each a dict with ``source_id``, ``predicate``, ``target_id`` and
-        optionally ``graph``. Another shape raises ``ValueError`` before anything is written.
+        optionally ``graph``, ``weight`` and ``qualifiers``. Another shape raises ``ValueError``
+        before anything is written.
 
         Each edge goes to its own ``graph`` key, else to ``graph`` (None is the default graph);
         missing endpoint nodes are created in that graph first, each with its ``id`` property (4.8.0),
-        and an edge already present is not duplicated. Those four keys are the only ones: an edge that is not a dict, lacks
-        one of the three or has another key (``weight``, ``qualifiers``: this writes neither)
-        raises ``ValueError`` naming it, before anything is written (4.6.0; it was skipped,
-        or the key dropped). One transaction, rolled back and re-raised on error. Batches of
-        500 or more disable and rebuild the indexes (``disable_indexes``); ``auto_sync`` runs
-        ``sync`` afterwards, except inside ``bulk_load_session``. Returns the number of edges
-        in the batch, including those that already existed.
+        and an edge already present is not duplicated. ``weight`` and ``qualifiers`` are the edge's
+        properties, stored as ``create_edge`` stores them (4.9.0). Those six keys are the only ones:
+        an edge that is not a dict, lacks one of the three, has another key, qualifiers that are
+        not a dict or a weight that is not a finite number raises ``ValueError`` naming it, before
+        anything is written (4.6.0; it was skipped, or the key dropped).
+
+        ``on_exists`` is ``create_edge``'s, for each edge that is already there: ``"skip"`` (the
+        default) leaves it as it is, ``"merge"`` and ``"replace"`` write the edge's ``weight`` and
+        ``qualifiers`` into its row at edge key 0 in that graph. An edge given twice in one batch
+        is written once, and with ``"merge"`` its second properties go over its first.
+
+        One transaction, rolled back and re-raised on error: a failure part-way through leaves
+        none of the batch's edges, endpoint nodes or updates. Batches of 500 or more disable and
+        rebuild the indexes (``disable_indexes``); ``auto_sync`` runs ``sync`` afterwards, except
+        inside ``bulk_load_session``. Returns the number of edges in the batch, including those
+        that already existed.
         """
         _ledger_check(self, "bulk_create_edges")
+        _check_on_exists("bulk_create_edges", on_exists)
         if auto_rebuild_kg is not None:
             warnings.warn(
                 "auto_rebuild_kg= is deprecated. Use auto_sync= instead.",
@@ -2054,6 +2216,8 @@ class NodesEdgesMixin:
             edge_sql = self._bulk_sql("rdf_edges")
             edge_params = []
             has_graph = graph is not None or any(e.get("graph") for e in edges)
+            # 4.9.0: an edge with properties, or a batch that updates the edges that are there, goes edge by edge
+            with_props = on_exists != "skip" or any("weight" in e or "qualifiers" in e for e in edges)
             # Before any edge row: the composite foreign keys need the endpoints in
             # the edge's own graph (see _ensure_edge_endpoints). A batch names each
             # endpoint many times, so the helper's de-duplication does the work here.
@@ -2066,7 +2230,10 @@ class NodesEdgesMixin:
                     for key in ("source_id", "target_id")
                 ),
             )
-            if has_graph:
+            if with_props:
+                self._bulk_edges_with_properties(cursor, edges, graph, on_exists)
+                edge_params = edges
+            elif has_graph:
                 graph_sql = self._bulk_sql("rdf_edges_with_graph")
                 plain_sql = self._bulk_sql("rdf_edges")
                 for e in edges:
@@ -2112,7 +2279,7 @@ class NodesEdgesMixin:
                 for e in edges
                 if all(k in e for k in ("source_id", "predicate", "target_id"))
             ]
-            if adopt:
+            if adopt and not with_props:  # the edge-by-edge path adopts as it goes, with each edge's properties
                 cursor.executemany(rewrite_schema_text(_ADOPT_TEMPORAL_ROW_SQL, self._ivg_schema), adopt)
 
             txn.commit()

@@ -23,6 +23,96 @@ def _is_width_mismatch(exc: BaseException) -> bool:
     return "-257" in text or "vectors of different lengths" in text
 
 
+#: An allow-list of more ids than this is bound as one JSON array: IRIS refuses to prepare a statement of 1000 or more
+#: parameters (SQLCODE -1, measured on 2026.3), and the list shares the statement with the others.
+_KNN_IN_LIST_MAX = 500
+
+#: How a stored boolean may be spelled (iris_vector_graph.prop_values): 'true' / 'false', and '1' / '0' or
+#: 'True' / 'False' in rows written before that.
+_BOOL_SPELLINGS = {True: ("true", "1", "True"), False: ("false", "0", "False")}
+
+
+def check_knn_filters(property_filters: Any, node_ids: Any) -> Tuple[Dict[str, Any], Optional[List[str]]]:
+    """``(property_filters, node_ids)`` as the KNN statement takes them, or ValueError naming what it cannot express.
+
+    ``property_filters`` is a dict of non-empty string keys to a string, a finite number or a boolean; ``node_ids`` a
+    list, tuple or set of strings (a single string is refused: it is a sequence of characters), answered without
+    duplicates in its own order."""
+    import math
+    import numbers
+
+    filters: Dict[str, Any] = {}
+    if property_filters is not None:
+        if not isinstance(property_filters, dict):
+            raise ValueError(
+                f"property_filters is a {type(property_filters).__name__}; give a dict of property name to value"
+            )
+        for key, value in property_filters.items():
+            if not isinstance(key, str) or not key:
+                raise ValueError(f"property_filters: key {key!r} is not a property name (a non-empty string)")
+            if value is None:
+                raise ValueError(f"property_filters: {key!r} is None; a filter matches a stored value, and None is none")
+            if isinstance(value, (list, tuple, dict, set)):
+                raise ValueError(
+                    f"property_filters: {key!r} holds a {type(value).__name__}; a filter matches a string, a number "
+                    "or a boolean"
+                )
+            if isinstance(value, numbers.Real) and not isinstance(value, bool) and not math.isfinite(float(value)):
+                raise ValueError(f"property_filters: {key!r} is {value!r}, not a finite number")
+            filters[key] = value
+    ids: Optional[List[str]] = None
+    if node_ids is not None:
+        if isinstance(node_ids, (str, bytes)) or not isinstance(node_ids, (list, tuple, set, frozenset)):
+            raise ValueError(f"node_ids is a {type(node_ids).__name__}; give a list of node ids")
+        bad = next((n for n in node_ids if not isinstance(n, str)), None)
+        if bad is not None:
+            raise ValueError(f"node_ids holds {bad!r}, which is not a node id (a string)")
+        ids = list(dict.fromkeys(node_ids))
+    return filters, ids
+
+
+def knn_filter_kwargs(property_filters: Any, node_ids: Any) -> Dict[str, Any]:
+    """The filter keywords a caller passed on to ``kg_KNN_VEC``, only the ones given."""
+    given = {"property_filters": property_filters, "node_ids": node_ids}
+    return {k: v for k, v in given.items() if v is not None}
+
+
+def knn_filter_sql(alias: str, props_table: str, graph_id: str, filters: Dict[str, Any],
+                   ids: Optional[List[str]]) -> Tuple[str, list]:
+    """The KNN statement's conditions for ``check_knn_filters``' answer, and their parameters in order: one
+    ``EXISTS`` on ``props_table`` per property, scoped to ``graph_id`` (the value bound as ``prop_value`` binds it,
+    which is how every Python writer stores it; a boolean matches each spelling a stored boolean has), then the
+    allow-list on ``<alias>.node_id``: bound ids in an IN list, or past ``_KNN_IN_LIST_MAX`` one bound JSON array
+    read by JSON_TABLE in a derived table. Every value is a parameter. Empty text when there is nothing to filter."""
+    from iris_vector_graph.prop_values import prop_value
+
+    sql, params = [], []
+    for i, (key, value) in enumerate(filters.items()):
+        p = f"P{i}"
+        if isinstance(value, bool):
+            spellings = _BOOL_SPELLINGS[value]
+            match = f"{p}.val IN ({', '.join('?' * len(spellings))})"
+            bound = list(spellings)
+        else:
+            match, bound = f"{p}.val = ?", [prop_value(value)]
+        sql.append(
+            f" AND EXISTS (SELECT 1 FROM {props_table} {p} WHERE {p}.s = {alias}.node_id"
+            f" AND {graph_scope_predicate(f'{p}.graph_id')} AND {p}.\"key\" = ? AND {match})"
+        )
+        params += [graph_id, key, *bound]
+    if ids is not None:
+        if len(ids) <= _KNN_IN_LIST_MAX:
+            sql.append(f" AND {alias}.node_id IN ({', '.join('?' * len(ids))})")
+            params += ids
+        else:
+            sql.append(
+                f" AND {alias}.node_id IN (SELECT jt.id FROM (SELECT ? AS j) d,"
+                " JSON_TABLE(d.j, '$[*]' COLUMNS (id VARCHAR(256) PATH '$')) jt)"
+            )
+            params.append(json.dumps(ids))
+    return "".join(sql), params
+
+
 @dataclass
 class RouteRecall:
     """One route's measured recall against an exact scan of the same rows (FR-021).
@@ -506,12 +596,25 @@ class VectorMixin:
         self, query_vector: str, k: int = 50, label_filter: Optional[str] = None,
         dtype: Optional[str] = None, *,
         graph: Optional[str] = None, model_key: Optional[str] = None,
+        property_filters: Optional[Dict[str, Any]] = None,
+        node_ids: Optional[Sequence[str]] = None,
     ) -> List[Tuple[str, float]]:
         """Nearest neighbours inside one graph (spec 227): up to ``k`` ``(node_id, cosine)``
         pairs, highest first, from the embedding table the ``(graph, model_key)`` pair is
         routed to. ``query_vector`` is a JSON array string, or a node ID whose stored vector
         is used (that node is left out of the answer); ``label_filter`` keeps nodes with
         that label. Read-only.
+
+        ``property_filters`` (4.9.0) keeps nodes that hold every ``{key: value}`` pair in
+        the graph searched; a value is a string, a finite number or a boolean, and matches
+        the value a Python writer or a Cypher write stored. ``node_ids`` (4.9.0) keeps only
+        the nodes it names; an empty list answers ``[]``. Both are conditions of the one
+        search statement, with every value bound, so ``k`` counts only the nodes that
+        pass: a caller does not widen ``k`` and filter afterwards. A filter it cannot
+        express raises ``ValueError`` before any search. IRIS's optimizer chooses, by the
+        table's statistics, between reading the route's HNSW index with the filters tested
+        on its way (a large tuned table) and scoring the filtered nodes exactly (a small or
+        untuned table, or a short ``node_ids``); both answer the nearest nodes that pass.
 
         ``graph`` and ``model_key`` are keyword-only, so a 3.2.0 positional call
         cannot bind a graph to ``dtype``. ``graph=None`` means the default graph
@@ -534,9 +637,13 @@ class VectorMixin:
         (FR-032).
         """
         graph_id = DEFAULT_GRAPH if graph is None else graph
+        filters, ids = check_knn_filters(property_filters, node_ids)
+        if ids is not None and not ids:
+            return []
         table, _route = self._route_for_read(graph_id, model_key)
         if table is None:
             return []
+        filter_sql, filter_params = knn_filter_sql("n", self._t("rdf_props"), graph_id, filters, ids)
         # the query vector at the route's element type, as `_knn_route` answers it: the engine's own type against a
         # FLOAT route was SQLCODE -259, and the fallback answered [] (4.6.0 R142)
         _dtype = (dtype or (_route.dtype if _route is not None else None) or self.vector_dtype).upper()
@@ -565,40 +672,22 @@ class VectorMixin:
                     return []
                 query_vector = f"[{str(row[0])}]"
 
-            if label_filter and exclude_id:
-                cursor.execute(
-                    f"SELECT TOP ? n.node_id, VECTOR_COSINE(n.emb, TO_VECTOR(?, {_dtype})) AS score"
-                    f" FROM {emb_table} n"
-                    f"{label_join}"
-                    f" WHERE {scope_n} AND L.label = ? AND n.node_id != ?"
-                    f" ORDER BY score DESC",
-                    [k, query_vector, graph_id, graph_id, label_filter, exclude_id],
-                )
-            elif label_filter:
-                cursor.execute(
-                    f"SELECT TOP ? n.node_id, VECTOR_COSINE(n.emb, TO_VECTOR(?, {_dtype})) AS score"
-                    f" FROM {emb_table} n"
-                    f"{label_join}"
-                    f" WHERE {scope_n} AND L.label = ?"
-                    f" ORDER BY score DESC",
-                    [k, query_vector, graph_id, graph_id, label_filter],
-                )
-            elif exclude_id:
-                cursor.execute(
-                    f"SELECT TOP ? n.node_id, VECTOR_COSINE(n.emb, TO_VECTOR(?, {_dtype})) AS score"
-                    f" FROM {emb_table} n"
-                    f" WHERE {scope_n} AND n.node_id != ?"
-                    f" ORDER BY score DESC",
-                    [k, query_vector, graph_id, exclude_id],
-                )
-            else:
-                cursor.execute(
-                    f"SELECT TOP ? n.node_id, VECTOR_COSINE(n.emb, TO_VECTOR(?, {_dtype})) AS score"
-                    f" FROM {emb_table} n"
-                    f" WHERE {scope_n}"
-                    f" ORDER BY score DESC",
-                    [k, query_vector, graph_id],
-                )
+            # One statement for every combination: TOP, ORDER BY the cosine DESC and the vector function, the shape
+            # IRIS answers from the route's HNSW index, with each filter a condition of it (4.9.0: property_filters
+            # and node_ids, so TOP k counts only the nodes that pass them)
+            sql = (
+                f"SELECT TOP ? n.node_id, VECTOR_COSINE(n.emb, TO_VECTOR(?, {_dtype})) AS score"
+                f" FROM {emb_table} n{label_join if label_filter else ''} WHERE {scope_n}"
+            )
+            params: list = [k, query_vector] + ([graph_id] if label_filter else []) + [graph_id]
+            if label_filter:
+                sql += " AND L.label = ?"
+                params.append(label_filter)
+            if exclude_id:
+                sql += " AND n.node_id != ?"
+                params.append(exclude_id)
+            sql += filter_sql + " ORDER BY score DESC"
+            cursor.execute(sql, params + filter_params)
             results = cursor.fetchall()
             return [(entity_id, float(similarity)) for entity_id, similarity in results]
         except Exception as e:
@@ -612,7 +701,8 @@ class VectorMixin:
             # threading it: the failure mode of a partially-upgraded install must be a
             # scoped answer from a different code path, not an unscoped one.
             return self._kg_KNN_VEC_python_optimized(
-                query_vector, k, label_filter, graph=graph_id, model_key=model_key
+                query_vector, k, label_filter, graph=graph_id, model_key=model_key,
+                property_filters=filters, node_ids=ids,
             )
     #: Two scores this close are one score. A neighbour that ties the k-th exact score is
     #: a correct answer for that slot, and fixture vectors tie constantly.
@@ -756,6 +846,8 @@ class VectorMixin:
         *,
         graph: Optional[str] = None,
         model_key: Optional[str] = None,
+        property_filters: Optional[Dict[str, Any]] = None,
+        node_ids: Optional[Sequence[str]] = None,
     ) -> List[Tuple[str, float]]:
         """Nearest neighbours within one graph, from that graph's routed table.
         Returns ``(node_id, score)`` pairs. Where the server supports ``VECTOR_COSINE`` this
@@ -772,6 +864,9 @@ class VectorMixin:
         and holds no graph — so a lookup that named a graph refuses rather than
         answering from it. A scoped lookup never widens (FR-013): an answer drawn
         from every graph is worse than no answer, because the caller cannot tell.
+
+        ``property_filters`` and ``node_ids`` are ``kg_KNN_VEC``'s (4.9.0). The IVF index
+        holds no properties, so a lookup that passes either refuses there too.
         """
         if not isinstance(query, str):
             VecSearchInput(query=list(query), k=k, nprobe=nprobe)
@@ -779,7 +874,12 @@ class VectorMixin:
             query_json = json.dumps([float(v) for v in query]) if not isinstance(query, str) else query
             return self.kg_KNN_VEC(
                 query_json, k=k, label_filter=label_filter,
-                graph=graph, model_key=model_key,
+                graph=graph, model_key=model_key, **knn_filter_kwargs(property_filters, node_ids),
+            )
+        if property_filters is not None or node_ids is not None:
+            raise ValueError(
+                "search_nodes_by_vector cannot filter an IVF index lookup by property or node id: Graph.KG.IVFIndex "
+                "holds neither. Native VECTOR_COSINE support is required for a filtered search."
             )
         named_graph = graph is not None and graph != DEFAULT_GRAPH
         if named_graph or model_key is not None:
@@ -797,8 +897,9 @@ class VectorMixin:
     def _kg_KNN_VEC_python_optimized(
         self, query_vector: str, k: int = 50, label_filter: Optional[str] = None,
         *, graph: Optional[str] = None, model_key: Optional[str] = None,
+        property_filters: Optional[Dict[str, Any]] = None, node_ids: Optional[Sequence[str]] = None,
     ) -> List[Tuple[str, float]]:
-        """The fallback path, scoped and routed like the procedure path.
+        """The fallback path, scoped, routed and filtered like the procedure path.
 
         A fallback that widens is worse than a fallback that fails: the caller sees
         an answer, and the only symptom of the missing scope is extra neighbours
@@ -807,6 +908,9 @@ class VectorMixin:
         """
         _dtype = getattr(self, 'vector_dtype', 'DOUBLE')
         graph_id = DEFAULT_GRAPH if graph is None else graph
+        filters, ids = check_knn_filters(property_filters, node_ids)
+        if ids is not None and not ids:
+            return []
         table, _route = self._route_for_read(graph_id, model_key)
         if table is None:
             return []
@@ -814,6 +918,7 @@ class VectorMixin:
         emb_table = self._t(table)
         labels_table = self._t("rdf_labels")
         scope_n = graph_scope_predicate("n.graph_id")
+        filter_sql, filter_params = knn_filter_sql("n", self._t("rdf_props"), graph_id, filters, ids)
 
         if label_filter:
             sql = (
@@ -821,18 +926,18 @@ class VectorMixin:
                 f" FROM {emb_table} n"
                 f" LEFT JOIN {labels_table} L"
                 f" ON L.s = n.node_id AND {graph_scope_predicate('L.graph_id')}"
-                f" WHERE {scope_n} AND L.label = ?"
+                f" WHERE {scope_n} AND L.label = ?{filter_sql}"
                 f" ORDER BY score DESC"
             )
-            params = [query_vector, graph_id, graph_id, label_filter]
+            params = [query_vector, graph_id, graph_id, label_filter] + filter_params
         else:
             sql = (
                 f"SELECT TOP {int(k)} n.node_id, VECTOR_COSINE(n.emb, TO_VECTOR(?, {_dtype})) AS score"
                 f" FROM {emb_table} n"
-                f" WHERE {scope_n}"
+                f" WHERE {scope_n}{filter_sql}"
                 f" ORDER BY score DESC"
             )
-            params = [query_vector, graph_id]
+            params = [query_vector, graph_id] + filter_params
 
         try:
             from iris_vector_graph.embedded import _sql_statement_execute, _is_ddtab_error
@@ -852,19 +957,26 @@ class VectorMixin:
             pass
 
         return self._kg_KNN_VEC_client_side(
-            query_vector, k, label_filter, graph=graph_id, model_key=model_key
+            query_vector, k, label_filter, graph=graph_id, model_key=model_key,
+            property_filters=filters, node_ids=ids,
         )
     def _kg_KNN_VEC_client_side(
         self, query_vector: str, k: int = 50, label_filter: Optional[str] = None,
         *, graph: Optional[str] = None, model_key: Optional[str] = None,
+        property_filters: Optional[Dict[str, Any]] = None, node_ids: Optional[Sequence[str]] = None,
     ) -> List[Tuple[str, float]]:
-        """The last fallback. Scoped and routed for the same reason the others are:
+        """The last fallback. Scoped, routed and filtered for the same reason the others are:
         this one reads *every* row it is allowed to see and scores them in Python, so
-        an unscoped or unrouted SELECT here is the widest leak of the three."""
+        an unscoped or unrouted SELECT here is the widest leak of the three. The filters
+        are the SELECT's conditions, as in the other two."""
         graph_id = DEFAULT_GRAPH if graph is None else graph
+        filters, ids = check_knn_filters(property_filters, node_ids)
+        if ids is not None and not ids:
+            return []
         table, _route = self._route_for_read(graph_id, model_key)
         if table is None:
             return []
+        filter_sql, filter_params = knn_filter_sql("n", self._t("rdf_props"), graph_id, filters, ids)
         self._assert_query_width(query_vector, _route, graph_id=graph_id, table=table)
         cursor = self.conn.cursor()
         try:
@@ -878,16 +990,16 @@ class VectorMixin:
             if label_filter is None:
                 cursor.execute(
                     f"SELECT n.node_id, n.emb FROM {emb_table} n"
-                    f" WHERE n.emb IS NOT NULL AND {scope_n}",
-                    [graph_id],
+                    f" WHERE n.emb IS NOT NULL AND {scope_n}{filter_sql}",
+                    [graph_id] + filter_params,
                 )
             else:
                 cursor.execute(
                     f"SELECT n.node_id, n.emb FROM {emb_table} n"
                     f" LEFT JOIN {labels_table} L"
                     f" ON L.s = n.node_id AND {graph_scope_predicate('L.graph_id')}"
-                    f" WHERE n.emb IS NOT NULL AND {scope_n} AND L.label = ?",
-                    [graph_id, graph_id, label_filter],
+                    f" WHERE n.emb IS NOT NULL AND {scope_n} AND L.label = ?{filter_sql}",
+                    [graph_id, graph_id, label_filter] + filter_params,
                 )
 
             similarities = []

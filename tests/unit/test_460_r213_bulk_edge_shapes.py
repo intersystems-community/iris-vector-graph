@@ -153,8 +153,9 @@ class TestBulkCreateEdgesShapes:
         [
             ({"source_id": "a", "predicate": "R"}, "target_id"),
             ({"s": "a", "p": "R", "o": "b"}, "source_id"),
-            ({"source_id": "a", "predicate": "R", "target_id": "b", "weight": 5.0}, "'weight'"),
-            ({"source_id": "a", "predicate": "R", "target_id": "b", "qualifiers": {"w": 1}}, "'qualifiers'"),
+            # 4.9.0: weight and qualifiers are stored (tests/unit/test_490_edge_update.py); a key outside the six is not
+            ({"source_id": "a", "predicate": "R", "target_id": "b", "props": {"w": 1}}, "'props'"),
+            ({"source_id": "a", "predicate": "R", "target_id": "b", "qualifiers": "w=1"}, "not a dict"),
             (("a", "R", "b"), "dict"),
         ],
     )

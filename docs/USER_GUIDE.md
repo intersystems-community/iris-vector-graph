@@ -611,6 +611,14 @@ engine.execute_cypher(
 # → [[2022]]
 ```
 
+From Python, `create_edge` and `bulk_create_edges` update an edge's properties when you pass `on_exists` (4.9.0).
+`on_exists="merge"` writes the given `qualifiers` and `weight` over the edge's own and keeps the others, as Cypher's
+`SET r += {...}` does; `"replace"` makes them its only properties, as `SET r = {...}` does. The default, `"skip"`,
+leaves an edge that is there as it is. Each edge given to `bulk_create_edges` may carry `weight` and `qualifiers`
+keys, and the batch is one transaction: a failure part-way through leaves none of it. In a multigraph (section 4,
+"Parallel edges") the edge updated is the triple's edge at key 0, the one `create_edge` writes; the parallel edges a
+Cypher `CREATE` added keep their properties.
+
 A relationship property comes back with its type: `2019` is an integer, as it was written. A node property comes back
 with the type it is stored with: a Cypher `CREATE` or `SET` stores a number as a number, and so, from 4.6.4, do
 `create_node`, `bulk_create_nodes`, `store_node` and the other Python writers, so `{"age": 34}` reads back as 34. A
@@ -1071,8 +1079,16 @@ the query and which is left out of the answer:
 # → [('bob', 0.8), ('dave', 0.6)]
 ```
 
-`label_filter="Person"` keeps nodes with that label; `graph=` searches one named graph's vectors. A query vector of
-another width than the stored ones raises `ValueError` naming both widths; it is never answered with no neighbours:
+`label_filter="Person"` keeps nodes with that label; `graph=` searches one named graph's vectors.
+`property_filters={"lang": "fr"}` keeps nodes that hold every given property value in the graph searched (a string, a
+finite number or a boolean), and `node_ids=[...]` keeps only the nodes it names (4.9.0; `kg_KNN_VEC`,
+`search_nodes_by_vector` and `IRISGraphOperators.kg_KNN_VEC`). Both are conditions of the one search statement, so
+`k` counts only the nodes that pass: ask for the `k` you want rather than a wider `k` filtered afterwards. Every value
+is bound as a parameter; an allow-list of more than 500 ids goes in as one JSON parameter, because IRIS refuses a
+statement of 1,000 or more. On a large route with up to date table statistics IRIS reads the route's HNSW index and
+tests the filters on its way; on a small or untuned table, or with a short `node_ids`, it scores the nodes that pass
+exactly. A query vector of another width than the stored ones raises `ValueError` naming both widths; it is never
+answered with no neighbours:
 
 ```python
 try:

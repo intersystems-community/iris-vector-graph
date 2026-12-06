@@ -47,6 +47,37 @@
 - **`status()` says which.** `engine.status().indexes.property_text_index` is `True` or `False` (`None` when the
   catalog could not be read), and the report prints `Property text: idx_props_val_ifind on` or `off`.
 
+**Added: an edge write updates the edge that is there, and `bulk_create_edges` stores properties**
+
+- **`create_edge(..., on_exists="merge" | "replace")` and `bulk_create_edges(..., on_exists=...)`.** `create_edge`
+  left an edge that was there as it was, so a graph store could not upsert a relation's properties. With `"merge"`
+  the given `qualifiers` and `weight` go over the edge's own and the others stay (Cypher's `SET r += {...}`); with
+  `"replace"` they are its only properties (`SET r = {...}`). The update writes the row's `qualifiers` in the call's
+  transaction, and the Adjacency Index takes the new `^KG` weight from it there. The edge updated is the triple's row
+  in the call's graph at edge key 0, the row `create_edge` writes: in multigraph mode the parallel edges a Cypher
+  `CREATE` added keep theirs. The default, `"skip"`, leaves the edge as before, and `create_edge` still answers
+  `False` for an edge that was there. Found by a LlamaIndex property graph store built on IVG.
+- **`bulk_create_edges` stores each edge's `weight` and `qualifiers`.** It refused both keys (`ValueError`); they are
+  now stored as `create_edge` stores them, in the batch's one transaction, so a failure part-way through leaves none
+  of the batch. Qualifiers that are not a dict, a weight that is not a finite number, and any key outside
+  `source_id`, `predicate`, `target_id`, `graph`, `weight` and `qualifiers` raise `ValueError` before anything is
+  written. A batch without properties and with the default `on_exists` takes the same statements as before.
+
+**Added: vector search filtered by property and by node id (`property_filters`, `node_ids`)**
+
+- **`kg_KNN_VEC(..., property_filters={...}, node_ids=[...])`**, and the same keywords on `search_nodes_by_vector` and
+  `IRISGraphOperators.kg_KNN_VEC`. A search took `graph=` and `label_filter` only, so a caller who wanted the nearest
+  nodes with a given property asked for a wider `k` and filtered in Python, and lost a neighbour that ranked below it.
+  `property_filters` keeps nodes that hold every `{key: value}` pair in the graph searched (a string, a finite number
+  or a boolean, matched as the Python writers and Cypher store it); `node_ids` keeps only the nodes it names, and an
+  empty list answers `[]`. Both are conditions of the search's one SQL statement, with every value bound, so `TOP k`
+  counts only the nodes that pass, and the fallback statements carry them too. An allow-list of more than 500 ids is
+  bound as one JSON parameter, read by `JSON_TABLE`: IRIS refuses to prepare a statement of 1,000 or more parameters.
+  A filter it cannot express (a list or `None` value, a non-string id, a single string as `node_ids`) raises
+  `ValueError` before any search. On a 5,000-row tuned route EXPLAIN shows the property-filtered statement reading
+  the route's HNSW index, as the unfiltered one does; a short `node_ids` is read through the route's unique key and
+  scored exactly. Found by a LlamaIndex property graph store built on IVG.
+
 **Fixed**
 
 - **The BM25 tokenizer makes no failing call.** `Graph.KG.BM25Index.Tokenize` first called
