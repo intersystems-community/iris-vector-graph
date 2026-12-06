@@ -4,7 +4,7 @@
 
 ### Unreleased (4.9.0)
 
-**Added: the graphs a SHACL check reads the class hierarchy from (`hierarchy_graphs`)**
+**Added**
 
 - **`validate_shacl(..., hierarchy_graphs=[...])` and `ledger.register_shape(..., hierarchy_graphs=[...])`.** 4.8.0
   read the `rdfs:subClassOf` edges of every graph, so an edge in one graph changed how another was checked, and the
@@ -15,6 +15,20 @@
   in the shape set's digest, and shapes registered with different graphs are checked separately. The default, `None`,
   is every graph, as in 4.8.0; a shape registered without them keeps the digest 4.8.0 recorded (Known issues, "By
   default the SHACL class hierarchy is read from every graph").
+- **The embedding width belongs to each graph: `initialize_schema(graph=...)`.** A named graph's vectors are in
+  tables of its own (one per graph and model, and one for its edge vectors), each at its own width, but setup checked
+  an engine's `embedding_dimension` against the default graph's tables (`kg_NodeEmbeddings`,
+  `kg_NodeEmbeddings_optimized`, `kg_EdgeEmbeddings`), which hold none of them, and refused an engine at another
+  width. 4.8.0's way round it was to build the engine with no width, so nothing was checked. With `graph="g"`, setup
+  checks the width against this engine's model's tables in graph `g` and nothing else. An empty one at another width
+  raises `EmbeddingIdentityConflict` naming the graph; `rewidth=True` re-declares it and its registry row. One that
+  holds vectors is left as it is and named in `warnings`. The default graph's tables keep their width, and an engine
+  with a declared model records nothing on them. The status reports the graph's tables in `graph_width`, and the dry
+  run plans them. Without `graph=`, or with the default graph (`""`), setup is unchanged, so an existing 4.8.0
+  namespace sets up as before. Measured on one namespace holding the default graph at width 3 and two named graphs at
+  4 and 5: each answers its own nearest node and nearest edge, and each write path refuses a vector of another width
+  in each graph. A namespace 4.8.0 built sets up for its graph and keeps its table (USER_GUIDE section 7, ADMIN_GUIDE
+  status keys).
 
 **Fixed**
 

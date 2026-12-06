@@ -1535,18 +1535,26 @@ class SchemaMixin:
             return "manual", db_dim, rows
         return ("alter" if rewidth else "rewidth"), db_dim, rows
 
-    def _plan_vector_dimensions(self, cursor, dim: int, rewidth: bool = False) -> Dict[str, Any]:
+    def _plan_vector_dimensions(
+        self, cursor, dim: int, rewidth: bool = False, graph: Optional[str] = None
+    ) -> Dict[str, Any]:
         """What ``_migrate_vector_dimensions`` would do at ``dim``, read-only, for ``initialize_schema(dry_run=True)``
         (4.6.0 R207, P6): ``configured``, ``alter``, ``unchanged`` and ``needs_manual_migration`` (a populated column at
         another width, which setup leaves alone). A table that does not exist yet is not listed: setup creates it at
         ``dim``. 4.7.0: ``needs_rewidth`` lists an empty column at another width, which a run refuses without
-        ``rewidth``."""
+        ``rewidth``. 4.9.0: with a named ``graph``, the same for that graph's routed tables (``_graph_width_actions``),
+        and ``graph`` names it; the default vector tables are not planned, as such a run leaves them as they are."""
         plan: Dict[str, Any] = {
             "configured": dim, "alter": [], "unchanged": [], "needs_manual_migration": [], "needs_rewidth": [],
         }
         bucket = {"unchanged": "unchanged", "alter": "alter", "manual": "needs_manual_migration",
                   "rewidth": "needs_rewidth"}
-        for table, action, _, _ in self._vector_column_actions(cursor, dim, rewidth):
+        if graph is not None:
+            plan["graph"] = graph
+            actions = self._graph_width_actions(cursor, graph, dim, rewidth)
+        else:
+            actions = self._vector_column_actions(cursor, dim, rewidth)
+        for table, action, _, _ in actions:
             plan[bucket[action]].append(table)
         return plan
 
@@ -1564,19 +1572,36 @@ class SchemaMixin:
         """``EmbeddingIdentityConflict`` for a vector column setup would re-declare at ``dim`` without being asked
         (empty, at another width, no ``rewidth``), or cannot re-declare though asked (``rewidth``, holding vectors).
         Read-only; runs before setup writes anything (4.7.0 row 25)."""
-        actions = list(self._vector_column_actions(cursor, dim, rewidth))
+        self._raise_width_conflict(list(self._vector_column_actions(cursor, dim, rewidth)), dim, rewidth)
+
+    def _refuse_graph_width_change(self, cursor, graph: str, dim: int, rewidth: bool) -> None:
+        """The same refusal for a named ``graph``'s routed tables, the only tables setup for that graph checks
+        (4.9.0). Read-only; runs before setup writes anything."""
+        self._raise_width_conflict(list(self._graph_width_actions(cursor, graph, dim, rewidth)), dim, rewidth, graph)
+
+    def _raise_width_conflict(self, actions: list, dim: int, rewidth: bool, graph: Optional[str] = None) -> None:
+        """Raise for ``actions`` (``(table, action, db_dim, rows)``) that hold a width change setup refuses: an empty
+        column at another width without ``rewidth``, or one holding vectors with it. ``graph``: the actions are that
+        named graph's routed tables, and the advice names ``initialize_schema(graph=...)``."""
         empty = [(t, db) for t, action, db, _ in actions if action == "rewidth"]
         held = [(t, db, rows) for t, action, db, rows in actions if action == "manual"] if rewidth else []
+        again = "initialize_schema(rewidth=True)" if graph is None else f"initialize_schema(graph={graph!r}, rewidth=True)"
+        whose = "" if graph is None else f" (graph {graph!r})"
         if empty:
             table, db = empty[0]
             named = ", ".join(f"{t} (VECTOR(DOUBLE, {w}))" for t, w in empty)
             reason = (
-                f"{named} holds no vectors, and this engine's embedding_dimension is {dim}; setup changes no "
+                f"{named}{whose} holds no vectors, and this engine's embedding_dimension is {dim}; setup changes no "
                 f"column's width without being asked (4.7.0). If {dim} is your model's width (a namespace first set "
                 f"up at another one, such as the default {DEFAULT_EMBEDDING_DIMENSION} of the ivg CLI and the "
-                f"server, is the usual case), run initialize_schema(rewidth=True) once: it re-declares the empty "
+                f"server, is the usual case), run {again} once: it re-declares the empty "
                 f"columns at {dim}. If {db} is the width you use, construct the engine with embedding_dimension={db}"
             )
+            if graph is None:
+                reason += (
+                    ". If this engine writes only to a named graph, initialize_schema(graph=...) checks its width "
+                    "against that graph's tables alone (4.9.0)"
+                )
         elif held:
             table, db, _ = held[0]
             named = ", ".join(
@@ -1584,18 +1609,80 @@ class SchemaMixin:
                 f"vector{'' if n == 1 else 's'})" for t, w, n in held
             )
             reason = (
-                f"{named}: initialize_schema(rewidth=True) re-declares only an empty column, as a column's vectors "
+                f"{named}{whose}: {again} re-declares only an empty column, as a column's vectors "
                 f"cannot be kept at another width, and this engine's embedding_dimension is {dim}. Construct the "
                 f"engine with embedding_dimension={db} to use the vectors there, or re-embed at {dim}: delete the "
-                f"table's vectors (DELETE FROM {table}), run initialize_schema(rewidth=True), and store the new ones"
+                f"table's vectors (DELETE FROM {table}), run {again}, and store the new ones"
             )
         else:
             return
         name = table.rsplit(".", 1)[-1]
-        recorded = self.get_embedding_identity(name) or EmbeddingIdentity(mechanism=None, model_key=None)
-        recorded = replace(recorded, dimension=db)
+        recorded = self.get_embedding_identity(name, graph_id=DEFAULT_GRAPH if graph is None else graph)
+        recorded = replace(recorded or EmbeddingIdentity(mechanism=None, model_key=None), dimension=db)
         offered = replace(self._offered_embedding_identity(), dimension=dim)
-        raise EmbeddingIdentityConflict(name, recorded, offered, reason)
+        raise EmbeddingIdentityConflict(name, recorded, offered, reason, graph_id=graph)
+
+    def _graph_routes(self, graph: str) -> list:
+        """``[(table, route)]``: this engine's model's routes in a named ``graph`` (spec 227; the node route, then the
+        edge route of spec 230), which are the tables this engine's writes to that graph go to. Read from the
+        registry, not the route cache. ``[]`` with no registry (a namespace setup has not built yet) or no route yet:
+        a graph's first write makes its route, at that vector's width."""
+        key = self._offered_embedding_identity().model_key
+        self.invalidate_route_cache(graph)
+        out = []
+        for kind in (ROUTE_KIND_NODE, ROUTE_KIND_EDGE):
+            readable, route = self._read_route(graph, key, kind=kind)
+            if not readable:
+                return []
+            if route is not None:
+                out.append((self._t(route.table_name), route))
+        return out
+
+    def _graph_width_actions(self, cursor, graph: str, dim: int, rewidth: bool):
+        """``(table, action, db_dim, rows)`` for each of a named graph's routed tables (``_graph_routes``) at ``dim``,
+        as ``_vector_column_actions`` gives them for the default tables. Read-only."""
+        for table, _route in self._graph_routes(graph):
+            yield (table, *self._vector_column_action(cursor, table, dim, rewidth))
+
+    def _migrate_graph_widths(self, graph: str, dim: int, rewidth: bool, warnings: list) -> Dict[str, Any]:
+        """Bring a named graph's routed tables to ``dim`` (4.9.0), as ``_migrate_vector_dimensions`` does the default
+        tables: an untyped column is typed, an empty one at another width is re-declared only with ``rewidth`` (setup
+        refused it before writing anything), and one holding vectors at another width is left, listed in
+        ``needs_manual_migration`` and named in ``warnings``. A re-declared column's registry row takes its width.
+        Returns ``graph``, ``configured``, ``altered``, ``unchanged`` and ``needs_manual_migration``."""
+        report: Dict[str, Any] = {
+            "graph": graph, "configured": dim, "altered": [], "unchanged": [], "needs_manual_migration": [],
+        }
+        cursor = self.conn.cursor()
+        try:
+            for table, route in self._graph_routes(graph):
+                action, db_dim, rows = self._vector_column_action(cursor, table, dim, rewidth)
+                if action == "rewidth" or (rewidth and action == "manual"):
+                    self._refuse_graph_width_change(cursor, graph, dim, rewidth)  # raises: it changed since the check
+                if action == "unchanged":
+                    report["unchanged"].append(table)
+                    continue
+                if action == "manual":
+                    report["needs_manual_migration"].append(table)
+                    warnings.append(
+                        f"{table} (graph {graph!r}) holds {'an uncounted number of' if rows is None else rows} "
+                        f"vector{'' if rows == 1 else 's'} at VECTOR(DOUBLE, {db_dim}), and this engine's "
+                        f"embedding_dimension is {dim}. A populated column cannot be re-declared, so every write of "
+                        f"width {dim} to graph {graph!r} is refused. Construct the engine with "
+                        f"embedding_dimension={db_dim}, or delete the vectors and run "
+                        f"initialize_schema(graph={graph!r}, rewidth=True)"
+                    )
+                    continue
+                element = str(route.dtype or "DOUBLE").upper()
+                cursor.execute(f"ALTER TABLE {table} ALTER COLUMN emb VECTOR({element}, {dim})")
+                report["altered"].append(table)
+                self._sync_recorded_dimension(table.rsplit(".", 1)[-1], dim)
+            if report["altered"]:
+                self.conn.commit()
+                self.invalidate_route_cache(graph)
+        finally:
+            cursor.close()
+        return report
 
     def _migrate_vector_dimensions(self, cursor, dim: int, rewidth: bool = False) -> Dict[str, Any]:
         """Bring every vector column in ``VECTOR_TABLES`` to ``dim``.
@@ -2094,7 +2181,8 @@ class SchemaMixin:
         return (str(row[0]), row[1], row[2])
 
     def initialize_schema(
-        self, auto_deploy_objectscript: bool = True, dry_run: bool = False, rewidth: bool = False
+        self, auto_deploy_objectscript: bool = True, dry_run: bool = False, rewidth: bool = False,
+        graph: Optional[str] = None,
     ) -> dict:
         """Create IVG's tables, functions and classes in the IVG Schema and return a status dict.
 
@@ -2106,6 +2194,18 @@ class SchemaMixin:
         namespace that has none; the status's ``embedding_dimension`` is that width. A named graph's vectors go to a
         table of their own at their own width (spec 227), so a second model of another width sets up this way. (It
         raised ``ValueError``.)
+
+        4.9.0: the width belongs to each graph. ``graph`` names the graph this engine writes to; a named graph's vectors
+        go to its own routed tables (spec 227 and 230: one node table and one edge table per graph and model), so setup
+        checks the engine's ``embedding_dimension`` only against this engine's model's routes in that graph, and
+        neither checks nor changes the default vector tables, which it builds when missing at the width 4.8.0 keeps.
+        An empty route at another width is refused as a default table is (``rewidth=True`` re-declares it and its
+        registry row), and one holding vectors at another width is left and named in the warnings. The status's
+        ``graph_width`` reports it: ``graph``, ``configured``, ``altered``, ``unchanged`` and
+        ``needs_manual_migration`` (None with no named graph, or no width); ``embedding_dimension`` stays the default
+        tables' width. A graph with no route yet passes: its first write makes the route, at that vector's width.
+        ``graph`` left out, or the default graph (``""``), is setup as in 4.8.0. The dry run plans the graph's routes
+        in ``embedding_dimension`` (with ``graph``) instead of the default tables.
 
         Spec 262: setup's DDL and catalog probes are written for `Graph_KG`; on another IVG Schema they run through a
         connection that rewrites them for it (`schema_name.in_schema`), the way the class sources are. After setup the
@@ -2153,6 +2253,8 @@ class SchemaMixin:
         """
         from iris_vector_graph._write_txn import refuse_in_caller_transaction
 
+        if graph is not None and not isinstance(graph, str):
+            raise TypeError(f"graph must be a graph name (str) or None, got {type(graph).__name__}")
         with self._schema_check_suspended():
             # inside: reading self.conn outside runs the first-access check, which setup is how to put right
             refuse_in_caller_transaction(
@@ -2160,7 +2262,7 @@ class SchemaMixin:
                 "setup commits as it goes (which would commit the caller's work) and compiles classes, which no "
                 "rollback takes back",
             )
-            status = self._record_and_initialize(auto_deploy_objectscript, dry_run, rewidth)
+            status = self._record_and_initialize(auto_deploy_objectscript, dry_run, rewidth, graph=graph)
         if not dry_run:
             self._schema_check_passed()
         return status
@@ -2200,8 +2302,13 @@ class SchemaMixin:
         finally:
             cur.close()
 
-    def _record_and_initialize(self, auto_deploy_objectscript: bool, dry_run: bool, rewidth: bool = False) -> dict:
-        """The record transitions of data-model.md, then setup (``_initialize_schema``) unless ``dry_run``."""
+    def _record_and_initialize(self, auto_deploy_objectscript: bool, dry_run: bool, rewidth: bool = False,
+                               graph: Optional[str] = None) -> dict:
+        """The record transitions of data-model.md, then setup (``_initialize_schema``) unless ``dry_run``. ``graph``:
+        the named graph whose tables the engine's width is checked against (4.9.0)."""
+        # A named graph's width is its routes' (4.9.0); the default graph's is the default vector tables'
+        if graph == DEFAULT_GRAPH:
+            graph = None
         from iris_vector_graph import __version__
         from iris_vector_graph._engine import legacy
         from iris_vector_graph.schema_name import (
@@ -2254,7 +2361,7 @@ class SchemaMixin:
             if dim:
                 cursor = self.conn.cursor()
                 try:
-                    widths = self._plan_vector_dimensions(cursor, dim, rewidth)
+                    widths = self._plan_vector_dimensions(cursor, dim, rewidth, graph=graph)
                 finally:
                     cursor.close()
             arno = legacy.arno_copies(self.conn) if iris_obj is not None else []
@@ -2278,11 +2385,15 @@ class SchemaMixin:
 
         # 4.7.0 row 25: a width change is refused before setup writes anything. 4.8.0: an engine with no width keeps
         # the namespace's, so there is no change to refuse
+        # 4.9.0: an engine for a named graph checks its width against that graph's routes only, and keeps the default
+        # tables' width as an engine with none does
         kept = None
         cursor = self.conn.cursor()
         try:
-            if self.embedding_dimension is None:
+            if self.embedding_dimension is None or graph is not None:
                 kept = self._namespace_width(cursor)
+                if self.embedding_dimension is not None:
+                    self._refuse_graph_width_change(cursor, graph, self.embedding_dimension, rewidth)
             else:
                 self._refuse_width_change(cursor, self.embedding_dimension, rewidth)
         finally:
@@ -2290,9 +2401,13 @@ class SchemaMixin:
         conn = self.conn
         self.conn = in_schema(conn, schema)
         try:
-            status = self._initialize_schema(auto_deploy_objectscript, rewidth=rewidth, kept_width=kept)
+            status = self._initialize_schema(auto_deploy_objectscript, rewidth=rewidth, kept_width=kept, graph=graph)
         finally:
             self.conn = conn
+        status["graph_width"] = None
+        if graph is not None and self.embedding_dimension is not None:
+            status["graph_width"] = self._migrate_graph_widths(graph, self.embedding_dimension, rewidth,
+                                                               status["warnings"])
         # Test seam (T038): an upgrade interrupted here, with the IVG Schema's functions created and nothing recorded,
         # must end where an uninterrupted one does on the next run.
         if _UPGRADE_HOOK is not None:
@@ -2504,7 +2619,8 @@ class SchemaMixin:
         return DEFAULT_EMBEDDING_DIMENSION
 
     def _initialize_schema(
-        self, auto_deploy_objectscript: bool = True, rewidth: bool = False, kept_width: Optional[int] = None
+        self, auto_deploy_objectscript: bool = True, rewidth: bool = False, kept_width: Optional[int] = None,
+        graph: Optional[str] = None,
     ) -> dict:
         """
         Create the base schema tables in IRIS.
@@ -2517,7 +2633,9 @@ class SchemaMixin:
 
         Safe to call on existing databases — statements that fail with "already exists"
         are silently ignored. ``kept_width``: the width an engine with no ``embedding_dimension`` builds at (4.8.0);
-        the vector tables' widths are then neither checked nor changed. Raises ``ValueError`` with neither.
+        the vector tables' widths are then neither checked nor changed. Raises ``ValueError`` with neither. ``graph``:
+        the named graph the engine writes to (4.9.0), which writes nothing to the default tables, so the engine's
+        model is not claimed on them.
 
         Args:
             auto_deploy_objectscript: When True (default), attempt to load and compile
@@ -2681,7 +2799,8 @@ class SchemaMixin:
 
         # 4b. Record what this engine says produces the vectors. An engine that declares
         # no model records nothing.
-        self._record_configured_embedding_identity(cursor)
+        if graph is None:  # 4.9.0: a named graph's engine claims none of the default graph's tables
+            self._record_configured_embedding_identity(cursor)
 
         # 5. Install stored procedures (an unchanged one is not created again: R133)
         routines = self._install_procedures(cursor)
