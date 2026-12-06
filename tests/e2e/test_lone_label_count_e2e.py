@@ -6,6 +6,7 @@ node of another label: the counts per graph, unscoped, and `count(DISTINCT p)` (
 
 from __future__ import annotations
 
+import hashlib
 import os
 import uuid
 
@@ -16,7 +17,10 @@ from iris_vector_graph.engine import IRISGraphEngine
 SKIP_IRIS_TESTS = os.environ.get("SKIP_IRIS_TESTS", "false").lower() == "true"
 pytestmark = pytest.mark.skipif(SKIP_IRIS_TESTS, reason="SKIP_IRIS_TESTS=true")
 
-T = uuid.uuid4().hex[:6]
+# The suffix is in test ids (the graph name), so every pytest-xdist worker must draw the same one: the run's uid when
+# xdist names one, else a fresh uuid (tests/unit/test_480_xdist_isolation.py: two collections give the same ids).
+T = (hashlib.sha256(os.environ["PYTEST_XDIST_TESTRUNUID"].encode()).hexdigest()[:6]
+     if os.environ.get("PYTEST_XDIST_TESTRUNUID") else uuid.uuid4().hex[:6])
 L, OTHER, G = f"Lc{T}", f"Lo{T}", f"lc{T}_g"
 
 

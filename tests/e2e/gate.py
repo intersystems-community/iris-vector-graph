@@ -46,7 +46,9 @@ import importlib
 import os
 import subprocess
 import sys
+import threading
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional
@@ -60,6 +62,17 @@ _HELPER_GROUP = {"ns460alt": "rag", "reading_role460": "primary", "ns463": "prim
 HELPERS = tuple(f"tests.e2e.{stem}" for stem in _HELPER_GROUP)
 SCRATCH_PREFIXES = ("IVG470", "IVG463", "IVG460", "IVG262")
 NAME_PREFIX = "IVG460FXG"
+#: solo: one process makes, uses and drops its namespaces. controller / worker (pytest-xdist, tests/xdist_ivg.py): the
+#: controller makes them once, from the ids the first worker collected, and drops them; a worker makes and drops
+#: none and only checks that the controller was asked to.
+ROLES = ("solo", "controller", "worker")
+#: How many namespaces `prepare` installs at once (default 1: one after another, as before 4.9.0).
+MAKE_JOBS_VAR = "IVG_GATE_MAKE_JOBS"
+#: Creating a namespace edits the instance's configuration; only the installs that follow overlap.
+_MAKE_LOCK = threading.Lock()
+#: Under pytest-xdist each worker has its own namespace of these groups (`GateNamespaces.worker_name`); every other
+#: group has one namespace for the run, and its files share a worker.
+PER_WORKER = ("primary",)
 
 
 @dataclass(frozen=True)
@@ -336,17 +349,22 @@ conn.close()
 def default_setup(kind: str, ns: str) -> None:
     """Make `ns` as `kind` says, from this checkout."""
     msn = _msn()
+
+    def make(**kw):
+        with _MAKE_LOCK:
+            msn.make(ns, **kw)
+
     if kind == "graph_kg":
-        msn.make(ns)
+        make()
         msn.install_ivg(ns)
     elif kind == "rag":
-        msn.make(ns)
+        make()
         argv, env, cwd = msn.install_command(ns)
         subprocess.run([argv[0], "-c", _RAG_SETUP, str(REPO), ns, str(msn.PORT)], check=True, env=env, cwd=cwd)
     elif kind == "split":
-        msn.make(ns, split=True)
+        make(split=True)
     elif kind == "empty":
-        msn.make(ns)
+        make()
     elif kind != "name":
         raise ValueError(f"unknown namespace kind {kind!r}")
 
@@ -370,10 +388,16 @@ class GateNamespaces:
 
     def __init__(self, root: Path, *, run_id: Optional[str] = None, env: Optional[dict] = None,
                  setup: Callable[[str, str], None] = default_setup, drop: Callable[[str], bool] = default_drop,
-                 available: Callable[[], bool] = container_running, helpers: Iterable[str] = HELPERS):
+                 available: Callable[[], bool] = container_running, helpers: Iterable[str] = HELPERS,
+                 role: str = "solo"):
+        if role not in ROLES:
+            raise ValueError(f"role {role!r}: one of {ROLES}")
         self.root = Path(root)
-        self.run_id = run_id or uuid.uuid4().hex[:4].upper()
         self._environ = os.environ if env is None else env
+        #: IVG_GATE_RUN_ID: under pytest-xdist the controller names the run once and every worker builds the same
+        #: names from it (tests/xdist_ivg.py), so a namespace the controller made is the one a worker's test reads.
+        self.run_id = run_id or self._environ.get("IVG_GATE_RUN_ID") or uuid.uuid4().hex[:4].upper()
+        self.role = role
         self._setup, self._drop, self._available = setup, drop, available
         self._helpers = tuple(helpers)
         self._on: Optional[bool] = None
@@ -385,11 +409,49 @@ class GateNamespaces:
         #: The groups whose variable the caller set. Read once, before this plugin sets anything: its own overrides
         #: are not the caller's.
         self._caller: set = {g for g, grp in GROUPS.items() if self._caller_named(grp)}
+        if role != "solo":
+            # Under pytest-xdist IVG_NAMESPACE is the worker's own session namespace (IVG470W<k>), which stands for
+            # USER: the ungrouped files run there, as they run in USER serially. It is not the caller's choice for
+            # primary or rag: a primary file runs in its worker's own primary namespace and a rag file in the run's one
+            # rag namespace, each named as the serial gate names them, so every file's own prefix check passes.
+            self._caller -= {"primary", "rag"}
+        #: The names behind each made group, for `finish` (a per-worker group stands for several).
+        self._made_names: Dict[str, List[str]] = {}
 
     # -- the plan
 
     def names(self) -> Dict[str, str]:
-        return {g: f"{NAME_PREFIX}{self.run_id}{grp.suffix}" for g, grp in GROUPS.items()}
+        out = {g: f"{NAME_PREFIX}{self.run_id}{grp.suffix}" for g, grp in GROUPS.items()}
+        if self.role == "worker":
+            from tests import xdist_ivg
+
+            k = xdist_ivg.worker_number(self._environ)
+            if k is not None and xdist_ivg.worker_namespace(self._environ):
+                out.update({g: self.worker_name(g, k) for g in PER_WORKER})
+        return out
+
+    def worker_name(self, g: str, k: int) -> str:
+        """Worker k's own namespace for per-worker group `g`: the serial name with `W<k>` before the suffix
+        (IVG460FXG<run>W2P), so the prefix every file of the group checks for is the one it gets serially."""
+        return f"{NAME_PREFIX}{self.run_id}W{k}{GROUPS[g].suffix}"
+
+    def _names_to_make(self, g: str) -> List[str]:
+        """The namespaces behind group `g` this process makes: one, or under xdist one per worker (PER_WORKER)."""
+        if g in PER_WORKER and self.role == "controller":
+            from tests import xdist_ivg
+
+            raw = self._environ.get(xdist_ivg.WORKERS_VAR, "")
+            if not raw.isdigit() or int(raw) < 1:
+                raise RuntimeError(f"R309 gate: {xdist_ivg.WORKERS_VAR} is {raw!r}: the controller makes one {g} "
+                                   "namespace per worker and was not told how many workers there are")
+            return [self.worker_name(g, k) for k in range(1, int(raw) + 1)]
+        return [self.names()[g]]
+
+    def scheduling_groups(self, path) -> set:
+        """The gate groups that tie `path`'s file to the other files of the group, on one worker: its groups but the
+        ones the caller named and, under xdist, the per-worker ones (each worker has its own of those)."""
+        out = self._groups(path) - self._caller
+        return out - set(PER_WORKER) if self.role != "solo" else out
 
     def _caller_named(self, group: Group) -> bool:
         value = self._environ.get(group.var, "")
@@ -427,22 +489,57 @@ class GateNamespaces:
         groups = set(groups)
         if not groups or not self.on():
             return
-        names = self.names()
+        jobs = self._make_jobs()
+        todo = []
         for g in _in_order(groups - self._caller):
             if g in self._made:
                 continue
-            self._used.add(g)
             self._made[g] = None
-            kind = GROUPS[g].kind
-            if kind != "name":  # a name-only group's files make it: the name is all this run provides
-                try:
-                    self._setup(kind, names[g])
-                except Exception as exc:  # recorded and raised for each test that needs it
-                    self._made[g] = exc
+            if self.role == "worker":
+                continue  # the controller made it (prepare_for_ids): this process only uses it
+            try:
+                targets = self._names_to_make(g)
+            except Exception as exc:  # recorded and raised for each test that needs it
+                self._made[g] = exc
+                continue
+            self._used.add(g)
+            self._made_names[g] = targets
+            if GROUPS[g].kind != "name":  # a name-only group's files make it: the name is all this run provides
+                todo.extend((g, ns) for ns in targets)
+
+        def make(job) -> None:
+            g, ns = job
+            try:
+                self._setup(GROUPS[g].kind, ns)
+            except Exception as exc:  # recorded and raised for each test that needs it
+                self._made[g] = exc
+
+        # All of them before the first test either way. IVG_GATE_MAKE_JOBS > 1 overlaps the installs (about 20 s each,
+        # the whole of the wait before a release run's first test); it is opt-in because a freeze followed namespaces
+        # being made beside heavy writes, and these are made before any test writes.
+        with ThreadPoolExecutor(max_workers=jobs) as pool:
+            list(pool.map(make, todo))
+
+    def _make_jobs(self) -> int:
+        raw = self._environ.get(MAKE_JOBS_VAR, "1")
+        if not raw.isdigit() or int(raw) < 1:
+            raise ValueError(f"{MAKE_JOBS_VAR} must be a positive integer, got {raw!r}")
+        return int(raw)
+
+    def prepare_for_ids(self, ids: Iterable[str]) -> None:
+        """The controller's `prepare`: the groups of the E2E files the workers collected, made once. A repeat call
+        (the next worker to finish collecting) makes nothing, since each group is recorded when made."""
+        groups: set = set()
+        for nodeid in ids:
+            rel = nodeid.split("::", 1)[0]
+            if rel.startswith("tests/e2e/"):
+                groups |= self._groups(self.root / rel)
+        self.prepare(groups)
 
     def _in_effect(self, g: str) -> Optional[str]:
         """The namespace group `g`'s variable names for this run: the caller's, else the one this run made."""
-        if g in self._caller or (GROUPS[g].var == "IVG_NAMESPACE" and self._environ.get("IVG_NAMESPACE")):
+        if g in self._caller or (GROUPS[g].var == "IVG_NAMESPACE" and self._environ.get("IVG_NAMESPACE")
+                                 and self.role == "solo"):
             return self._environ.get(GROUPS[g].var) or None
         return self.names()[g] if g in self._made else None
 
@@ -478,15 +575,15 @@ class GateNamespaces:
     def finish(self) -> None:
         if not self._used:
             return
-        names = self.names()
+        made = [ns for g in _in_order(self._used) for ns in self._made_names.get(g, [self.names()[g]])]
         if self._environ.get("IVG_GATE_KEEP_NAMESPACES") == "1":
-            self.messages.append(f"R309 gate: kept {sorted(names[g] for g in self._used)} (IVG_GATE_KEEP_NAMESPACES=1)")
+            self.messages.append(f"R309 gate: kept {sorted(made)} (IVG_GATE_KEEP_NAMESPACES=1)")
             return
-        for g in _in_order(self._used):
+        for ns in made:
             try:
-                self._drop(names[g])
+                self._drop(ns)
             except Exception as exc:  # reported in the terminal summary, never silent
-                self.messages.append(f"R309 gate: could not drop {names[g]}: {type(exc).__name__}: {exc}")
+                self.messages.append(f"R309 gate: could not drop {ns}: {type(exc).__name__}: {exc}")
 
     # -- per module
 
@@ -686,8 +783,18 @@ def register_skips(config) -> None:
     config.pluginmanager.register(GateSkips(entries, source), "ivg-gate-skips")
 
 
+def _role(config, environ) -> str:
+    """worker / controller under pytest-xdist with per-worker namespaces on (IVG_XDIST_NAMESPACES=1), else solo."""
+    if environ.get("IVG_XDIST_NAMESPACES") != "1":
+        return "solo"
+    if hasattr(config, "workerinput"):
+        return "worker"
+    return "controller" if getattr(config.option, "numprocesses", None) else "solo"
+
+
 def register(config) -> None:
     """Both plugins, from tests/conftest.py's pytest_configure."""
     register_skips(config)
     if not config.pluginmanager.has_plugin("ivg-gate-namespaces"):
-        config.pluginmanager.register(GateNamespaces(Path(str(config.rootpath))), "ivg-gate-namespaces")
+        role = _role(config, os.environ)
+        config.pluginmanager.register(GateNamespaces(Path(str(config.rootpath)), role=role), "ivg-gate-namespaces")

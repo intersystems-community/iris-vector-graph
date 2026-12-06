@@ -110,6 +110,10 @@ dev = [
     # the 9 wheel checks fail at setup (CI on 4c29a30f).
     "uv>=0.4",
     "pytest-asyncio>=0.21.0",
+    # 4.9.0: the unit suite runs under `-n` (scripts/ci-parity.sh, scripts/dev/quick.sh) and the E2E suite across
+    # per-worker namespaces (scripts/dev/e2e_parallel.sh, tests/xdist_ivg.py). Not importorskip'd: a run without it
+    # fails at `-n`, not silently serial.
+    "pytest-xdist>=3.5",
     "black>=23.0.0",
     "isort>=5.12.0",
     "flake8>=6.0.0",
@@ -266,7 +270,7 @@ addopts = [
     "-v",
     "--tb=short",
     "--strict-markers",
-    "-m", "not perf"
+    "-m", "not perf and not whole_tree"
 ]
 # Never hide warnings wholesale: --disable-warnings hid an invalid-escape
 # SyntaxWarning in schema.py through 4.1.0. Our own deprecations and syntax
@@ -283,6 +287,7 @@ markers = [
     "integration: marks tests as integration tests",
     "performance: marks tests as performance benchmarks",
     "perf: marks tests as opt-in performance benchmarks (run with '-m perf')",
+    "whole_tree: collects the whole E2E tree, minutes (run with '-m whole_tree'; scripts/ci-parity.sh does)",
     "requires_iris: marks tests that require IRIS database connection",
     "requires_database: marks tests that require database connection (alias for requires_iris)",
     "e2e: marks tests as end-to-end system tests (all query engines)",
