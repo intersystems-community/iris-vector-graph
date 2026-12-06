@@ -1,0 +1,64 @@
+{
+  "_comment": "spec-gates policy for iris-vector-graph. Schema: .specify/gates/policy.schema.json. USER-OWNED: init seeds this file; upgrade never overwrites. Python (ruff check), markdown (prettier + markdownlint-cli2) and shell (shellcheck) are project gates (scripts/gates/changed-check.sh) that judge changed files only, as a ratchet against the merge base, because existing files fail the linters today; the built-in whole-tree prettier, markdownlint and shellcheck gates are not enabled. ObjectScript (iris_src/src/*.cls) has no gate: no linter runs without IRIS. specs/ is gitignored, so the spec gate is off and changed-check skips it. conventional_commits is off: IVG subjects are plain sentences. The no-agent-attribution rule is .specify/gates/hooks.local.d/commit-msg/10-no-agent-attribution.sh. Decisions and numbers: see the commit that adopted gates.",
+  "hooks": {
+    "verify-quality": {
+      "orchestrator": "none",
+      "severity": "error",
+      "gate_timeout_s": 600,
+      "gates": {
+        "python-changed": {
+          "command": "bash scripts/gates/changed-check.sh python",
+          "severity": "error",
+          "timeout_s": 180
+        },
+        "markdown-changed": {
+          "command": "bash scripts/gates/changed-check.sh markdown",
+          "severity": "error",
+          "timeout_s": 180
+        },
+        "shell-changed": {
+          "command": "bash scripts/gates/changed-check.sh shell",
+          "severity": "error",
+          "timeout_s": 120
+        }
+      }
+    }
+  },
+  "protected_files": {
+    "extra": [
+      ".specify/memory/constitution.md",
+      ".specify/gates/policy.json",
+      "tests/e2e/gate_skips.txt",
+      "tests/fixtures/snapshots/**",
+      "*.key",
+      ".env*",
+      "credentials.json",
+      "service_account*.json",
+      ".claude/settings.json",
+      ".github/workflows/gates.yml",
+      "scripts/gates/**"
+    ]
+  },
+  "git": {
+    "block_main_commits": true,
+    "conventional_commits": false,
+    "forbid_ai_isms": false,
+    "protected_change_trailer": true,
+    "ai_branding": {
+      "terms": ["Anthropic", "GPT", "OpenAI", "Copilot"],
+      "allow_phrases": []
+    }
+  },
+  "attestation": {
+    "enabled": true,
+    "max_records": 200,
+    "parity": "error"
+  },
+  "spec": {
+    "enabled": false,
+    "severity": "error",
+    "include": ["*"],
+    "exclude": [],
+    "timeout_s": 90
+  }
+}
