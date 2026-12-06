@@ -64,12 +64,14 @@ ClassMethod VerifyGraph(pGraph As %String = "") As %String
 	//
 	// A triple has one ^KG leaf whatever rows hold it, so the missing counts below are of triples, not rows: a
 	// multigraph's parallel edges (spec 234) are one leaf. Outside multigraph mode a triple held by two or more rows
-	// is a duplicate (4.9.0 item 11): an ekey other than 0, or a %NOCHECK bulk load, wrote it before 4.9.0.
+	// is a duplicate (4.9.0 item 11): an ekey other than 0, or a %NOCHECK bulk load, wrote it before 4.9.0. The rows
+	// are read from the data map (%IGNOREINDEX *): of two rows a %NOCHECK load gave one unique key, a query through
+	// the indexes answered one on a tuned namespace (IRIS 2026.3), and the pair went unreported.
 	Kill tRow
 	Set tSqlEdges = 0, tTriples = 0, tDuplicates = 0
 	&sql(DECLARE ivgEdges CURSOR FOR
 		SELECT s, p, o_id INTO :tS, :tP, :tO
-		FROM Graph_KG.rdf_edges
+		FROM %IGNOREINDEX * Graph_KG.rdf_edges
 		WHERE COALESCE(graph_id, '') = COALESCE(:pGraph, ''))
 	&sql(OPEN ivgEdges)
 	If SQLCODE < 0 { $$$ThrowStatus($$$ERROR($$$GeneralError, "VerifyGraph: cursor ivgEdges failed with SQLCODE "_SQLCODE_" "_$Get(%msg))) }
