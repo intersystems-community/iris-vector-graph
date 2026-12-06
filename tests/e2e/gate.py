@@ -136,6 +136,10 @@ GROUPS: Dict[str, Group] = {
     # 4.8.0: setup with no embedding_dimension keeps the width (tests/e2e/test_480_setup_keeps_width_e2e.py, which
     # makes and drops its namespace)
     "llx480w": Group("IVG_NS_IVG470LXW", "LXW", "name"),
+    # 4.9.0 item 4: the embedding width per graph (tests/e2e/test_490_width_per_graph_e2e.py and its 4.8.0 upgrade
+    # case, test_490_width_per_graph_upgrade_e2e.py; each makes and drops its namespace)
+    "wpg490": Group("IVG_NS_IVG470WPG", "WPG", "name"),
+    "wpu490": Group("IVG_NS_IVG470WPU", "WPU", "name"),
     # 4.8.0: the cost of an implicit endpoint's id row on the first load in a new namespace
     # (tests/e2e/test_480_bulk_ingest_endpoint_id_cost_e2e.py, which makes and drops its namespace)
     "thr480": Group("IVG_NS_IVG470THR", "THR", "name"),
