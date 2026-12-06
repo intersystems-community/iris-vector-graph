@@ -20,23 +20,24 @@ def _sql(query, params=None):
 
 def test_480_m19_a_variable_start_with_an_open_end_reads_to_the_end_of_the_list():
     sql = _sql("WITH [1, 2, 3] AS l, 1 AS i RETURN l[i..] AS r")
-    # openCypher indexes from 0; the rows are numbered from 1, so the slice starts after row i and runs to the length
-    assert "rn > (Stage1.i) AND rn <= (Graph_KG.JSON_ARRAYLENGTH(Stage1.l))" in sql, sql
+    # openCypher indexes from 0; the rows are numbered from 1, so the slice starts after row i (counted from the end
+    # when i is negative, slen being the list's length) and runs to the end of the list
+    assert "WHERE rn > CASE WHEN (Stage1.i) < 0 THEN slen + (Stage1.i) ELSE (Stage1.i) END)" in sql, sql
 
 
 def test_480_m19_two_variable_bounds():
     sql = _sql("WITH [1, 2, 3] AS l, 1 AS i, 2 AS j RETURN l[i..j] AS r")
-    assert "rn > (Stage1.i) AND rn <= (Stage1.j)" in sql, sql
+    assert "rn > CASE WHEN (Stage1.i) < 0 THEN slen + (Stage1.i) ELSE (Stage1.i) END AND rn <= CASE WHEN (Stage1.j) < 0 THEN slen + (Stage1.j) ELSE (Stage1.j) END" in sql, sql
 
 
 def test_480_m19_a_variable_start_and_a_function_end_with_spaces_round_the_dots():
     sql = _sql("WITH [1, 2, 3] AS l, 1 AS i RETURN l[i .. size(l)] AS r")
-    assert "rn > (Stage1.i) AND rn <= (Graph_KG.JSON_ARRAYLENGTH(Stage1.l))" in sql, sql
+    assert "rn > CASE WHEN (Stage1.i) < 0 THEN slen + (Stage1.i) ELSE (Stage1.i) END AND rn <= CASE WHEN (Graph_KG.JSON_ARRAYLENGTH(Stage1.l)) < 0 THEN slen + (Graph_KG.JSON_ARRAYLENGTH(Stage1.l)) ELSE (Graph_KG.JSON_ARRAYLENGTH(Stage1.l)) END" in sql, sql
 
 
 def test_480_m19_a_variable_start_and_a_literal_end():
     sql = _sql("WITH [1, 2, 3] AS l, 1 AS i RETURN l[i..2] AS r")
-    assert "rn > (Stage1.i) AND rn <= (2)" in sql, sql
+    assert "rn > CASE WHEN (Stage1.i) < 0 THEN slen + (Stage1.i) ELSE (Stage1.i) END AND rn <= 2)" in sql, sql
 
 
 def test_480_m19_a_function_call_start_is_not_a_property_access_either():
