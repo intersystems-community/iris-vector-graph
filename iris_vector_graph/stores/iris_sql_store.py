@@ -2984,8 +2984,9 @@ class IRISGraphStore:
         graph: Optional[str] = None,
     ) -> IVGResult:
         # A failed call raises (4.6.0; it answered 0.0, logged at WARNING). GetAggregate answers "" for an empty
-        # window's min, max or avg and for an unknown metric: that is 0.0, as get_temporal_aggregate documents.
-        val = str(self._call_classmethod(
+        # window's min, max or avg and for an unknown metric: that is 0.0, as get_temporal_aggregate documents. The
+        # Native API can hand that "" back as None, which str() made "None" and float() refused (4.9.0).
+        val = self._call_classmethod(
             "Graph.KG.TemporalIndex",
             "GetAggregate",
             validate_graph_name(graph),
@@ -2994,8 +2995,9 @@ class IRISGraphStore:
             metric,
             str(ts_start),
             str(ts_end),
-        ))
-        return IVGResult(columns=["value"], rows=[[float(val) if val else 0.0]])
+        )
+        text = "" if val is None else str(val)
+        return IVGResult(columns=["value"], rows=[[float(text) if text else 0.0]])
 
     # ── Lifecycle ─────────────────────────────────────────────────────────────
 

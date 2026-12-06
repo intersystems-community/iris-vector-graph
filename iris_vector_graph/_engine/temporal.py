@@ -987,10 +987,10 @@ class TemporalMixin:
         result = self._store.get_temporal_aggregate(
             source, predicate, metric, ts_start, ts_end, graph=graph
         )
-        if result.rows:
-            val = result.rows[0][0]
-            return int(val) if metric == "count" else float(val)
-        return 0 if metric == "count" else None
+        val = result.rows[0][0] if result.rows else None
+        if val is None:  # no row, or a store's empty answer: the documented zero (4.9.0; 4.8.0 answered None)
+            return 0 if metric == "count" else 0.0
+        return int(val) if metric == "count" else float(val)
 
     def get_bucket_groups(
         self,

@@ -10,6 +10,10 @@
   before every bare decimal, inside strings too, so a node stored as `part:.5` came back as `part:0.5` from
   `bm25_search` and `betweenness_centrality_neighborhood`. The repair now changes numbers only, and also mends a
   negative one (`-.5`); both readers share it (`iris_vector_graph/_iris_json.py`). Reported in PR #14.
+- **An aggregate over a temporal window with no edges answers `0` or `0.0`.** `get_temporal_aggregate` documents
+  that answer, but for an empty window's `avg`, `min` or `max` the SQL store raised `ValueError` (the server's
+  empty answer reached it as `None`, read as the text `"None"`), and the engine answered `None` when the store
+  returned no row. Both now answer `0` for `count` and `0.0` for the others. Reported in PR #14.
 
 ### v4.8.0 (2026-12-05)
 
