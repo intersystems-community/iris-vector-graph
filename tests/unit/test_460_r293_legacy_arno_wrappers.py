@@ -310,7 +310,7 @@ def test_setup_and_its_dry_run_report_both(monkeypatch):
     monkeypatch.setattr("iris_vector_graph.schema_name.native_namespace", lambda native: "NS")
     monkeypatch.setattr(IRISGraphEngine, "_iris_obj", lambda self: object(), raising=False)
     monkeypatch.setattr(IRISGraphEngine, "_plan_vector_dimensions", lambda self, cur, dim, rewidth=False, graph=None: None, raising=False)
-    monkeypatch.setattr(IRISGraphEngine, "_initialize_schema", lambda self, deploy, rewidth=False, kept_width=None, graph=None: {"warnings": []},
+    monkeypatch.setattr(IRISGraphEngine, "_initialize_schema", lambda self, deploy, rewidth=False, kept_width=None, graph=None, property_text_index=False: {"warnings": []},
                         raising=False)
     monkeypatch.setattr(IRISGraphEngine, "_refuse_width_change", lambda self, cur, dim, rewidth: None)  # 4.7.0 row 25
     monkeypatch.setattr(IRISGraphEngine, "_plan_setup", lambda self, *a: {})  # R050's plan: not this test's subject
