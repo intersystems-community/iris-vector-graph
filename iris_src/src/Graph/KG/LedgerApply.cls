@@ -1051,6 +1051,17 @@ ClassMethod DeleteRelInternal(pSchema As %String, pSeq As %Integer, pStmt As %St
     Do tPriorObj.%Set("p", pP)
     Do tPriorObj.%Set("quals", {}.%FromJSON(..QualsJson(pQuals)))
     Do tPriorObj.%Set("s", pS)
+    // ^KG's key for the graph the relationship was in, not the default graph's
+    Set tGKey = ##class(Graph.KG.GraphKey).ForIndex(pG)
+    // Without the adjacency functional index this writer keeps ^KG itself, and in a multigraph (spec 234) the entry
+    // to remove is the row's own edge, named by its ekey: read it before the row goes.
+    Set tAdjIndexed = ##class(Graph.KG.Adjacency).Indexed()
+    Set tEkey = 0
+    If ('tAdjIndexed) && ($Get(^IVG.GraphMode(tGKey)) = "multi") {
+        Set tRS = ..Run("SELECT ekey FROM " _ pSchema _ ".rdf_edges WHERE %ID = ?", pEdgeId)
+        If tRS.%SQLCODE < 0 Return "delete relationship failed: its ekey could not be read: " _ tRS.%Message
+        If tRS.%Next() Set tEkey = +tRS.%GetData(1)
+    }
     Set tRS = ..Run("DELETE FROM " _ pSchema _ ".rdf_edges WHERE %ID = ?", pEdgeId)
     If tRS.%SQLCODE < 0 Return "delete relationship failed: " _ tRS.%Message
     // the tuple index names one live statement of the tuple: leave it when it names another one, and when it named
@@ -1060,13 +1071,14 @@ ClassMethod DeleteRelInternal(pSchema As %String, pSeq As %Integer, pStmt As %St
     Set tRow = $Get(^IVG.Ledger("stmt", pStmt), "")
     If tRow '= "" Set ^IVG.Ledger("stmt", pStmt) = $ListBuild($ListGet(tRow, 1), $ListGet(tRow, 2), $ListGet(tRow, 3), $ListGet(tRow, 4), $ListGet(tRow, 5), pSeq)
     If tIndexed Do ..RepointTuple(pSchema, pS, pP, pO, pG)
-    // Adjacency: the functional index (when compiled) already removed the entries.
-    //
-    // The graph the relationship was in, not the default one. Hardcoding 0 left a
-    // named graph still answering traversals for a deleted relationship, and
-    // deleted the default graph's entry for the same triple along with its counters.
-    Set tGKey = ##class(Graph.KG.GraphKey).ForIndex(pG)
-    If $Data(^KG("out", tGKey, pS, pP, pO)) Do ##class(Graph.KG.Adjacency).Remove(tGKey, pS, pP, pO)
+    // Adjacency. With the functional index (spec 252) the row DELETE above already changed ^KG and ^NKG; in a
+    // multigraph it took this edge's entry and left the triple to the parallel edges still live, so ^KG still holding
+    // the triple here means another edge holds it, and it stays. Without the index the entry goes here, as the index
+    // would remove it: by the row's ekey in a multigraph.
+    If ('tAdjIndexed) && $Data(^KG("out", tGKey, pS, pP, pO)) {
+        Set tSC = ##class(Graph.KG.Adjacency).RowRemove(pG, pS, pP, pO, tEkey)
+        If $$$ISERR(tSC) Return "delete relationship failed: adjacency: " _ $System.Status.GetErrorText(tSC)
+    }
     // spec 265: what could not be read about the relationship's qualifiers goes with it. pMark: the relationship is
     // not deleted but could not be read, and the record says so (prior is what it held).
     Do ..KillRelUnread(pS, pP, pO, pG)
