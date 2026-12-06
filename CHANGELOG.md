@@ -16,6 +16,22 @@
   is every graph, as in 4.8.0; a shape registered without them keeps the digest 4.8.0 recorded (Known issues, "By
   default the SHACL class hierarchy is read from every graph").
 
+**Added: an edge write updates the edge that is there, and `bulk_create_edges` stores properties**
+
+- **`create_edge(..., on_exists="merge" | "replace")` and `bulk_create_edges(..., on_exists=...)`.** `create_edge`
+  left an edge that was there as it was, so a graph store could not upsert a relation's properties. With `"merge"`
+  the given `qualifiers` and `weight` go over the edge's own and the others stay (Cypher's `SET r += {...}`); with
+  `"replace"` they are its only properties (`SET r = {...}`). The update writes the row's `qualifiers` in the call's
+  transaction, and the Adjacency Index takes the new `^KG` weight from it there. The edge updated is the triple's row
+  in the call's graph at edge key 0, the row `create_edge` writes: in multigraph mode the parallel edges a Cypher
+  `CREATE` added keep theirs. The default, `"skip"`, leaves the edge as before, and `create_edge` still answers
+  `False` for an edge that was there. Found by a LlamaIndex property graph store built on IVG.
+- **`bulk_create_edges` stores each edge's `weight` and `qualifiers`.** It refused both keys (`ValueError`); they are
+  now stored as `create_edge` stores them, in the batch's one transaction, so a failure part-way through leaves none
+  of the batch. Qualifiers that are not a dict, a weight that is not a finite number, and any key outside
+  `source_id`, `predicate`, `target_id`, `graph`, `weight` and `qualifiers` raise `ValueError` before anything is
+  written. A batch without properties and with the default `on_exists` takes the same statements as before.
+
 **Fixed**
 
 - **BM25 search and neighbourhood betweenness answer node ids as stored.** Reading the server's JSON put a `0`

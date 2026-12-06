@@ -63,11 +63,13 @@ def test_session_add_edges_refuses_an_unknown_shape_and_writes_nothing(g):
     assert r.rows == [[0]]
 
 
-def test_bulk_create_edges_refuses_a_weight_it_would_drop(g):
+def test_bulk_create_edges_refuses_a_key_it_would_drop(g):
+    """4.9.0: ``weight`` and ``qualifiers`` are stored (tests/e2e/test_490_edge_update_e2e.py); another key is not."""
     e, ids = g
-    with pytest.raises(ValueError, match="'weight'"):
+    with pytest.raises(ValueError, match="'props'"):
         e.bulk_create_edges(
-            [{"source_id": ids["cat"], "predicate": "R213", "target_id": ids["co"], "weight": 5.0}], auto_sync=False
+            [{"source_id": ids["cat"], "predicate": "R213", "target_id": ids["co"], "props": {"w": 5.0}}],
+            auto_sync=False,
         )
     r = e.execute_cypher("MATCH (a {node_id: $c})-[r:R213]->() RETURN count(r)", {"c": ids["cat"]})
     assert r.rows == [[0]]

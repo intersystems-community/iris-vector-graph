@@ -610,6 +610,14 @@ engine.execute_cypher(
 # → [[2022]]
 ```
 
+From Python, `create_edge` and `bulk_create_edges` update an edge's properties when you pass `on_exists` (4.9.0).
+`on_exists="merge"` writes the given `qualifiers` and `weight` over the edge's own and keeps the others, as Cypher's
+`SET r += {...}` does; `"replace"` makes them its only properties, as `SET r = {...}` does. The default, `"skip"`,
+leaves an edge that is there as it is. Each edge given to `bulk_create_edges` may carry `weight` and `qualifiers`
+keys, and the batch is one transaction: a failure part-way through leaves none of it. In a multigraph (section 4,
+"Parallel edges") the edge updated is the triple's edge at key 0, the one `create_edge` writes; the parallel edges a
+Cypher `CREATE` added keep their properties.
+
 A relationship property comes back with its type: `2019` is an integer, as it was written. A node property comes back
 with the type it is stored with: a Cypher `CREATE` or `SET` stores a number as a number, and so, from 4.6.4, do
 `create_node`, `bulk_create_nodes`, `store_node` and the other Python writers, so `{"age": 34}` reads back as 34. A

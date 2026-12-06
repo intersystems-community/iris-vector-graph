@@ -406,10 +406,11 @@ def bulk_create_edges(
     graph: Optional[str] = None,
     auto_sync: bool = True,
     auto_rebuild_kg: bool = None,
+    on_exists: str = 'skip',
 ) -> int
 ```
 
-Insert many edges, each a dict with `source_id`, `predicate`, `target_id` and optionally `graph`. Another shape raises `ValueError` before anything is written.
+Insert many edges, each a dict with `source_id`, `predicate`, `target_id` and optionally `graph`, `weight` and `qualifiers`. Another shape raises `ValueError` before anything is written.
 
 #### `bulk_create_nodes`
 
@@ -489,10 +490,11 @@ def create_edge(
     weight: Optional[float] = None,
     qualifiers: Dict[str, Any] = None,
     graph: Optional[str] = None,
+    on_exists: str = 'skip',
 ) -> bool
 ```
 
-Create an edge in the knowledge graph.
+Create an edge in the knowledge graph, or (`on_exists`) update the one that is there.
 
 #### `create_node`
 
