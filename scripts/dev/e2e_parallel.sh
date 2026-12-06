@@ -9,6 +9,7 @@
 #   --dist loadgroup        the only mode that keeps a file, a gate group, the FHIR namespace and the container-wide
 #                           files each on one worker (the controller refuses any other)
 #   IVG_GATE=1              a skip that gate_skips.txt does not allow fails, as in a release run
+#   IVG_GATE_PARALLEL=1     the throughput floors skip (gate_skips.txt allows it): the workers share one instance
 #
 #   --crosstype-shards K    (default $IVG_E2E_CROSSTYPE_SHARDS or 4; 0 = off) test_460_r308_crosstype_e2e.py is six
 #                           tests that each loop a family of 47 to 962 cases with a plan purge before every one, and xdist cannot
@@ -49,6 +50,9 @@ fi
 
 export IVG_XDIST_NAMESPACES=1
 export IVG_GATE=${IVG_GATE:-1}
+# The workers share one instance: the throughput floors (test_stress_ingest, test_480_bulk_ingest_endpoint_id_cost)
+# skip, as tests/e2e/gate_skips.txt allows for a parallel gate; their loads still run and must succeed.
+export IVG_GATE_PARALLEL=${IVG_GATE_PARALLEL:-1}
 # a path given (tests/e2e/test_x.py ...) narrows the run; none: the whole tests/e2e tree
 target=(tests/e2e)
 named=0
@@ -85,7 +89,7 @@ cmd=("$py" -m pytest ${target[@]+"${target[@]}"} -n "$n" --dist loadgroup ${extr
 sharded=("$here/crosstype_sharded.sh" -n "$shards")
 
 if [ "${IVG_E2E_DRY_RUN:-0}" = 1 ]; then
-  [ $xdist_needed -eq 1 ] && echo "IVG_XDIST_NAMESPACES=1 IVG_GATE=$IVG_GATE ${cmd[*]}"
+  [ $xdist_needed -eq 1 ] && echo "IVG_XDIST_NAMESPACES=1 IVG_GATE=$IVG_GATE IVG_GATE_PARALLEL=$IVG_GATE_PARALLEL ${cmd[*]}"
   [ $slices -eq 1 ] && echo "${sharded[*]}"
   exit 0
 fi

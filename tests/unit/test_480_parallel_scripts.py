@@ -35,6 +35,21 @@ def test_it_turns_on_per_worker_namespaces_loadgroup_and_gate_mode():
     assert "tests/e2e" in out
 
 
+def test_it_marks_the_run_parallel_so_the_throughput_floors_skip_as_gate_skips_allows():
+    """The workers share one instance, so a wall-clock rate says nothing about IVG there. IVG_GATE_PARALLEL=1 is what
+    test_stress_ingest and test_480_bulk_ingest_endpoint_id_cost read, and tests/e2e/gate_skips.txt allows their
+    skip; a caller's own value is kept."""
+    assert "IVG_GATE_PARALLEL=1" in _run().stdout
+    assert "IVG_GATE_PARALLEL=0" in _run(env={"IVG_GATE_PARALLEL": "0"}).stdout
+    skips = (REPO / "tests" / "e2e" / "gate_skips.txt").read_text()
+    for test in ("test_stress_ingest.py::TestBulkIngestEdges::test_bulk_ingest_throughput_10k",
+                 "test_480_bulk_ingest_endpoint_id_cost_e2e.py::test_*"):
+        line = next(ln for ln in skips.splitlines() if test in ln)
+        assert "throughput bound not checked under the parallel gate" in line
+        reader = (REPO / "tests" / "e2e" / test.split("::")[0]).read_text()
+        assert 'os.environ.get("IVG_GATE_PARALLEL") == "1"' in reader
+
+
 def test_the_default_is_a_stated_number_of_workers():
     out = _run().stdout
     assert " -n 4 " in out + " "
