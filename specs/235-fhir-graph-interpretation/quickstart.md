@@ -74,13 +74,13 @@ benches back to back, since the machine's load moves a Rebuild by 2x.
 
 ```bash
 SHA=2d92da2dbea89f26645c965ed6556d6931d0cb19
-mkdir -p ~/.cache/ivg-235/py_2d92da2
-git archive $SHA iris_vector_graph | tar -x -C ~/.cache/ivg-235/py_2d92da2
+mkdir -p <bench-dir>/235/py_2d92da2
+git archive $SHA iris_vector_graph | tar -x -C <bench-dir>/235/py_2d92da2
 
 # 4.1.0 classes, then the baseline bench
 .venv/bin/python -c "import iris; from tests.e2e.test_235_reinterpret_e2e import _deploy_from, _archive_410; \
   _deploy_from(iris.connect('localhost', 31972, 'IVGFHIR', '_SYSTEM', 'SYS'), _archive_410())"
-.venv/bin/python -m scripts.fhir.bench_235 --label baseline --repo ~/.cache/ivg-235/py_2d92da2 \
+.venv/bin/python -m scripts.fhir.bench_235 --label baseline --repo <bench-dir>/235/py_2d92da2 \
   --commit $SHA --set scale --out /tmp/base_scale.json
 
 # current classes, then the current bench

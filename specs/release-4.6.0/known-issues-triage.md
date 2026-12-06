@@ -7,7 +7,7 @@ against the code on branch `460-kitriage` (= `09c2adb8`). Input for R027.
 
 ## How this was checked
 
-- Python: `/Users/tdyar/ws/iris-vector-graph/.venv/bin/python` with `PYTHONPATH=<worktree>` (`iris_vector_graph.__file__`
+- Python: `.venv/bin/python` with `PYTHONPATH=<worktree>` (`iris_vector_graph.__file__`
   checked to be the worktree's). Driver `intersystems-irispython` 5.4.0.
 - IRIS: `ivg-iris-enterprise` (irishealth 2026.3.0AI.113.0), port 31972, namespace `IVG460KI` only, `IVG_NAMESPACE=IVG460KI`
   on every run. Engine built as `IRISGraphEngine(conn, namespace="IVG460KI", embedding_dimension=8)` then
@@ -153,7 +153,7 @@ against the code on branch `460-kitriage` (= `09c2adb8`). Input for R027.
 
 - **Verdict:** fixed in 4.0.0. `tests/python/conftest.py` exists. Not rerun.
 
-### 20. L358 `### The quickstart claims host port 1972, which belongs to opsreview-iris`
+### 20. L358 `### The quickstart claims host port 1972, which belongs to ConsumerA-iris`
 
 - **Verdict:** open (internal: a conflict in this workspace only).
 - **Evidence:** `docker-compose.yml:20` publishes `"1972:1972"`. For a user, 1972 is IRIS's standard port, so this is no

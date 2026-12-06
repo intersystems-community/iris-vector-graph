@@ -49,13 +49,13 @@ Or via devtester CLI:
 idt deploy iris_src/src/Graph/KG/TemporalIndex.cls
 ```
 
-## Verify SC-006 (opsreview zero direct ^KG after migration)
+## Verify SC-006 (ConsumerA zero direct ^KG after migration)
 
 ```bash
-grep -rn '\\^KG' ~/ws/opsreview/iris/src/OpsReview/Monitor/
+grep -rn '\\^KG' <ConsumerA-repo>/iris/src/ConsumerA/Monitor/
 ```
 
-Expected output after opsreview migration: empty (or only OpsReview-owned globals like `^OpsReview.*`).
+Expected output after ConsumerA migration: empty (or only ConsumerA-owned globals like `^ConsumerA.*`).
 
 ## Integration test scenario outline
 

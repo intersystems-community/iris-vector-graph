@@ -5,15 +5,15 @@
 **Feature Branch**: not created (draft)
 **Created**: 2026-10-22
 **Status**: Draft, decisions recorded
-**Input**: opsreview's request 3 of 5 (agent bus, 2026-10-20; priorities restated 2026-10-22 on Tom's go-ahead). opsreview's
-tenant erasure (opsreview spec 055, `research.md` "Gap found 2026-10-12") has to report `^IVG.Ledger("rec")` and
+**Input**: ConsumerA's request 3 of 5 (internal bus, 2026-10-20; priorities restated 2026-10-22 on Tom's go-ahead). ConsumerA's
+tenant erasure (ConsumerA spec 055, `research.md` "Gap found 2026-10-12") has to report `^IVG.Ledger("rec")` and
 `Graph_KG.ledger_revisions` as outside its reach. `Graph.KG.Eraser` removes a graph's live content and its live
 statement and tuple indexes, but leaves the operation records by design (ADR-0004), so the erased tenant's node ids,
-property values and commit messages can still be read, and replayed, from the history. opsreview asked for "a ledger
+property values and commit messages can still be read, and replayed, from the history. ConsumerA asked for "a ledger
 operation that redacts or removes a Tenant's revisions and keeps the chain verifiable (a tombstoned revision with its
 hash kept)".
 
-Context that changed the priority: opsreview now keeps its Event Store in a flat SQL table (its ADR 0006 / spec 056).
+Context that changed the priority: ConsumerA now keeps its Event Store in a flat SQL table (its ADR 0006 / spec 056).
 IVG becomes a derived, rebuildable correlation index with one named graph per tenant. Tenant erasure is then
 `EraseGraph` plus this redaction.
 
@@ -33,7 +33,7 @@ and ADR-0004. These are claims to prove with the first tests:
   rebuilds `g`'s content, so whether `verify()` still reports `equal` after an erase is a claim to test first. ADR-0004
   says "no live statement outlives its content", not "replay equals live".
 - **Other copies**: `export.py` writes records out, and journals and backups hold them. Those are out of reach here,
-  as opsreview's receipt already says for backups.
+  as ConsumerA's receipt already says for backups.
 
 ## User Scenarios & Testing
 
@@ -43,7 +43,7 @@ An operator erases a tenant (`EraseGraph(tenantGraph)`) and then redacts the ten
 record, revision field or index reachable through IVG holds the tenant's entity ids, attribute values or messages. A
 redaction receipt says what was redacted, from which revisions, and what stayed out of reach.
 
-**Why this priority**: it is what opsreview's spec 055 receipt cannot claim today, and it is the whole of the request.
+**Why this priority**: it is what ConsumerA's spec 055 receipt cannot claim today, and it is the whole of the request.
 
 **Independent Test**: commit revisions for two tenant graphs (`t1`, `t2`) and one revision that touches both. Erase and
 redact `t1`. Search every ledger global, every `ledger_*` table and every reader (`history`, `records`, `export`,
@@ -96,7 +96,7 @@ before/after snapshot.
 
 ### Edge Cases
 
-- A tenant in the default graph (opsreview's spec 042 revision store wrote `Revision:<tenant>|...` nodes there): redact
+- A tenant in the default graph (ConsumerA's spec 042 revision store wrote `Revision:<tenant>|...` nodes there): redact
   by entity-id prefix within a graph as well as by graph. Prefixes must not over-match (`acme` versus `acme-health`), so
   a prefix is matched with its separator.
 - A statement created in `t1` and deleted later: both its create and delete records are redacted. `stmt` entries for
@@ -133,7 +133,7 @@ before/after snapshot.
 
 - **Tombstone**: a record replaced by redaction: `$LB("redacted", digest, flags)` in the original `(seq, ordinal)`.
 - **Redaction**: one run of FR-001 over a target (graph, optional prefix), with its receipt and audit entry.
-- **Receipt**: the counts and reach statement of FR-008, in the shape of opsreview's erasure receipt.
+- **Receipt**: the counts and reach statement of FR-008, in the shape of ConsumerA's erasure receipt.
 
 ## Success Criteria
 

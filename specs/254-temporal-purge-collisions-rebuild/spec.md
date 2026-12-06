@@ -5,10 +5,10 @@
 **Feature Branch**: not created (draft)
 **Created**: 2026-10-21 (rescoped 2026-10-22)
 **Status**: Draft, decisions recorded
-**Input**: opsreview's Event Store evaluation (2026-10-20, opsreview
-`docs/wayfinder/mvp-gaps-se-and-mso/research/event-store-flat-sql-vs-ivg.md` § 5.2), request 1 of 5 on the agent bus.
+**Input**: ConsumerA's Event Store evaluation (2026-10-20, ConsumerA
+its event-store evaluation § 5.2), request 1 of 5 on the internal bus.
 Rescoped on Tom's decision of 2026-10-22: an event id is not a graph construct and is not built into every IVG graph.
-opsreview makes each action, configuration change and Finding its own node, with an id derived from its `event_id`, so
+ConsumerA makes each action, configuration change and Finding its own node, with an id derived from its `event_id`, so
 its temporal edges are `(ts, instance, ACTION_AT, action:<event_id>)`. The target is unique per event, same-millisecond
 events cannot collide, and a replay rewrites the same edge. The bench's merges came from pointing edges at a shared
 target (`sal_lifecycle.deploy`).
@@ -16,7 +16,7 @@ target (`sal_lifecycle.deploy`).
 That design moves three costs onto IVG, and this spec is about them. With one node per event, every event leaves a
 structural row and a `^KG("out")`/`("in")` entry that `PurgeRawBefore` never removes, so adjacency grows without bound
 under retention. A write to coordinates that already hold an edge is silently merged ("insert" mode) and counted twice
-in the aggregates. And opsreview's Enrichment process rebuilds a tenant's graph from its event table and must land the
+in the aggregates. And ConsumerA's Enrichment process rebuilds a tenant's graph from its event table and must land the
 same graph (its acceptance test 5 compares node and edge sets by hash).
 
 ## What the code does today
@@ -44,7 +44,7 @@ as today.
 **Why this priority**: with one node per event, an adjacency entry that outlives retention grows the graph without
 bound, and the store fails over two years even if every read passes.
 
-**Independent Test**: write one-node-per-event edges over 72 hours, purge everything older than 48 hours (opsreview's
+**Independent Test**: write one-node-per-event edges over 72 hours, purge everything older than 48 hours (ConsumerA's
 metric-ingest raw retention), and compare every store with a reference graph that only ever held the last 48 hours,
 aggregates excepted.
 
@@ -81,7 +81,7 @@ calls. Read the window, the aggregates and the attributes.
 A process drops a graph and replays the same writes into it, in batches whose boundaries differ from the original
 run's, or in another order. Every store for the graph is equal to the original's.
 
-**Why this priority**: it is what a derived, rebuildable index rests on, and opsreview's acceptance test 5.
+**Why this priority**: it is what a derived, rebuildable index rests on, and ConsumerA's acceptance test 5.
 
 **Independent Test**: write 100,000 temporal edges (one node per event, plus some colliding writes) in batches of
 1,000; snapshot every store for the graph (canonical, sorted, hashed). Erase the graph, replay in batches of 777, then
@@ -134,9 +134,9 @@ the leftover adjacency.
 - **SC-001**: After a 48-hour raw purge of a 72-hour one-node-per-event load, the structural rows and adjacency hold
   nothing from the purged 24 hours.
 - **SC-002**: The rebuild hashes are equal in every batch size and order the test uses.
-- **SC-003**: Bulk ingest rate and journal bytes per edge within 15% of today's on the same box (opsreview bench:
+- **SC-003**: Bulk ingest rate and journal bytes per edge within 15% of today's on the same box (ConsumerA bench:
   29.5–33.2 k ev/s at 80 tenants; 2.25–2.28 kB per event).
-- **SC-004**: `PurgeRawBefore` over a day of opsreview's load costs at most 2× today's (it now also checks each purged
+- **SC-004**: `PurgeRawBefore` over a day of ConsumerA's load costs at most 2× today's (it now also checks each purged
   `(s, p, o)` for surviving timestamps).
 
 ## Decisions (Tom, 2026-10-22)
@@ -154,6 +154,6 @@ the leftover adjacency.
   3 and 4). Moved out: an event id is not a graph construct. The general concept is edge identity: parallel edges, a
   multigraph edge key. If IVG takes it up, Tom's preferred design is a generic optional edge key as a real level in the
   temporal store, with a one-time migration, not a side store.
-- opsreview's other requests: the window reader with payloads (spec 255), ledger redaction (spec 256), a tenant-scoped
-  temporal erase in a shared graph (request 2, lower now that opsreview keeps one graph per tenant), and the journal and
+- ConsumerA's other requests: the window reader with payloads (spec 255), ledger redaction (spec 256), a tenant-scoped
+  temporal erase in a shared graph (request 2, lower now that ConsumerA keeps one graph per tenant), and the journal and
   write stalls (request 5, diagnosis first).

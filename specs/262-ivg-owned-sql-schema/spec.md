@@ -15,7 +15,7 @@ to every namespace. An IRIS operator cannot tell IVG's objects from the applicat
 
 ## Background
 
-Found by a newcomer walkthrough of 4.5.1 (an IRIS expert following the docs, `~/.cache/ivg-bench/novice/REPORT.md`):
+Found by a newcomer walkthrough of 4.5.1 (an IRIS expert following the docs, `<bench-dir>/novice/REPORT.md`):
 the docs never say where IVG's objects go, `SQLUser` gains generic names that can collide with an application's
 functions, and `SQLUser.nodes` (`SELECT node_id, created_at`) leaves out `graph_id`, so a reader of it sees every
 graph's nodes with no way to tell them apart.
@@ -179,7 +179,7 @@ manifest exists.
 
 ### User Story 6 - A project that vendors IVG keeps working (Priority: P3)
 
-opsreview copies IVG's whole `iris_src/src` into its repository each release, with local fixes, and keeps its own
+ConsumerA copies IVG's whole `iris_src/src` into its repository each release, with local fixes, and keeps its own
 `User.*` classes that define `SQLUser` functions. Re-vendoring 4.6.0 works on a namespace that still holds those, and
 the 4.6.0 migration notes say what moved.
 
@@ -193,8 +193,8 @@ the 4.6.0 migration notes say what moved.
    hand-made class is unchanged.
 2. **Given** the 4.6.0 release, **When** a consumer reads the migration notes, **Then** they list every moved, renamed
    and retired object, `remove_legacy_objects`, and that a namespace that stays on `Graph_KG` needs no SQL changes.
-3. **Given** 4.6.0 is published, **When** the release is complete, **Then** opsreview has been sent an agent-bus message
-   pointing to the notes (no edits in opsreview).
+3. **Given** 4.6.0 is published, **When** the release is complete, **Then** ConsumerA has been sent an internal bus message
+   pointing to the notes (no edits in ConsumerA).
 
 ### Edge Cases
 
@@ -331,7 +331,7 @@ the 4.6.0 migration notes say what moved.
 - "Every write, delete and read path" is the list the existing graph-scope tests enumerate; the plan reuses it.
 - An application's own SQL that calls IVG's functions by an unqualified name keeps resolving to the legacy `SQLUser`
   copies until they are removed; after removal it must name the IVG Schema. The migration notes say so.
-- hipporag2-pipeline and other consumers are informed through the release notes and, for opsreview, the agent bus; IVG
+- hipporag2-pipeline and other consumers are informed through the release notes and, for ConsumerA, the internal bus; IVG
   edits no other repository.
 - 5.0 removes the legacy objects on upgrade; that is out of scope here.
 - Renaming a namespace's IVG Schema after it is recorded is out of scope for 4.6.0. The mixed-namespace error (FR-009) and ADMIN_GUIDE give the manual route: record one schema with `schema_prefix=`, then move or drop the other schema's IVG tables with the SQL the migration notes supply (linked from ADMIN_GUIDE); a test runs that SQL on a mixed namespace and checks the result.

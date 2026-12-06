@@ -400,7 +400,7 @@ Line numbers are for `iris_src/src/Graph/KG/FHIRGraph.cls` unless another file i
   - It writes JSON.
   - The **baseline** run uses a `git archive` of the 4.1.0 commit, deployed into `IVGFHIR` over TCP (`tcp-deploy`). The commit is the release tag once cut. Until then it is `main` after the 233 merge, and the sha is recorded.
   - The 4.2 run follows back to back on the same container. The script exits non-zero on sync > +15%, group-by > +20%, or reports ≥ 2 s.
-  - The ~100-patient set is generated into `~/.cache/ivg-235/synthea-100` with `-p 100`, not vendored, and is loaded under its own prefix by the same script.
+  - The ~100-patient set is generated into `<bench-dir>/235/synthea-100` with `-p 100`, not vendored, and is loaded under its own prefix by the same script.
   - `specs/235-fhir-graph-interpretation/baseline.json` holds both runs. `docs/FHIR_GRAPH.md` records the medians, and a docs-parity unit test checks them against `baseline.json`.
   - The E2E suite also asserts SC-007 (< 2 s) on the fixture.
 - **Rationale**: a relative budget needs both sides measured on one machine, one container and one dataset.

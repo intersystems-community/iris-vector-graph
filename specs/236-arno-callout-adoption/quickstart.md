@@ -21,7 +21,7 @@ pytest tests/integration/test_236_capabilities.py \
 
 # 3. install the pinned library build (sha256 checked), deploy to USER, run the gate
 scripts/enterprise-container.sh install-arno \
-    ~/ws/arno/target-linux/release-1.1.0/libarno_callout-1.1.0-linux-arm64.so
+    ../arno/target-linux/release-1.1.0/libarno_callout-1.1.0-linux-arm64.so
 scripts/enterprise-container.sh tcp-deploy
 IVG_REQUIRE_ARNO=1 python scripts/arno_reader_gate.py             # report only
 IVG_REQUIRE_ARNO=1 python scripts/arno_reader_gate.py --write-proof

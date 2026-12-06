@@ -10,7 +10,7 @@ Labels: VERIFIED = measured or read in code; UNVERIFIED = inference.
 
 - Branch `236-arno-callout-adoption`; `ivg-iris-enterprise` Up (healthy), `arno rust_callout: True`, `arno bfs: True`.
 - Loaded library: `docker/enterprise/libarno_callout.so` sha256 `35ea20aebe4a54c599073ad2c6c8bf321afda9eb7c8ff33248e29b0a17af96d4` (the old 1.0.0 build, not 1.1.0). `/tmp/libarno_callout.so` in the container has the same sha.
-- 1.1.0 arm64 build on disk: `~/ws/arno/target-linux/release-1.1.0/libarno_callout-1.1.0-linux-arm64.so` sha256 `da28ca7184e2d33a68af86a5f875cca32293a021dbf5388d776f03c9c299ab03` (matches the pinned value).
+- 1.1.0 arm64 build on disk: `../arno/target-linux/release-1.1.0/libarno_callout-1.1.0-linux-arm64.so` sha256 `da28ca7184e2d33a68af86a5f875cca32293a021dbf5388d776f03c9c299ab03` (matches the pinned value).
 - `USER` contents: `nodes`, `rdf_edges`, `rdf_labels`, `rdf_props` all 0 rows (same as the 2026-10-03 baseline; Tom confirmed USER is test-only).
 
 ## R1. How does ivg read the library's capability report?

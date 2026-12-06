@@ -9,7 +9,7 @@ task records its red run (the failing assertion on the pre-task code) in the com
 
 **Environment for every live task**: `IVG_TEST_CONTAINER=ivg-iris-enterprise IVG_PORT=31972 IVG_ARNO_PORT=31972
 IVG_NAMESPACE=IVGFIX IVG_SECONDARY_NAMESPACE=IVGSEC PYTHONPATH=<worktree>`, Python
-`/Users/tdyar/ws/iris-vector-graph/.venv/bin/python`. Scratch namespaces for this spec: `IVG262ALT` (IVG Schema
+`.venv/bin/python`. Scratch namespaces for this spec: `IVG262ALT` (IVG Schema
 `IVGALT`), `IVG262UPG` (upgrade fixtures), `IVG262BASE` (speed-gate baseline). Never use another project's container.
 
 ## Format: `[ID] [P?] [Story] Description`
@@ -25,7 +25,7 @@ IVG_NAMESPACE=IVGFIX IVG_SECONDARY_NAMESPACE=IVGSEC PYTHONPATH=<worktree>`, Pyth
 
 - [x] T001 Create scratch namespaces `IVG262ALT`, `IVG262UPG`, `IVG262BASE` on `ivg-iris-enterprise` with their own databases (in `%SYS`: `Config.Databases.Create` and `SYS.Database.CreateDatabase` for `/usr/irissys/mgr/<ns>/`, `Config.Namespaces.Create` with that database for globals and routines, then `IVG_NAMESPACE=<NS> IVG_PORT=31972 scripts/enterprise-container.sh tcp-deploy`), via a script `scripts/dev/make_scratch_namespace.py <NS>` that is idempotent and refuses any name outside `IVG262*`
   T068 C17: the script accepts `IVG460*` scratch names too (`ALLOWED`, scripts/dev/make_scratch_namespace.py:28).
-- [x] T002 Write `scripts/fixtures/build_release_namespace.py <tag> <NS>`: checks out `<tag>` into `~/.cache/ivg-bench/releases/<tag>` (git worktree), and with `PYTHONPATH` on that worktree runs its `initialize_schema()` in `<NS>` and seeds the graph from `tests/e2e/fixtures/old_releases.py`'s seed; prints what it created. Used by every upgrade fixture (US2, US4, US6 and the speed gate)
+- [x] T002 Write `scripts/fixtures/build_release_namespace.py <tag> <NS>`: checks out `<tag>` into `<bench-dir>/releases/<tag>` (git worktree), and with `PYTHONPATH` on that worktree runs its `initialize_schema()` in `<NS>` and seeds the graph from `tests/e2e/fixtures/old_releases.py`'s seed; prints what it created. Used by every upgrade fixture (US2, US4, US6 and the speed gate)
   T068 C17: the seed is `scripts/fixtures/generate_old_snapshot.py`'s (build_release_namespace.py:15, 162), not `old_releases.py`.
 - [x] T003 [P] Write `scripts/dev/gen_legacy_manifest.py`: reads `iris_vector_graph/schema.py` and `iris_vector_graph/_engine/schema.py` at tags `v4.4.0`…`v4.5.1` (`git show <tag>:<path>`) and emits every `SQLUser` function, procedure and view those releases create, their `User.*` class names (IRIS mapping, research R2), plus `Graph.KG.Benchmark` and `Graph.KG.BenchFormat`, and cross-checks the result against a live namespace built at each tag with T002 (every function, procedure and view in `SQLUser`, every class in `User` and the top-level package that IVG created, including the shipped `User.CypherFn`, `User.funcSTRSPLIT`, `User.funcJSONKEYS`, `User.SQL`, `User.Exec`, `PageRankEmbedded`; research R6), failing on any difference, then emits it as the Python literal for `iris_vector_graph/legacy_manifest.py`
   T068 C12: since R119 the generator reads the tags `v3.2.0`…`v4.5.1` (the 4.4.0 start missed 3.2.0-4.2.3's `Graph.KG.Loader`).
@@ -117,23 +117,23 @@ IVG_NAMESPACE=IVGFIX IVG_SECONDARY_NAMESPACE=IVGSEC PYTHONPATH=<worktree>`, Pyth
 - [x] T031 [P] [US2] Unit test `tests/unit/test_legacy_manifest.py`: `iris_vector_graph/legacy_manifest.py` equals `scripts/dev/gen_legacy_manifest.py`'s output from the tags; contains no pattern entries; includes both benchmark classes
 - [x] T032 [P] [US2] Unit tests `tests/unit/test_remove_legacy_objects.py` (mocked cursor and native): `dry_run=True` issues no DDL; only manifest names are listed; a present `SQLUser.CY_MINE` is never listed
 - [x] T033 [US2] E2E `tests/e2e/test_262_upgrade_451.py` on `IVG262UPG` built from `v4.5.1`: after 4.6.0 `initialize_schema()`, Cypher answers from the IVG Schema, `SELECT SQLUser.STR_SPLIT(...)` and the other legacy calls still answer as before (including on the same connection that just ran the engine's Cypher), one log line names the leftovers
-  Red at `fd3789a9` (release-4.6.0 before spec 262, `~/.cache/ivg-bench/262b-pre`, 2026-11-03): fixture error, `initialize_schema() got an unexpected keyword argument 'dry_run'`.
+  Red at `fd3789a9` (release-4.6.0 before spec 262, `<bench-dir>/262b-pre`, 2026-11-03): fixture error, `initialize_schema() got an unexpected keyword argument 'dry_run'`.
   T068 B8: the one log line naming the leftovers is asserted by the unit test (tests/unit/test_remove_legacy_objects.py:179), not by this E2E file.
 - [x] T034 [US2] Same file: grants. Before upgrade, `CREATE ROLE ivg262_app`, `GRANT EXECUTE` on the 4.5.1 functions Cypher needs, and a user with only that role and `SELECT` on the tables; a Cypher query as that user works before and after the upgrade; `initialize_schema(dry_run=True)` lists each grant it would copy and the snapshot is unchanged
   Before: v4.5.1's own engine (`build_release_namespace.run_cypher`) as `ivg262_appuser` (`SQLUser.CY_CMP`); after: 4.6.0's (`Graph_KG.CY_CMP`, the copied grant). Control user with SELECT alone: a function-free query answers; after the upgrade the CY_CMP query answers too, since R278 gives every holder of SELECT on `rdf_props` EXECUTE on the read path (FR-010b; the test asserts it, :184-196).
-  Red at `fd3789a9` (release-4.6.0 before spec 262, `~/.cache/ivg-bench/262b-pre`, 2026-11-03): fixture error, `initialize_schema() got an unexpected keyword argument 'dry_run'`.
+  Red at `fd3789a9` (release-4.6.0 before spec 262, `<bench-dir>/262b-pre`, 2026-11-03): fixture error, `initialize_schema() got an unexpected keyword argument 'dry_run'`.
 - [x] T035 [US2] Same file: `remove_legacy_objects()` returns exactly the manifest objects present (and an application `SQLUser.CY_MINE` is absent from it); `dry_run=False` removes exactly those; whole-namespace snapshot (`tests/e2e/graph_snapshot.py` plus the routine/class lists) differs only by them
-  Red at `fd3789a9` (release-4.6.0 before spec 262, `~/.cache/ivg-bench/262b-pre`, 2026-11-03): fixture error, `initialize_schema() got an unexpected keyword argument 'dry_run'`.
+  Red at `fd3789a9` (release-4.6.0 before spec 262, `<bench-dir>/262b-pre`, 2026-11-03): fixture error, `initialize_schema() got an unexpected keyword argument 'dry_run'`.
   T068 B6: as built, the comparison is the routine, view and class lists plus one Cypher answer (test_removal_leaves_only_the_applications_objects), not `graph_snapshot`.
 - [x] T036 [US2] Same file, second fixture: a namespace built at `v3.2.0`, upgraded through `v4.5.1` (T002 twice), then to 4.6.0, ends in the same state as T033
   Was `xfail(strict)` (v4.5.1's `upgrade_to_4_0_0` failed on the 3.2.0 seed's cross-graph acme edge, -127 `fk_edges_source`). Now two passing cases, without and with the acme edge (`test_a_320_namespace_upgraded_by_451_then_460_…`, `test_a_320_namespace_with_a_cross_graph_edge_upgraded_by_460_…`; T068 C4).
 - [x] T037 [US2] Same file: a native plan compiled before the upgrade is gone after it (FR-014)
-  Red at `fd3789a9` (release-4.6.0 before spec 262, `~/.cache/ivg-bench/262b-pre`, 2026-11-03): fixture error, `initialize_schema() got an unexpected keyword argument 'dry_run'`.
+  Red at `fd3789a9` (release-4.6.0 before spec 262, `<bench-dir>/262b-pre`, 2026-11-03): fixture error, `initialize_schema() got an unexpected keyword argument 'dry_run'`.
   T068 B1: the fixture compiled no plan (`run_cypher` ran 4.5.1 with native Cypher off), so the test could not fail. It now runs `MATCH (a:Person)-[r:knows]->(b) RETURN b.name` twice through 4.5.1's native executor (Gen mode "sync"), asserts an `IVGC.P*` class exists before the upgrade and none after; with `Gen.DropAll`'s call taken out of setup it fails (2026-11-07).
 - [x] T038 [US2] Same file: an upgrade interrupted after the IVG Schema's functions are created and before the record is written (a raise injected through a test hook `iris_vector_graph._engine.schema._UPGRADE_HOOK`, added in T043) resumes on the next `initialize_schema()` and ends in the same snapshot as an uninterrupted upgrade
-  Red at `fd3789a9` (release-4.6.0 before spec 262, `~/.cache/ivg-bench/262b-pre`, 2026-11-03): `DID NOT RAISE RuntimeError` (no `_UPGRADE_HOOK`).
+  Red at `fd3789a9` (release-4.6.0 before spec 262, `<bench-dir>/262b-pre`, 2026-11-03): `DID NOT RAISE RuntimeError` (no `_UPGRADE_HOOK`).
 - [x] T039 [P] [US2] Integration test `tests/integration/test_grant_copy.py`: at the SQL layer, after `GRANT EXECUTE` on a legacy function to a role, the copy routine grants exactly the `Direct` rows on the replacement and never the `SuperUser` or `Owner Privilege` rows, read through `%Library.SQLCatalogPriv:SQLAllPrivileges` before and after
-  Red at `fd3789a9` (release-4.6.0 before spec 262, `~/.cache/ivg-bench/262b-pre`, 2026-11-03): collection error, `No module named 'iris_vector_graph._engine.legacy'`.
+  Red at `fd3789a9` (release-4.6.0 before spec 262, `<bench-dir>/262b-pre`, 2026-11-03): collection error, `No module named 'iris_vector_graph._engine.legacy'`.
 
 ### Implementation (phase 5)
 
@@ -205,15 +205,15 @@ IVG_NAMESPACE=IVGFIX IVG_SECONDARY_NAMESPACE=IVGSEC PYTHONPATH=<worktree>`, Pyth
 
 ### Tests first (phase 8)
 
-- [x] T058 [US6] E2E `tests/e2e/test_262_vendored.py`: `IVG262UPG` rebuilt at `v4.5.1`, plus a hand-made `User.funcSTRSPLIT` (opsreview's shape) and `SQLUser.CypherFn_IVGREGEXMATCH`; 4.6.0 deploy + `initialize_schema()`; IVG answers known Cypher; the hand-made class is byte-identical (`%Dictionary.ClassDefinition` text compared)
-  Not run red: the pre-262 code (`fd3789a9`) redeployed the shipped `User.funcSTRSPLIT` and `User.CypherFn` over hand-made ones, which is what this guards; at `53dbbf4f` it already passes (phase 3 moved them). Green: 4 passed (definitions compared by an `^oddDEF` subtree digest and `TimeChanged`; answers `a|b`, 11, `opsreview`).
+- [x] T058 [US6] E2E `tests/e2e/test_262_vendored.py`: `IVG262UPG` rebuilt at `v4.5.1`, plus a hand-made `User.funcSTRSPLIT` (ConsumerA's shape) and `SQLUser.CypherFn_IVGREGEXMATCH`; 4.6.0 deploy + `initialize_schema()`; IVG answers known Cypher; the hand-made class is byte-identical (`%Dictionary.ClassDefinition` text compared)
+  Not run red: the pre-262 code (`fd3789a9`) redeployed the shipped `User.funcSTRSPLIT` and `User.CypherFn` over hand-made ones, which is what this guards; at `53dbbf4f` it already passes (phase 3 moved them). Green: 4 passed (definitions compared by an `^oddDEF` subtree digest and `TimeChanged`; answers `a|b`, 11, `ConsumerA`).
 
 ### Implementation (phase 8)
 
 - [x] T059 [US6] `docs/migration/v4.6.0.md` with a "For projects that vendor IVG's sources" section: every moved, renamed and retired object (from the manifest), `remove_legacy_objects`, grants, and "a namespace that stays on `Graph_KG` needs no SQL changes"
   Also: the consolidation route T048 runs, the grants on the four views (no replacement; grant SELECT on the table), and a warning that `remove_legacy_objects()` lists a vendored class that has a 4.5.x name.
   T068 B7/C3: the notes now list `Graph.KG.Loader` among the retired classes, and say only `Graph.KG.SqlProcs` and the two ledger classes compile into the schema's package.
-- [x] T060 [US6] Release-time task (recorded in `PRE_RELEASE_CHECKLIST.md` §9): send opsreview an agent-bus message pointing to the notes; no edits in opsreview (sent 2026-11-07, agent-bus msg:b301244e5e41416d978451a8a1ebe195)
+- [x] T060 [US6] Release-time task (recorded in `PRE_RELEASE_CHECKLIST.md` §9): send ConsumerA an internal bus message pointing to the notes; no edits in ConsumerA (sent 2026-11-07, internal bus msg:b301244e5e41416d978451a8a1ebe195)
 
 **Gate**: T058 green.
 
@@ -226,8 +226,8 @@ IVG_NAMESPACE=IVGFIX IVG_SECONDARY_NAMESPACE=IVGSEC PYTHONPATH=<worktree>`, Pyth
 - [x] T063 ADMIN_GUIDE: "One IVG Schema per namespace" (FR-020), choosing a name, the record, the two errors, the consolidation route T048 tests, `remove_legacy_objects`; README and USER_GUIDE mention `schema_prefix`/`IVG_SCHEMA_PREFIX` once and link there
 - [x] T064 CHANGELOG 4.6.0: spec 262 entries (Changed, with the two approved breaks called out; Added: `IVG_SCHEMA_PREFIX`, `remove_legacy_objects`, `initialize_schema(dry_run=)`, `status().schema`)
 - [x] T065 Full openCypher TCK: `scripts/tck/run_sharded.sh` then `scripts/tck/summarize.py diff` against the current `results.tsv`: 0 regressions, 0 missing (constitution VII); redeploy classes first (memory `tck_sharded_harness_traps`) (final gate `833ba938`/`79468621`: enterprise 2026.3 and Community 2026.1, both drivers, 3895/3896 each, only Temporal2 [6], environment-dependent)
-- [x] T066 Speed gate `scripts/bench/schema_gate.py` (research R8): deploy `a42db224` to `IVG262BASE` (T002 with the commit), the 262 build to `IVGFIX` (`Graph_KG`) and `IVG262ALT` (`IVGALT`); interleaved, ≥5 runs, medians; FR-020a's paths; fails on any path > 5% slower; results under `~/.cache/ivg-bench/spec262/gate/` and summarized in the sign-off (SC-006a) (AWS freeze run on `833ba938`: PASS with the four allowed paths; release plan.md)
-- [x] T067 Full unit suite, full E2E suite, `scripts/ci-parity.sh`, `scripts/quickstart_e2e.py --isolated`, reader gate (`IVG_REQUIRE_ARNO=1 scripts/arno_reader_gate.py --check`, `tests/e2e/test_236_reader_gate.py`), `tests/e2e/test_upgrade_dry_run_2x.py` (dpgenai1 `run_all` on `833ba938` + e2e-4 on `b3755618`, unit/doc-run/quickstart on `1ee67c4b`: no product failure; PRE_RELEASE_CHECKLIST 4.6.0 sign-off)
+- [x] T066 Speed gate `scripts/bench/schema_gate.py` (research R8): deploy `a42db224` to `IVG262BASE` (T002 with the commit), the 262 build to `IVGFIX` (`Graph_KG`) and `IVG262ALT` (`IVGALT`); interleaved, ≥5 runs, medians; FR-020a's paths; fails on any path > 5% slower; results under `<bench-dir>/spec262/gate/` and summarized in the sign-off (SC-006a) (AWS freeze run on `833ba938`: PASS with the four allowed paths; release plan.md)
+- [x] T067 Full unit suite, full E2E suite, `scripts/ci-parity.sh`, `scripts/quickstart_e2e.py --isolated`, reader gate (`IVG_REQUIRE_ARNO=1 scripts/arno_reader_gate.py --check`, `tests/e2e/test_236_reader_gate.py`), `tests/e2e/test_upgrade_dry_run_2x.py` (the Linux test host `run_all` on `833ba938` + e2e-4 on `b3755618`, unit/doc-run/quickstart on `1ee67c4b`: no product failure; PRE_RELEASE_CHECKLIST 4.6.0 sign-off)
 - [x] T068 Mark every task done here and run `/speckit.analyze` (analyze: drafts/spec262-analyze-T068.md; its fixes merged in 86ae1c06)
 
 ---
@@ -257,6 +257,6 @@ all → T061–T068
 
 ## Implementation strategy
 
-MVP is Phase 1–3 (US1): fresh namespaces are clean, which is what an operator like Luca sees first. Then US3 and US2
+MVP is Phase 1–3 (US1): fresh namespaces are clean, which is what an operator sees first. Then US3 and US2
 (the other two P1 stories), US4, US5, US6, and Phase 9's gates. Nothing ships until T067 passes on the final commit,
 as part of the 4.6.0 release.

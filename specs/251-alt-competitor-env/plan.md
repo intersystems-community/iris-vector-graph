@@ -16,7 +16,7 @@ imports `iris`.
 **Language/Version**: Python 3.12 in a throwaway venv (`requirements.txt`); the repo's `.venv` is not used.
 **Primary Dependencies**: `neo4j` driver 5.x (speaks to Memgraph too), `networkx`, `python-igraph`, `leidenalg`, `numpy`,
 `scikit-learn` (ARI), `graphdatascience` is not needed (plain Cypher `CALL gds.*`).
-**Storage**: Docker named volumes `ivg-neo4j-data-<DS>`, `ivg-memgraph-data-<DS>`; GDS jar cached in `~/.cache/ivg-bench`.
+**Storage**: Docker named volumes `ivg-neo4j-data-<DS>`, `ivg-memgraph-data-<DS>`; GDS jar cached in `<bench-dir>`.
 **Testing**: pytest unit tests that need no database (`tests/unit/test_bench_competitors.py`), plus live checks marked `e2e`.
 **Target Platform**: macOS, OrbStack (docker VM: 8 CPU, 64 GB).
 **Project Type**: single; tooling under `scripts/bench/competitors/`.

@@ -101,7 +101,7 @@ classes the tests deploy and the wheel does not ship.
    dry runs with snapshots; native plans dropped.
 5. **Every path in `IVGALT`** (FR-021, SC-003): one E2E per write, delete and read path, from the graph-scope list.
 6. **What ships** (US5): `iris_src/dev/`, wheel check, tests deploy dev classes themselves.
-7. **Vendored consumers** (US6): the vendored-namespace E2E; migration notes; the opsreview bus message at release.
+7. **Vendored consumers** (US6): the vendored-namespace E2E; migration notes; the ConsumerA bus message at release.
 8. **Inventory and docs** (FR-017–FR-020): ADMIN_GUIDE table, `docs/inventory.json`, `test_262_inventory.py`.
 9. **Speed gate** (FR-020a, SC-006a): `scripts/bench/schema_gate.py` against `a42db224`, both schemas; recorded in the sign-off.
 

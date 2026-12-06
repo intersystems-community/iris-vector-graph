@@ -1,0 +1,5 @@
+assert 0.6461250409683328 > 0.85
+============= 3 failed, 32 passed, 1 skipped, 4 warnings in 9.05s ==============
+
+## T008 baseline (2026-06-01)
+compile-all has 5 PRE-EXISTING errors unrelated to spec 187: MCPService/MCPToolSet/MCPTools (%AI.* superclass absent on non-AI-Hub container), Graph.KG.Meta + User.PageRankEmbedded (parse errors). Graph.KG.Traversal compiles clean on its own. Gate for spec 187 = these specific classes compile + no NEW errors introduced, not a globally-clean compile-all.
