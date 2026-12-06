@@ -34,7 +34,7 @@ if [ -z "$py" ]; then
   if [ -x "$repo/.venv/bin/python" ]; then py="$repo/.venv/bin/python"; else py=python3; fi
 fi
 dry=${IVG_QUICK_DRY_RUN:-0}
-cd "$repo"
+cd "$repo" || exit 1
 
 unit=(env SKIP_IRIS_TESTS=true DOCKER_HOST=unix:///nonexistent/quick.sock
       "$py" -m pytest tests/unit -q --no-header --tb=short -p no:cacheprovider -rfE -n "${IVG_UNIT_WORKERS:-auto}")
@@ -54,7 +54,7 @@ if [ "${IVG_QUICK_NO_CONTAINER:-0}" = 1 ] || { [ "$dry" != 1 ] && [ "$(docker in
   [ "$unit_rc" -ne 0 ] && exit 1
   exit 3
 fi
-# shellcheck disable=SC2086
+# shellcheck disable=SC2086,SC2206 # $files is a list of paths, split on purpose
 e2e=("$here/e2e_parallel.sh" -n "$n" $files)
 if [ "$dry" = 1 ]; then echo "${e2e[*]}"; exit "$unit_rc"; fi
 "${e2e[@]}" || exit 1

@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Run independent commands at the same time, and fail if any of them failed. Source it; it sets no shell options.
 #
 #   source scripts/dev/parallel_jobs.sh

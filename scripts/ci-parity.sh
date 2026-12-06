@@ -64,19 +64,21 @@ git ls-files -co --exclude-standard -z | while IFS= read -r -d '' f; do
     cp -p "$f" "$WORK/src/$f"
 done
 
+# shellcheck disable=SC2329 # run by name through pj_run (scripts/dev/parallel_jobs.sh)
 driver_of() { "$1" -c 'import importlib.metadata as m; print(m.version("intersystems-irispython"))'; }
 
 # 4.9.0: the venvs are built, and then the unit suites run, at the same time (scripts/dev/parallel_jobs.sh). The three
 # runs share nothing, so one after another was 16 of the script's 21 minutes. Each has a copy of the tree of its own
 # ($WORK/src-<tag>), its own venv and its own pytest-xdist workers; every job's output is printed in the order the jobs
 # were started, and a job that fails (or never reports) fails the script.
-# shellcheck source=scripts/dev/parallel_jobs.sh
+# shellcheck source=dev/parallel_jobs.sh
 source "$REPO/scripts/dev/parallel_jobs.sh"
 pj_init "$WORK/jobs"
 UNIT_TARGET="${IVG_UNIT_TARGET:-tests/unit}" # a developer checking the plumbing narrows it; a gate run never does
 cores="$(getconf _NPROCESSORS_ONLN 2>/dev/null || nproc 2>/dev/null || echo 4)"
 UNIT_WORKERS="${IVG_UNIT_WORKERS:-$(( cores / 3 < 2 ? 2 : (cores / 3 > 8 ? 8 : cores / 3) ))}" # three runs share the host
 
+# shellcheck disable=SC2329 # run by name through pj_run (scripts/dev/parallel_jobs.sh)
 build_venv() { # build_venv <python version> <driver pin or fresh> <tag>
     local py=$1 drv=$2 tag=$3
     local venv="$WORK/venv-$tag" src="$WORK/src-$tag"
@@ -93,6 +95,7 @@ build_venv() { # build_venv <python version> <driver pin or fresh> <tag>
     touch "$venv/.ivg-ready"
 }
 
+# shellcheck disable=SC2329 # run by name through pj_run (scripts/dev/parallel_jobs.sh)
 run_unit() { # run_unit <tag>
     # Some fixtures (arno_iris_connection) skip only when `docker ps` does not list
     # the container, so a running local container lets live tests run here that CI

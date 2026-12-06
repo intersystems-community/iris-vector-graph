@@ -66,7 +66,7 @@ if [ "$dry" = 1 ]; then
   exit 0
 fi
 
-cd "$repo"
+cd "$repo" || exit 1
 rc=0
 made=()
 if [ "$make" = 1 ]; then

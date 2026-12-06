@@ -1,0 +1,3 @@
+# Follow the files a script sources (scripts/dev/parallel_jobs.sh), as the gates run shellcheck without -x
+external-sources=true
+source-path=SCRIPTDIR
