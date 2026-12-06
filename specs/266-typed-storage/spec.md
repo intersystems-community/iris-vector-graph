@@ -167,7 +167,8 @@ a diff and a replay into an empty namespace; check each value and type. Verify e
 ### User Story 5 - An existing namespace upgrades, and the release says what an older IVG sees (Priority: P2)
 
 An operator upgrades a namespace that 4.8.0 (or 4.6, 4.7, a 3.x or 2.x install) wrote, and runs `initialize_schema()`.
-Afterwards every value has a recorded type, the readers stop guessing, and `status()` says the namespace is typed. The
+Afterwards every value reads with a definite type (existing values with the type 4.8.0 read them as), the readers stop
+guessing for new writes, and `status()` says the namespace is typed. The
 release notes say what happens if an older IVG reads the namespace afterwards.
 
 **Why this priority**: Tom's decision says "+ migration"; without it the old guesses stay for every row written before
@@ -185,8 +186,8 @@ the dry run and prove it read-only by a before/after snapshot.
    graph, and a before/after snapshot of the whole namespace is identical.
 3. **Given** an interrupted upgrade, **When** it runs again, **Then** it finishes the remaining rows and marks no row
    twice; reads during and after the interruption answer correctly.
-4. **Given** an upgraded namespace, **When** `status()` runs, **Then** it reports typed storage and the number of
-   values still unmarked (0 after a complete upgrade).
+4. **Given** an upgraded namespace, **When** `status()` runs, **Then** it reports typed storage on, the typed classes
+   deployed, and the number of type markers per graph.
 5. **Given** an upgraded namespace and IVG 4.8.0, **When** 4.8.0 reads it, **Then** it reads and writes as it did before the upgrade, and a value it writes reads in 4.9.0 as unmarked
    until 4.9.0 marks it (FR-017).
 
@@ -242,8 +243,9 @@ value and its kind with the Python answer.
   `create_node`, `create_edge` (all `on_exists` modes), `bulk_create_nodes`, `bulk_create_edges`, `store_node`,
   `BulkLoader` (`load_nodes`, `load_edges`, `bulk_ingest_edges` and the server-side loader), the NDJSON import,
   snapshot restore, Cypher `CREATE`, `SET` (`=`, `+=`, map replace), `MERGE` and its `ON CREATE` / `ON MATCH` sets,
-  the ledger's apply, reification properties, and the ObjectScript writers in `Graph.KG.*` (`PropWrite`,
-  `LedgerApply`, the bulk classes).
+  the ledger's apply and its `post_commit_properties`, reification properties, temporal edge attributes
+  (`^KG("edgeprop")`), and the ObjectScript writers in `Graph.KG.*` (`PropWrite`, including `SetVal`'s direct
+  global write, `LedgerApply`, the bulk classes).
 - **FR-003**: A write MUST happen when only the type changes (same text, other type), on every writer.
 - **FR-004**: Relationship property values MUST keep their type through Cypher writes: a number is stored as a
   number, a boolean as a boolean, a float with its float type (`1.0`, `1e20`, NaN, infinities included), the same as
@@ -273,20 +275,30 @@ value and its kind with the Python answer.
   ship an opt-in call that retypes those spellings as booleans for the properties (and graphs) a caller names, with a
   dry run and a count of the rows it changes. The UPGRADE notes and CHANGELOG MUST say that a `= true` filter over
   such rows stops matching, and name the call.
-- **FR-013**: The upgrade MUST run automatically inside `initialize_schema()`, as earlier migrations do, and it MUST be resumable,
-  idempotent, scoped per graph, and have a dry run that a before/after snapshot proves read-only.
-- **FR-014**: While a namespace holds unmarked values (an upgrade in progress, a value written by an older IVG
-  during a rolling upgrade), the readers MUST read an unmarked value by 4.8.0's rules, so no read answers worse than
-  4.8.0 did.
-- **FR-015**: `status()` MUST report whether typed storage is on, and how many values are unmarked, per graph.
+- **FR-013**: The upgrade MUST run automatically inside `initialize_schema()`, as earlier migrations do, and it MUST be
+  resumable, idempotent, scoped per graph, and have a dry run that a before/after snapshot proves read-only. A marker
+  is needed only where a value's type differs from the type 4.8.0 reads from its bytes (research R1), so by FR-011 the
+  upgrade writes no marker for existing values: it installs what keeps markers honest (FR-017) and turns typed
+  storage on.
+- **FR-014**: A value without a marker (every value written before the upgrade, a value an older IVG writes, and any
+  4.9.0 value whose type 4.8.0's rules already read correctly) MUST read by 4.8.0's `RETURN` rules, except the boolean
+  legacy spellings (FR-012) and the `'inf'` rule (FR-009), so no read answers worse than 4.8.0 did.
+- **FR-015**: `status()` MUST report whether typed storage is on, whether the deployed classes are the typed ones
+  (FR-026), and the number of type markers, per graph.
 - **FR-016**: `verify()` MUST report a value whose marker contradicts the stored value (a marker saying number over
   text that is no number, a list marker over text that is no JSON list), as a drift kind with a repair.
 - **FR-017**: An older IVG (4.8.0 or earlier) MUST keep working on an upgraded namespace: it reads and writes with its
   own rules and gets the answers it gave before the upgrade. So the stored value keeps the bytes 4.8.0 writes and
   reads, and the type is held beside it, where an older IVG, a plain SQL caller, `val_key`, `idx_props_key_val` and
   the iFind index do not see it. A value an older IVG writes or rewrites MUST read in 4.9.0 as unmarked (FR-014),
-  never with the marker of the value it replaced; 4.9.0 marks it again on the next upgrade run, and `status()`
-  counts it until then.
+  never with the marker of the value it replaced, and so it reads as 4.8.0 meant it. The one exception is a write
+  that runs no statement and so changes nothing in storage: the 4.8.0 ledger's skip of an identical text, and
+  `bulk_create_nodes`' merge over an existing value. Such a value keeps its 4.9.0 type, and the docs say so.
+
+- **FR-026**: Typed behaviour MUST live behind new SQL function, procedure and method names. Every existing name keeps
+  4.8.0's behaviour, because a 4.8.0 `initialize_schema()` puts 4.8.0's bodies back under the shared names. Before a
+  typed write, 4.9.0 MUST check that its own classes are deployed, and redeploy them or refuse with an error naming
+  the cause.
 
 #### Ledger
 
@@ -319,7 +331,7 @@ value and its kind with the Python answer.
   bounded by FR-005.
 - **Unmarked value**: a value without a marker, written before the upgrade or by an older IVG; read by 4.8.0's rules.
 - **Revision record** (spec 213): a ledger record; versioned so typed and untyped records coexist in one chain.
-- **Typed storage state** (per namespace and graph): on or off, unmarked count, upgrade progress.
+- **Typed storage state** (per namespace and graph): on or off, deployed classes typed or not, marker count.
 
 ## Success Criteria _(mandatory)_
 
@@ -336,8 +348,9 @@ value and its kind with the Python answer.
   `BulkIngestEdgesSQL` floor holds.
 - **SC-005**: Read latency of the read benchmark queries (the property-read and filter set the 4.6.x and 4.7.x speed
   gates use) stays within 5%.
-- **SC-006**: The upgrade marks at least [plan measures; target 1 million values a minute] on the enterprise
-  container, and its dry run is proven read-only by a whole-namespace snapshot.
+- **SC-006**: The upgrade of a namespace holding 10 million property values finishes in under 1 minute on the
+  enterprise container (it writes no marker for existing values; a marker pass, if one is ever needed, ran at 74
+  million values a minute in research), and its dry run is proven read-only by a whole-namespace snapshot.
 - **SC-007**: 100% of existing ledger chains in the test fixtures (4.8.0-committed, 4.7.x-committed, mixed) verify
   after the upgrade, and two exports of each are byte-identical.
 - **SC-008**: An ObjectScript run of the SC-001 matrix through `IVG.CypherEngine.Execute` agrees with the Python run

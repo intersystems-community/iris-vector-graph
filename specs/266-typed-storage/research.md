@@ -1,0 +1,168 @@
+# Research: typed storage (spec 266)
+
+Two research passes on 2026-12-06: one measured on `ivg-iris-enterprise` (Studio, scratch namespaces IVG470T1 and
+IVG470T2, both dropped), one read the code at 357c8c06 with no IRIS. Runs are medians of at least 5 warm runs; the
+spread is given where it matters. The run logs and probe scripts stay outside the repository with the lead.
+
+## R1. Where the node marker lives
+
+**Decision.** A global beside `rdf_props` (`^IVG.PropType`), not a column and not a side SQL table. Two triggers on
+`rdf_props`, `AFTER UPDATE` and `AFTER DELETE`, both `FOR EACH ROW_AND_OBJECT`, each kill the row's marker. A 4.9.0
+writer sets the marker after its row write, in the same transaction. Markers are **sparse**: a value gets one only when
+its type differs from the type 4.8.0's `RETURN` reads from its bytes (a string that spells a boolean, a list, a map or
+`"\u0000"`; on relationships also number-like text and the float/integer distinction JSON cannot show). No marker means
+"read by 4.8.0's rules" (FR-014).
+
+**Rationale.**
+
+- Any change to `rdf_props`' storage (a column or a second data node) makes 4.8.0's `Graph.KG.PropWrite.Layout`
+  (`iris_src/src/Graph/KG/PropWrite.cls:66-102`) refuse the table: a 4.8.0 `SET n.p = toInteger(n.p)` over `'30'`
+  failed with SQLCODE -149 and wrote nothing. 4.8.0's `initialize_schema()` redeploys its classes whenever the
+  fingerprint differs (`_engine/class_deploy.py:38`), so a column breaks FR-017 in practice. Triggers are not storage;
+  4.8.0's Layout and its direct readers accept them.
+- Measured on the unmodified engine over a marked row, the AFTER triggers lose the marker on every older write route
+  that runs a statement: Cypher `SET` (identical text included), the `Prop_Set` direct-write path, `+=`, map replace,
+  `MERGE ... ON MATCH SET`, `SET n.p = null`, `REMOVE`, `store_node`, delete and re-create, the ledger's update. They
+  fire under `%NOCHECK`, `%NOINDEX`, `%NOLOCK`, `%NOJOURN` and `INSERT %NOINDEX %NOCHECK`; only `%NOTRIGGER` skips
+  them, which no IVG write to `rdf_props` uses. They survive a 4.8.0 `initialize_schema()`.
+- A BEFORE trigger cannot clear a column (`Set {col*N} = ""` has no effect). A `COMPUTEONCHANGE` check column, or a
+  check value the reader compares, misses an identical-bytes rewrite, which is the case FR-017 is about (4.8.0 writing
+  the boolean `true`, bytes `true`, over a 4.9.0 string `'true'`).
+- Sparse markers make the upgrade free for existing values (FR-011 is their default reading) and keep markers rare.
+- The only stale case: an older write that runs no statement (the 4.8.0 ledger's no-op skip on identical text,
+  `bulk_create_nodes`' merge over an existing value). No storage mechanism sees a write that never happens; FR-017
+  states it.
+
+**Alternatives.** A column with an AFTER trigger blanking its slot (cheapest read, breaks 4.8.0's PropWrite); a
+reader-compared check value (misses identical bytes); a side SQL table (a trigger running SQL per row and a join per
+read, with nothing gained over a global).
+
+**Key.** The marker is keyed by the row's natural key, `(graph_id, s, key)`, with the triggers killing by the old
+values (`{graph_id*O}`, `{s*O}`, `{key*O}`). Bulk writers using `executemany` get no rowids back, and the natural key
+survives a snapshot restore and a re-key that rewrites rows. Measured migration-style marking: 86 million values a
+minute by natural key, 74 million by rowid, 9.6 million for a column `UPDATE`.
+
+## R2. Read cost of the node marker
+
+**Measured** (100,000 nodes, 7 warm runs, medians), a reader that passes `%ID` into a new UDF for every value:
+
+| Shape                  | Global marker  | Column (rejected) |
+| ---------------------- | -------------- | ----------------- |
+| `RETURN n.a, n.b, n.c` | +6.3% to +7.5% | about -2%         |
+| `ORDER BY n.p`         | +9.8% to +15%  | +4% to +7.5%      |
+| `properties(n)`        | +3%            | about 0           |
+| filters                | plan noise     | plan noise        |
+
+The cost is the extra UDF argument per value, not the `$Get` of the global.
+
+**Decision.** The marker is consulted only for text that is ambiguous, and inside functions that already run:
+
+1. `RETURN x.p`: the translator wraps the existing `CY_TYPED(val)` so the marker lookup runs only when the text could
+   be another kind (`'true'`, `'false'`, `$Char(0)`, text starting with `[` or `{`; for relationships also
+   number-like text). Every other value takes today's path with no extra argument.
+2. `properties(n)`, a whole node and `collect(n)`: the lookup moves inside the typed twin of `CY_PROPS_MAP` and inside
+   `Graph.KG.Cypher.Props.Get`, which already hold `s` and the key.
+3. `ORDER BY`: one typed sort-key function replaces today's text sort key.
+
+**Gate.** Phase 2 rebuilds the R2 benchmark with this reader and must show every shape within 5% of 4.9.0 without the
+feature (SC-005) before any user story starts. If a shape stays over, the lead stops and reports; the fallback is a
+per-key flag (`^IVG.PropType("k", key)` set while any marker for that key exists) that lets the SQL skip the lookup
+for keys that never held a marker.
+
+## R3. Write cost on the bulk paths
+
+**Measured.** `bulk_create_nodes` of 100,000 nodes x 3 properties: 14.43 s without, 14.26 s with the triggers and a
+marker on every row, 13.60 s with a column (6 runs each). `UNWIND ... CREATE`: +2.0% with the triggers and global. The
+run-to-run spread on the Studio was about ±8% while other work ran.
+
+**Decision.** The triggers and sparse markers are within budget. SC-004 is measured with interleaved A/B runs (at
+least 10 each, alternating, nothing else running on the container), comparing medians, as the item 11 trigger cost was.
+
+## R4. Relationship properties
+
+**Today.** `create_edge` writes native JSON leaves except `weight=` (`_engine/nodes_edges.py:347`, a string). Cypher
+`CREATE` writes numbers as JSON strings (`cypher/translator.py:496-500`, `:539`). Cypher `SET` writes native numbers but
+loses float-ness (`1.0` becomes `1`). The ledger rewrites every leaf as a string, and one `set_qual` restrings the row's
+other leaves (`LedgerApply.cls:124-143`, `:728-741`). Readers read any number-shaped string as a number, partly in
+Python (`parse_rel_prop_text`, a breach of AGENTS.md hard rule 1).
+
+**Decision.**
+
+1. Every 4.9.0 relationship writer writes native JSON leaves: an integer a JSON integer, a boolean `true`/`false`, a
+   list or map its JSON, a string a JSON string, a float a JSON number from Python's `repr`, and NaN and the infinities
+   as the strings `"NAN"`, `"INF"`, `"-INF"` that `_cypher_json_number` already uses. A new ObjectScript setter takes
+   the kind explicitly and never applies `+val` to a float.
+2. The marker is the same mechanism as R1: a global (`^IVG.QualType`) keyed by the row's natural key
+   `(graph_id, s, p, o_id, ekey)`, killed by `AFTER UPDATE` and `AFTER DELETE` triggers on `rdf_edges`. It holds the
+   overrides only for leaves whose JSON does not say their kind: a float with an integral value, a NaN or infinity
+   string, and a string that 4.8.0 would read as a number, boolean, list or map. A row with no marker reads by 4.8.0's
+   rules.
+3. One mechanism for both stores (constitution V). The CRC-checked marker the code-reading pass proposed (a checksum of
+   the qualifiers text in the marker) is rejected: like a check column it misses identical-bytes rewrites, which the
+   triggers catch.
+
+**Coexistence.** Item 11 (4.9.0) adds a `BEFORE INSERT/UPDATE` trigger on `rdf_edges` and has `BulkLoader` insert with
+`%NOTRIGGER`. The loader only inserts, and a new row carries no marker, so `%NOTRIGGER` on its insert loses nothing;
+a loader write that needs a marker (an ambiguous string) sets it after the insert.
+
+**Live checks before Phase 3** (unverified in research): whether `%Set(key, text, "number")` keeps `1.0` and `1e+20`
+as written; whether `%FromJSON`/`%ToJSON` keeps a float's text inside a list (`[1.0, 2]`); whether any 4.8.0
+relationship write sets the data global directly. The answers decide how many relationship markers exist (if IRIS
+keeps `1.0`, a float needs no marker).
+
+## R5. Ledger records
+
+**Today.** `Changeset.set_property` sends every value as text; records hold `"S"`/`"N"`-encoded text in a `$LB`; the
+record digest covers the canonical record including `flags`; the state root hashes leaves over text; the no-op skip
+compares text; export versions 1 and 2 write values as strings.
+
+**Decision.**
+
+1. **Wire.** A 4.9.0 op carries `"type"` beside `"value"` (`string`, `integer`, `float`, `boolean`, `list`, `map`);
+   `"value"` is the canonical text (`str(int)`, `repr(float)`, `true`/`false`, `canonical_dumps` for a list or map,
+   a string itself). An op without `"type"` is from an older client and is stored unmarked and recorded untyped. The
+   fingerprint omits `"type": "string"`, so an all-string changeset keeps its fingerprint across the upgrade; a
+   changeset holding other kinds gets a new fingerprint, and reusing a 4.8.0 idempotency key for it is a loud
+   `idempotency_conflict`, documented.
+2. **Record.** The `$LB` shape and the `"S"`/`"N"` encodings stay. Types travel in `flags`: `pt=<kind>`, `nt=<kind>`,
+   `rv=2`, appended after any existing flag in that order. A record without them is version 1 and keeps 4.8.0's
+   canonical bytes. 4.8.0's `CanonicalRecord` already hashes `flags`, so a 4.8.0 `verify()` of a chain holding 4.9.0
+   records passes.
+3. **State root.** It stays over text (rule L2), so 4.8.0 and 4.9.0 commits can interleave. A root that covers types
+   (L1) would make 4.9.0's `verify()` fail after any 4.8.0 commit, which FR-017 rules out.
+4. **No-op skip.** `SetProp` and `MergeQuals` compare (kind, value), numbers by value; a type-only change is written
+   through the typed `Prop_Set` twin and recorded.
+5. **Replay, diff, export.** State holds (text, kind or none). The export is version 3 only when a typed value is
+   present (`{"type": ..., "value": ...}`; an untyped value stays a plain string); a state reached only by 4.8.0
+   revisions exports version 1 or 2 byte for byte. Tombstones (spec 256) drop the type flags.
+
+**Pinned bytes that must not change:** `tests/unit/test_480_state_root_oracle.py`, `tests/unit/test_480_ledger_chain.py`,
+`tests/unit/test_480_ledger_chain_source.py`, `tests/e2e/test_480_record_digest_e2e.py`,
+`tests/e2e/test_480_state_root_oracle_e2e.py`, `tests/e2e/test_480_stateroot_e2e.py`,
+`tests/e2e/test_480_ledger_chain_e2e.py`, `tests/e2e/test_480_upgrade_ledger_e2e.py`, `tests/oracle/ledger_state_root.py`,
+`tests/unit/test_480_unreadable_export.py`, `tests/unit/test_263_ledger_export_stable.py`,
+`tests/e2e/test_263_ledger_export_stable_e2e.py`. `tests/unit/test_ledger_changeset.py::test_values_are_strings`
+changes on purpose.
+
+## R6. Names and redeploys
+
+A 4.8.0 `initialize_schema()` reinstalls 4.8.0's classes and `CREATE OR REPLACE`s its UDFs under every shared name;
+nothing removes unknown ones. So typed behaviour goes behind new names only (FR-026): for example `CY_TYPED_T`,
+`CY_PROPS_MAP_T`, `CY_RPROP_T`, `Prop_SetT`, a typed JSON setter. Old names keep 4.8.0's behaviour, so a 4.8.0
+translator calling them answers as today. 4.9.0 records its class fingerprint and checks it before a typed write;
+a mismatch redeploys (inside `initialize_schema()`) or raises an error naming the swap.
+
+## R7. Inventory
+
+Writers of `rdf_props.val`: 25, among them two the first spec draft missed (`post_commit_properties` in
+`ledger/client.py:617`, which stores `True` as `'1'`; `PropWrite.SetVal`'s direct global write). Writers of
+`rdf_edges.qualifiers`: 24 user-facing and 5 internal. A third store holds relationship values: temporal edge
+attributes in `^KG("edgeprop")` (`TemporalIndex.cls:130`). About 40 readers decide a stored value's type (SQL
+functions, `_finish_sql_result`, `get_nodes`, Bolt, `Graph.KG.Cypher.Props.Get`, the ledger). The task list carries
+the full table, one test case per route.
+
+## R8. Rowid and rebuilds
+
+Natural-key markers survive a restore. Any operation that rebuilds `rdf_props` or `rdf_edges` under new keys (a
+re-key, the legacy rescue) moves or kills the matching markers in the same step, and `verify()` reports and prunes a
+marker with no row (FR-016).

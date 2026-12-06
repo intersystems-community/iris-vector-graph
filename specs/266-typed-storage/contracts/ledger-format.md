@@ -1,0 +1,54 @@
+# Contract: ledger format (spec 266, extends spec 213, 263, 265)
+
+## Wire op
+
+4.9.0 client:
+
+```json
+{ "op": "set_prop", "entity_id": "n1", "attr": "age", "value": "30", "type": "integer" }
+```
+
+`type` is one of `string`, `integer`, `float`, `boolean`, `list`, `map`, `null`. `value` is the canonical text:
+`str(int)`, `repr(float)` (`nan`, `inf`, `-inf` as is), `true` / `false`, `canonical_dumps` of a list or map, a
+string as itself. An op without `type` (an older client) is stored unmarked and recorded untyped. The changeset
+fingerprint omits `"type": "string"`.
+
+## Record
+
+The `$LB` record and its `"S"` / `"N"` encodings are unchanged. A typed record appends to `flags`, after any existing
+flag and in this order: `pt=<kind of the prior value>`, `nt=<kind of the new value>`, `rv=2`. A record without these
+flags is version 1, with 4.8.0's canonical bytes.
+
+```json
+{
+  "attr": "age",
+  "entity_id": "n1",
+  "entity_kind": "node",
+  "flags": ["pt=string", "nt=integer", "rv=2"],
+  "graph": null,
+  "new": "30",
+  "op": "set_prop",
+  "ordinal": 1,
+  "prior": "30",
+  "seq": 7
+}
+```
+
+The canonical text is compact JSON with sorted keys and no spaces (shown pretty here). The record digest is
+computed over it, as today. The state root hashes text only (rule L2).
+
+## No-op skip
+
+A set is a no-op only when kind and value are equal (numbers compared by value, so `1` and `1.0` are equal values
+but different kinds: not a no-op).
+
+## Export (spec 263)
+
+Version 3 is written only when the exported state holds a typed value: a typed value is
+`{"type": "<kind>", "value": "<text>"}`, an untyped one a plain string. A state reached only by version 1 records is
+exported as version 1 or 2, byte for byte as 4.8.0 writes it. Importers of version 1 and 2 are unchanged; version 3
+also allows `{"unreadable": true}`.
+
+## Tombstones (spec 256)
+
+A tombstoned record drops `pt=` and `nt=`; its digest is the kept digest.
