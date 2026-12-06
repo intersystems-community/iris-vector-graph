@@ -7,9 +7,11 @@ a namespace whose ``rdf_props`` statistics were taken near empty read ``idx_prop
 first 10,000, 16 ms on the next; a plain ``INSERT ... VALUES`` 37 us. The load of 10,000 edges ran at 779, 289 and 175
 e/s on three runs in a row, each call slower than the last.
 
-With the plain INSERT a row of the second load costs no more than a row of the first (GROWTH below). The floor is 5,000
-e/s (4.8.0; it was 10,000), because the id row is filed by the optional iFind index on ``rdf_props.val``
-(``idx_props_val_ifind``), which setup builds. Measured here, 500 rows a transaction, first load / second load:
+With the plain INSERT a row of the second load costs no more than a row of the first (GROWTH below). The floor is 10,000
+e/s again in 4.9.0, for a namespace without the optional iFind index on ``rdf_props.val`` (``idx_props_val_ifind``),
+which setup builds only for ``initialize_schema(property_text_index=True)``; a namespace this checkout sets up has none
+(checked below). It was 5,000 in 4.8.0, whose setup built the index everywhere and the index files every id row. Measured
+here, 500 rows a transaction, first load / second load:
 
     no id row (4.7.2) ................... 12,100-12,500 / 16,400-16,800 e/s
     id row, without idx_props_val_ifind . 10,300        / 13,500
@@ -41,7 +43,7 @@ pytestmark = [pytest.mark.e2e, ns262.requires_container, scratch_vars.requires("
 
 EDGES = 10_000
 BATCH = 500
-FLOOR = 5_000  # edges a second, tests/e2e/test_stress_ingest.py's
+FLOOR = 10_000  # edges a second without idx_props_val_ifind, tests/e2e/test_stress_ingest.py's (4.9.0; 5,000 in 4.8.0)
 #: The second load's cost a row over the first's, the most it may be. Each load writes the same rows (10,000 edges,
 #: 10,100 new endpoints), so a write whose cost does not grow with the rows already there costs the same or less the
 #: second time: measured 0.77 and 0.78 with the plain INSERT (four runs), 0.74 with no id row, 0.76 without the iFind
@@ -135,6 +137,7 @@ def _timed(native, pfx: str) -> float:
 
 
 def _floor(rate: float, run: str) -> None:
+    print(f"BulkIngestEdgesSQL {run} load: {rate:.0f} e/s, {BATCH} edges a call")  # shown with -s or -rP
     if os.environ.get("IVG_GATE_PARALLEL") == "1":
         # as test_stress_ingest: a wall-clock bound means nothing on a host shared with the other shards' containers
         pytest.skip(f"throughput bound not checked under the parallel gate (IVG_GATE_PARALLEL=1; {run} {rate:.0f} e/s)")
@@ -143,7 +146,17 @@ def _floor(rate: float, run: str) -> None:
     )
 
 
+def _has_property_text_index(conn) -> bool:
+    return bool(_rows(
+        conn,
+        "SELECT INDEX_NAME FROM INFORMATION_SCHEMA.INDEXES WHERE TABLE_SCHEMA = 'Graph_KG' AND TABLE_NAME = 'rdf_props' "
+        "AND INDEX_NAME = 'idx_props_val_ifind'",
+    ))
+
+
 def test_the_first_load_in_a_new_namespace_writes_every_id_and_keeps_the_floor(namespace, native):
+    # 4.9.0: setup without property_text_index=True builds no iFind index on property values, the floor's premise
+    assert not _has_property_text_index(namespace), "a new namespace has idx_props_val_ifind; setup built it unasked"
     rate = _timed(native, "thr1")
     _assert_every_endpoint_has_its_id(namespace, "thr1")
     _floor(rate, "first")

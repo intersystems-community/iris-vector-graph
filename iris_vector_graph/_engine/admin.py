@@ -400,7 +400,9 @@ class AdminMixin:
         IVG Schema (``None`` with no record), the legacy-object count and the refusal, and probes nothing else.
         ``indexes.optional_not_built`` (4.7.2) lists the optional indexes this namespace does not hold, such as
         ``idx_edges_confidence`` on IRIS 2026.3, which refuses it; IVG's own queries do not read them, and setup logs
-        each at INFO."""
+        each at INFO. ``indexes.property_text_index`` (4.9.0) says whether it holds the iFind index on property values
+        (``idx_props_val_ifind``), which setup builds only when asked (``initialize_schema(property_text_index=True)``);
+        None when the catalog could not be read."""
         with self._schema_check_suspended():
             schema, refusal, legacy, problem = self._status_schema()
             if refusal is not None:
@@ -439,9 +441,10 @@ class AdminMixin:
                 "initialize_schema() records the schema as its last step). Run initialize_schema() again.")
         return recorded, refusal, count, None
 
-    def _optional_indexes_not_built(self, cursor, errors: list) -> List[str]:
-        """The optional indexes (``GraphSchema.OPTIONAL_INDEXES``) this IVG Schema does not hold, in name order. A failed
-        read is an error on the report and an empty list, not a claim that every one is missing (4.7.2)."""
+    def _optional_index_probe(self, cursor, errors: list):
+        """From one catalog read: the optional indexes (``GraphSchema.OPTIONAL_INDEXES``) this IVG Schema does not hold,
+        in name order (4.7.2), and whether it holds the property text index ``idx_props_val_ifind`` (4.9.0). A failed
+        read is an error on the report, an empty list and None, not a claim that every one is missing."""
         from iris_vector_graph.schema import GraphSchema
 
         wanted = sorted(GraphSchema.OPTIONAL_INDEXES)
@@ -457,8 +460,8 @@ class AdminMixin:
 
             if not sql_refused(e):  # a role refused the catalog cannot tell either way: no claim, no error (R050)
                 errors.append(f"optional index probe failed (INFORMATION_SCHEMA.INDEXES): {e}")
-            return []
-        return [name for name in wanted if name.lower() not in held]
+            return [], None
+        return [name for name in wanted if name.lower() not in held], GraphSchema.PROPERTY_TEXT_INDEX in held
 
     def _status_probes(self, internals: bool) -> "EngineStatus":
         import time as _time
@@ -686,12 +689,14 @@ class AdminMixin:
         bm25 = listed["FULLTEXT(BM25)"]
         plaid = listed["VECTOR(PLAID)"]
 
+        not_built, property_text = self._optional_index_probe(cursor, errors)
         indexes = IndexInventory(
             hnsw_built=hnsw_built,
             ivf_indexes=ivf,
             bm25_indexes=bm25,
             plaid_indexes=plaid,
-            optional_not_built=self._optional_indexes_not_built(cursor, errors),
+            optional_not_built=not_built,
+            property_text_index=property_text,
         )
 
         if arno.loaded and arno.capabilities.get("bfs") and adjacency.nkg_populated:

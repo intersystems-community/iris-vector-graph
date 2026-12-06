@@ -38,7 +38,7 @@ def _all_generated_ddl() -> dict:
     # ensure_indexes builds its statements inline; capture them by letting it run
     # against a cursor that accepts everything.
     cursor = MagicMock()
-    GraphSchema.ensure_indexes(cursor)
+    GraphSchema.ensure_indexes(cursor, property_text_index=True)  # 4.9.0: idx_props_val_ifind only when asked
     executed = "\n".join(
         call.args[0] for call in cursor.execute.call_args_list if call.args
     )
@@ -71,7 +71,7 @@ def test_ifind_indexes_use_on_table_as_indexclass(where):
 
 
 def test_every_ifind_index_is_declared_the_same_way_everywhere():
-    """One index, three declaration sites — they must not drift apart."""
+    """One index, one form wherever it is declared (4.9.0: ensure_indexes alone, when asked for it)."""
     ddl = _all_generated_ddl()
     forms = set()
     for sql in ddl.values():

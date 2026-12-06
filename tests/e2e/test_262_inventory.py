@@ -463,9 +463,11 @@ def _ifind_listed() -> set:
             if g.startswith("^" + IFIND_GLOBALS)}
 
 
-def test_the_first_property_brings_the_ifind_dictionary_globals(fresh):
+def test_the_first_document_brings_the_ifind_dictionary_globals(fresh):
     """4.6.0 R050 (expert walkthrough W6): `^IRIS.IF.*` were in no inventory row. Measured: setup does not make them
-    (the fixture's namespace has none); the first node property written does, the inventory's five exactly."""
+    (the fixture's namespace has none). 4.9.0: setup builds no iFind index on property values unless asked
+    (`property_text_index=True`), so the first node property written makes none; the first `docs` row, which the iFind
+    index on `docs.text` files, makes the inventory's five exactly."""
     from iris_vector_graph import IRISGraphEngine
 
     listed = _ifind_listed()
@@ -474,6 +476,10 @@ def test_the_first_property_brings_the_ifind_dictionary_globals(fresh):
     assert {g for g in fresh["globals"] if g.startswith(IFIND_GLOBALS)} == set()
     engine = IRISGraphEngine(fresh["conn"], embedding_dimension=768)
     assert engine.create_node("ifind_probe", labels=["Probe"], properties={"name": "first words"}) is True
+    assert {g for g in globals_now() - fresh["globals_before"] if g.startswith(IFIND_GLOBALS)} == set()
+    cur = fresh["conn"].cursor()
+    cur.execute("INSERT INTO Graph_KG.docs (graph_id, id, text) VALUES ('', 'ifind_probe_doc', 'first words')")
+    cur.close()
     assert {g for g in globals_now() - fresh["globals_before"] if g.startswith(IFIND_GLOBALS)} == listed
 
 

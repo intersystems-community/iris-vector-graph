@@ -107,7 +107,8 @@ def test_an_index_that_already_exists_is_not_skipped(migrations):
 def test_the_ifind_indexes_are_reported_too(migrations, name):
     skipped: list = []
     GraphSchema.ensure_indexes(
-        _Cursor(refuse=[name], error="<SQL ERROR>\n[%msg: <%iFind.Index.Basic not available>]"), skipped=skipped
+        _Cursor(refuse=[name], error="<SQL ERROR>\n[%msg: <%iFind.Index.Basic not available>]"), skipped=skipped,
+        property_text_index=True,  # 4.9.0: idx_props_val_ifind is built only when asked
     )
     assert [s["index"] for s in skipped] == [name]
     assert skipped[0]["table"] in ("Graph_KG.rdf_props", "Graph_KG.docs")
@@ -199,7 +200,7 @@ class _Setup:
         pass
 
 
-def _run_setup(conn=None, schema_prefix=None):
+def _run_setup(conn=None, schema_prefix=None, **setup):
     conn = conn or _Setup()
     eng = IRISGraphEngine(conn, embedding_dimension=4, schema_prefix=schema_prefix)
     with patch.object(GraphSchema, "get_embedding_dimension", return_value=4), \
@@ -211,7 +212,7 @@ def _run_setup(conn=None, schema_prefix=None):
          patch.object(GraphSchema, "add_graph_id_to_nodes", return_value=True), \
          patch.object(GraphSchema, "ensure_props_value_key", return_value={}), \
          patch.object(GraphSchema, "ensure_adjacency_index", return_value={}):
-        return eng, eng._initialize_schema(auto_deploy_objectscript=False)
+        return eng, eng._initialize_schema(auto_deploy_objectscript=False, **setup)
 
 
 def test_the_reply_names_the_skipped_index():

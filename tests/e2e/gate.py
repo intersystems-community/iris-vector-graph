@@ -139,6 +139,10 @@ GROUPS: Dict[str, Group] = {
     # 4.8.0: the cost of an implicit endpoint's id row on the first load in a new namespace
     # (tests/e2e/test_480_bulk_ingest_endpoint_id_cost_e2e.py, which makes and drops its namespace)
     "thr480": Group("IVG_NS_IVG470THR", "THR", "name"),
+    # 4.9.0: the property text index is opt-in (tests/e2e/test_490_property_text_index_e2e.py, which makes and drops a
+    # new namespace, and one 4.8.0's setup built)
+    "pti490": Group("IVG_NS_IVG470PTI", "PTI", "name"),
+    "pti490u": Group("IVG_NS_IVG470PTU", "PTU", "name"),
     "fx8": Group("IVG_NS_IVG262FX8", "FX8", "name"),
     "fx8d": Group("IVG_NS_IVG262FX8D", "FX8D", "name"),
     "rcd262": Group("IVG_NS_IVG262RCD", "RCD", "name"),

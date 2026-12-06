@@ -87,7 +87,27 @@ def test_a_number_to_its_string_is_stored_and_read(engines):
     assert _stored(e.conn, _schema(e)) == [(STRING_30, "30")]
 
 
-def test_each_index_finds_the_row_once(engines):
+@pytest.fixture()
+def props_text_index(engines):
+    """idx_props_val_ifind in the engines' schema: 4.9.0 setup builds it only when asked (property_text_index=True), so
+    it is built here when absent, and dropped again after."""
+    conn, schema = engines["sql"].conn, _schema(engines["sql"])
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT COUNT(*) FROM INFORMATION_SCHEMA.INDEXES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'rdf_props' "
+        "AND INDEX_NAME = 'idx_props_val_ifind'", [schema])
+    built = int(cur.fetchone()[0]) == 0
+    if built:
+        cur.execute(f"CREATE INDEX idx_props_val_ifind ON TABLE {schema}.rdf_props (val) AS %iFind.Index.Basic")
+    cur.close()
+    yield
+    if built:
+        cur = conn.cursor()
+        cur.execute(f"DROP INDEX idx_props_val_ifind ON {schema}.rdf_props")
+        cur.close()
+
+
+def test_each_index_finds_the_row_once(engines, props_text_index):
     e = engines["sql"]
     ns463.rows(e, f"MATCH (n:{LABEL} {{id: 'r1'}}) SET n.p = toInteger(n.p)")
     e.conn.commit()

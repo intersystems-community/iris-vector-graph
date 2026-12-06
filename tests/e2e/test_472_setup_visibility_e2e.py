@@ -61,7 +61,8 @@ def _dimension(conn) -> int:
 def installed():
     conn = ns262.connect(os.environ["IVG_SETUP_VIS_NS"])
     engine = IRISGraphEngine(conn, embedding_dimension=_dimension(conn))
-    status = engine.initialize_schema()
+    # 4.9.0: idx_props_val_ifind is built only when asked; asked here, so every optional index is one setup tried
+    status = engine.initialize_schema(property_text_index=True)
     yield conn, status
     conn.close()
 

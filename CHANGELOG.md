@@ -4,6 +4,23 @@
 
 ### Unreleased (4.9.0)
 
+**Changed: the iFind index on property values is opt-in**
+
+- **New namespaces get no iFind index on `rdf_props.val` unless they ask for it.** `initialize_schema()` builds
+  `idx_props_val_ifind` only with `property_text_index=True`. No IVG query reads it; only your own
+  `%FIND search_index(idx_props_val_ifind, ...)` queries do, so run setup once with the option in a namespace where you
+  use them. The index files every property row a write adds, and the `id` row `bulk_ingest_edges` gives each endpoint it
+  creates costs about 60 µs an edge through it: a load of 10,000 edges with 10,100 new endpoints ran at 6,200–7,700
+  edges/s with it and 10,300 without. The `BulkIngestEdgesSQL` floor in the tests is 10,000 edges/s again for a
+  namespace without it (5,000 in 4.8.0).
+- **A namespace that has the index keeps it, and one that dropped it stays without it.** Setup never drops the index,
+  so a namespace an earlier release set up keeps it, and your `%FIND` queries there keep answering. Setup without the
+  option sends no DDL that names it, so after `DROP INDEX idx_props_val_ifind ON Graph_KG.rdf_props` it is no longer
+  built again, over every row, on the next `initialize_schema()`. `GraphSchema.ensure_indexes` takes the same
+  `property_text_index` keyword, and the base schema script no longer creates the index.
+- **`status()` says which.** `engine.status().indexes.property_text_index` is `True` or `False` (`None` when the
+  catalog could not be read), and the report prints `Property text: idx_props_val_ifind on` or `off`.
+
 **Fixed**
 
 - **BM25 search and neighbourhood betweenness answer node ids as stored.** Reading the server's JSON put a `0`

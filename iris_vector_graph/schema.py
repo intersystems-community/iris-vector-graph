@@ -571,8 +571,7 @@ CREATE INDEX idx_edges_s_p ON Graph_KG.rdf_edges (s, p);
 CREATE INDEX idx_edges_p_oid ON Graph_KG.rdf_edges (p, o_id);
 CREATE INDEX idx_labels_s_label ON Graph_KG.rdf_labels (s, label);
 
--- Substring indexing on rdf_props.val for fast property lookups
-CREATE INDEX idx_props_val_ifind ON TABLE Graph_KG.rdf_props (val) AS %iFind.Index.Basic;
+-- The iFind index on rdf_props.val (idx_props_val_ifind) is opt-in: ensure_indexes(property_text_index=True).
 
 -- Functional index on edge confidence for fast filtering
 CREATE INDEX idx_edges_confidence ON Graph_KG.rdf_edges(JSON_VALUE(qualifiers, '$.confidence' RETURNING INTEGER));
@@ -596,9 +595,7 @@ CREATE INDEX IF NOT EXISTS idx_edges_s_p ON Graph_KG.rdf_edges (s, p);
 CREATE INDEX IF NOT EXISTS idx_edges_p_oid ON Graph_KG.rdf_edges (p, o_id);
 CREATE INDEX IF NOT EXISTS idx_labels_s_label ON Graph_KG.rdf_labels (s, label);
 
--- Substring indexing on rdf_props.val for fast property lookups
--- Uses IRIS iFind for high-performance substring/text search
-CREATE INDEX idx_props_val_ifind ON TABLE Graph_KG.rdf_props (val) AS %iFind.Index.Basic;
+-- The iFind index on rdf_props.val (idx_props_val_ifind) is opt-in: ensure_indexes(property_text_index=True).
 
 -- Functional index on edge confidence for fast filtering
 -- Optimizes JSON processing by indexing the value inside the DynamicObject
@@ -620,6 +617,13 @@ CREATE INDEX idx_edges_confidence ON Graph_KG.rdf_edges(JSON_VALUE(qualifiers, '
         "idx_docs_text_ifind": "full-text search over docs.text (kg_TXT) has no iFind index to read",
     }
 
+    #: The iFind index on property values. No IVG query reads it, only a caller's own
+    #: ``%FIND search_index(idx_props_val_ifind, ...)``, and it files every ``rdf_props`` row a write adds: about 60 of
+    #: the 75 us the endpoint ``id`` row costs an edge of ``BulkIngestEdgesSQL``. So setup builds it only when asked
+    #: (``initialize_schema(property_text_index=True)``, 4.9.0), and never drops one a namespace has.
+    PROPERTY_TEXT_INDEX = "idx_props_val_ifind"
+    PROPERTY_TEXT_INDEX_DDL = "CREATE INDEX idx_props_val_ifind ON TABLE Graph_KG.rdf_props (val) AS %iFind.Index.Basic"
+
     @staticmethod
     def _one_line(error, limit: int = 300) -> str:
         """A server error on one line (IRIS's span several: SQLCODE, Location, %msg), at most ``limit`` characters."""
@@ -636,7 +640,9 @@ CREATE INDEX idx_edges_confidence ON Graph_KG.rdf_edges(JSON_VALUE(qualifiers, '
             skipped.append({"index": name, "table": table, "reason": reason})
 
     @staticmethod
-    def ensure_indexes(cursor, skipped: Optional[list] = None) -> Dict[str, bool]:
+    def ensure_indexes(
+        cursor, skipped: Optional[list] = None, *, property_text_index: bool = False
+    ) -> Dict[str, bool]:
         """
         Create performance indexes if they don't exist. Safe for existing databases.
 
@@ -646,6 +652,9 @@ CREATE INDEX idx_edges_confidence ON Graph_KG.rdf_edges(JSON_VALUE(qualifiers, '
                 not be created and does not exist: the optional ones (iFind, the confidence expression index) and the
                 plain ones alike. ``reason`` is the server's error on one line. An index that already existed, or that
                 the ALTER TABLE fallback created, is not listed (4.7.2).
+            property_text_index: Create the iFind index on property values (:attr:`PROPERTY_TEXT_INDEX`) too. Off,
+                nothing naming it is sent: a namespace without it stays without it, and one that has it keeps it, so
+                the result has no entry for it (4.9.0).
 
         Returns:
             Dict mapping index name to success status
@@ -682,10 +691,7 @@ CREATE INDEX idx_edges_confidence ON Graph_KG.rdf_edges(JSON_VALUE(qualifiers, '
                 "idx_labels_s_label",
                 "CREATE INDEX idx_labels_s_label ON Graph_KG.rdf_labels (s, label)",
             ),
-            (
-                "idx_props_val_ifind",
-                "CREATE INDEX idx_props_val_ifind ON TABLE Graph_KG.rdf_props (val) AS %iFind.Index.Basic",
-            ),
+            *([(GraphSchema.PROPERTY_TEXT_INDEX, GraphSchema.PROPERTY_TEXT_INDEX_DDL)] if property_text_index else []),
             (
                 "idx_docs_graph",
                 "CREATE INDEX idx_docs_graph ON Graph_KG.docs (graph_id)",

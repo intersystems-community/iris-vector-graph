@@ -82,18 +82,18 @@ relationship's properties as JSON, `weight` among them when it is not 1.0.
 
 ### Indexes on the graph tables
 
-| Index                                                    | On                                                                        |
-| -------------------------------------------------------- | ------------------------------------------------------------------------- |
-| `idx_labels_s`, `idx_labels_label`, `idx_labels_s_label` | `rdf_labels (s)`, `(label)`, `(s, label)`                                 |
-| `idx_props_s`, `idx_props_key`, `idx_props_s_key`        | `rdf_props (s)`, `(key)`, `(s, key)`                                      |
-| `idx_props_key_valkey`                                   | `rdf_props (key, val_key)`                                                |
-| `idx_props_val_ifind`                                    | `rdf_props (val)`, `%iFind.Index.Basic`                                   |
-| `idx_edges_s`, `idx_edges_oid`, `idx_edges_p`            | `rdf_edges (s)`, `(o_id)`, `(p)`                                          |
-| `idx_edges_s_p`, `idx_edges_p_oid`                       | `rdf_edges (s, p)`, `(p, o_id)`                                           |
-| `idx_edges_graph_id`, `idx_edges_graph_oid`              | `rdf_edges (graph_id)`, `(graph_id, o_id)` (the second new in 4.6.0)      |
-| `idx_edges_confidence`                                   | `JSON_VALUE(qualifiers, '$.confidence' RETURNING INTEGER)`                |
-| `idx_edges_adj`                                          | `rdf_edges (graph_id, s, p, o_id, qualifiers, ekey) AS Graph.KG.AdjIndex` |
-| `idx_labels_adj`                                         | `rdf_labels (graph_id, s, label) AS Graph.KG.LabelIndex`                  |
+| Index                                                    | On                                                                                                           |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `idx_labels_s`, `idx_labels_label`, `idx_labels_s_label` | `rdf_labels (s)`, `(label)`, `(s, label)`                                                                    |
+| `idx_props_s`, `idx_props_key`, `idx_props_s_key`        | `rdf_props (s)`, `(key)`, `(s, key)`                                                                         |
+| `idx_props_key_valkey`                                   | `rdf_props (key, val_key)`                                                                                   |
+| `idx_props_val_ifind`                                    | `rdf_props (val)`, `%iFind.Index.Basic`; built only by `initialize_schema(property_text_index=True)` (4.9.0) |
+| `idx_edges_s`, `idx_edges_oid`, `idx_edges_p`            | `rdf_edges (s)`, `(o_id)`, `(p)`                                                                             |
+| `idx_edges_s_p`, `idx_edges_p_oid`                       | `rdf_edges (s, p)`, `(p, o_id)`                                                                              |
+| `idx_edges_graph_id`, `idx_edges_graph_oid`              | `rdf_edges (graph_id)`, `(graph_id, o_id)` (the second new in 4.6.0)                                         |
+| `idx_edges_confidence`                                   | `JSON_VALUE(qualifiers, '$.confidence' RETURNING INTEGER)`                                                   |
+| `idx_edges_adj`                                          | `rdf_edges (graph_id, s, p, o_id, qualifiers, ekey) AS Graph.KG.AdjIndex`                                    |
+| `idx_labels_adj`                                         | `rdf_labels (graph_id, s, label) AS Graph.KG.LabelIndex`                                                     |
 
 The last two are the **Adjacency Index** (spec 252): functional indexes whose callbacks write `^KG("out")`, `("in")`
 and `("label")` in the row's own transaction.

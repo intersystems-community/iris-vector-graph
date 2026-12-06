@@ -48,7 +48,8 @@ class TestSchemaInitialization:
 
         cursor = self.conn.cursor()
         status = GraphSchema.ensure_indexes(cursor)
-        for optional in ("idx_props_val_ifind", "idx_edges_confidence"):
+        assert "idx_props_val_ifind" not in status  # 4.9.0: built only with property_text_index=True
+        for optional in ("idx_docs_text_ifind", "idx_edges_confidence"):
             assert optional in status, f"Status dict missing key {optional}"
 
     def test_core_procedure_matchedges_callable(self):
