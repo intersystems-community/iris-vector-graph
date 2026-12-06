@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The quick tier's E2E selection (4.8.0): which tests/e2e files can a change reach?
+"""The quick tier's E2E selection (4.9.0): which tests/e2e files can a change reach?
 
     scripts/dev/quick_tier.py [--base REV]          the files, one per line (stdout); the reasons on stderr
 

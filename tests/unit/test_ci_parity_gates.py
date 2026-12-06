@@ -68,7 +68,7 @@ def test_ci_parity_runs_the_gate(gate, path, pending, _container):
     assert hits, f"scripts/ci-parity.sh does not run {path} ({gate})"
     lines = _command_lines()
     if path.startswith("tests/unit/"):
-        # 4.8.0: the unit suites are background jobs (scripts/dev/parallel_jobs.sh); the exit code is read when they are
+        # 4.9.0: the unit suites are background jobs (scripts/dev/parallel_jobs.sh); the exit code is read when they are
         # waited for, and that wait sets `status=1` (tests/unit/test_480_ci_parity_parallel.py pins each wait)
         starts = [i for i, ln in enumerate(lines) if re.match(r'pj_start "unit-', ln)]
         assert starts, f"ci-parity runs {path} as part of the unit suite, but starts no unit job"

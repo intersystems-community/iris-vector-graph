@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The quick tier (4.8.0): run it on every commit. Minutes, not hours.
+# The quick tier (4.9.0): run it on every commit. Minutes, not hours.
 #
 # usage: scripts/dev/quick.sh [--base REV] [-n N]       (--base: diff for the E2E selection, default HEAD)
 #

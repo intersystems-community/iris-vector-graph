@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the TCK under several drivers at the same time, each sharded over namespaces of its own (4.8.0).
+# Run the TCK under several drivers at the same time, each sharded over namespaces of its own (4.9.0).
 #
 # usage: scripts/tck/run_drivers.sh [-n SHARDS] [--keep] <outdir> <label=python> [<label=python> ...]
 #   label    letters and digits, e.g. 540 or 541; names the driver's results (<outdir>/<label>/) and namespaces

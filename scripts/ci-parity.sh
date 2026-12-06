@@ -22,7 +22,7 @@
 # running, scripts/dev/driver_matrix.sh runs the property-reading E2E files under the same two interpreters, in a
 # scratch namespace made for this run and dropped after.
 #
-# Speed (4.8.0): the venvs are built at the same time, then the three unit suites (every interpreter and driver the
+# Speed (4.9.0): the venvs are built at the same time, then the three unit suites (every interpreter and driver the
 # gate named, none dropped) run at the same time, each in a copy of the tree of its own and under pytest-xdist
 # (IVG_UNIT_WORKERS workers each, default a third of the cores, 2 to 8). The unit suite never touches the container (the
 # Docker daemon is hidden), so the three share nothing. A job that fails, or is killed, fails the script
@@ -66,7 +66,7 @@ done
 
 driver_of() { "$1" -c 'import importlib.metadata as m; print(m.version("intersystems-irispython"))'; }
 
-# 4.8.0: the venvs are built, and then the unit suites run, at the same time (scripts/dev/parallel_jobs.sh). The three
+# 4.9.0: the venvs are built, and then the unit suites run, at the same time (scripts/dev/parallel_jobs.sh). The three
 # runs share nothing, so one after another was 16 of the script's 21 minutes. Each has a copy of the tree of its own
 # ($WORK/src-<tag>), its own venv and its own pytest-xdist workers; every job's output is printed in the order the jobs
 # were started, and a job that fails (or never reports) fails the script.

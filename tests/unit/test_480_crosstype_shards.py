@@ -1,4 +1,4 @@
-"""4.8.0: tests/e2e/test_460_r308_crosstype_e2e.py in slices, and what proves the slices add up to the whole.
+"""4.9.0: tests/e2e/test_460_r308_crosstype_e2e.py in slices, and what proves the slices add up to the whole.
 
 The file's six tests (two graph modes x comparison, math, size) loop their family's cases (962, 533, 47), with a
 %SYSTEM.SQL.Purge before every case so that none is answered from an earlier case's cached plan (the file exists to catch a plan that keeps the

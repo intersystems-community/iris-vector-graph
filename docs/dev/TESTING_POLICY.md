@@ -311,7 +311,7 @@ Private method through a throwaway subclass.
 - Timing assertions do not run under load. A full-suite run alongside other
   work is not a benchmark; rerun a timing failure alone before believing it.
 
-### Tiers and parallel runs (4.8.0)
+### Tiers and parallel runs (4.9.0)
 
 Three tiers, cheapest first. A faster tier never replaces the one after it.
 
@@ -356,7 +356,10 @@ checkout) and drops after. Four rules keep that sound (`tests/xdist_ivg.py`, `te
 Recheck after any pytest or xdist upgrade.
 
 **Timing.** `IVG_TIMING_LOG=<file>` appends one JSON line per test phase as it ends, so a run of hours is readable while
-it goes; `scripts/dev/timing_report.py <file> [--top N]` turns it into a per-file table.
+it goes; `scripts/dev/timing_report.py <file> [--top N]` turns it into a per-file table. `e2e_parallel.sh` sets
+`IVG_GATE_PARALLEL=1`, so the two throughput floors (`test_stress_ingest`, `test_480_bulk_ingest_endpoint_id_cost`)
+skip as `gate_skips.txt` allows; their loads still run. The other wall-clock ceilings (the label-OR hop, the five-hop
+VLP, retune growth, SHACL) still run beside the workers: rerun one that fails alone before believing it.
 
 **The crosstype file is sliced, not scheduled.** `test_460_r308_crosstype_e2e.py` is six tests (two graph modes by the
 comparison, math and size families) that each loop 47 to 962 cases, purging the SQL plan cache before every case so that

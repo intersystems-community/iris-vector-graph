@@ -1,4 +1,4 @@
-"""4.8.0: parallel E2E under pytest-xdist, one scratch namespace per worker.
+"""4.9.0: parallel E2E under pytest-xdist, one scratch namespace per worker.
 
 Switch: `IVG_XDIST_NAMESPACES=1` (scripts/dev/e2e_parallel.sh sets it). Off, `-n` still works for the unit suite, and
 an E2E run under xdist is refused where it connects (`require_own_namespace`), never run in a namespace the workers

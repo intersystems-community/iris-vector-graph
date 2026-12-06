@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the E2E suite across N pytest-xdist workers, each in a namespace of its own (4.8.0).
+# Run the E2E suite across N pytest-xdist workers, each in a namespace of its own (4.9.0).
 #
 # usage: scripts/dev/e2e_parallel.sh [-n N] [pytest args ...]     (default N = $IVG_E2E_WORKERS or 4)
 #

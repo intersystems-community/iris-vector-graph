@@ -66,7 +66,7 @@ NAME_PREFIX = "IVG460FXG"
 #: controller makes them once, from the ids the first worker collected, and drops them; a worker makes and drops
 #: none and only checks that the controller was asked to.
 ROLES = ("solo", "controller", "worker")
-#: How many namespaces `prepare` installs at once (default 1: one after another, as before 4.8.0).
+#: How many namespaces `prepare` installs at once (default 1: one after another, as before 4.9.0).
 MAKE_JOBS_VAR = "IVG_GATE_MAKE_JOBS"
 #: Creating a namespace edits the instance's configuration; only the installs that follow overlap.
 _MAKE_LOCK = threading.Lock()

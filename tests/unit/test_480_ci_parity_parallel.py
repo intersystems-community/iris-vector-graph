@@ -1,4 +1,4 @@
-"""4.8.0: scripts/ci-parity.sh builds its venvs and runs its three unit suites at the same time.
+"""4.9.0: scripts/ci-parity.sh builds its venvs and runs its three unit suites at the same time.
 
 The three unit runs (Python 3.12 with each driver, Python 3.13) took 5.4 minutes each, one after another, of the
 script's 21. Nothing in one depends on another, so they now run side by side (`scripts/dev/parallel_jobs.sh`), each in

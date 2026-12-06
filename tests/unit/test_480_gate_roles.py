@@ -1,4 +1,4 @@
-"""4.8.0: the gate's scratch namespaces under pytest-xdist.
+"""4.9.0: the gate's scratch namespaces under pytest-xdist.
 
 Serial, every process made the namespaces its collected tests needed. Under xdist every worker collects every test, so
 each of N workers would make and drop the same ~25 namespaces (each an IVG install), at once, before the first test:

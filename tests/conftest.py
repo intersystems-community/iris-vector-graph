@@ -20,7 +20,7 @@ import pytest
 
 logger = logging.getLogger(__name__)
 
-# 4.8.0: under pytest-xdist with IVG_XDIST_NAMESPACES=1 (scripts/dev/e2e_parallel.sh) a worker's namespace is its own
+# 4.9.0: under pytest-xdist with IVG_XDIST_NAMESPACES=1 (scripts/dev/e2e_parallel.sh) a worker's namespace is its own
 # (IVG470W<n>), put in the environment here, before IVG_NAMESPACE is read below and by every module after this one.
 from tests import xdist_ivg  # noqa: E402
 
@@ -621,7 +621,7 @@ def iris_test_container():
 def iris_connection(iris_test_container):
     import subprocess as _sp
 
-    xdist_ivg.require_own_namespace(os.environ, _IVG_NAMESPACE)  # 4.8.0: no two xdist workers share a namespace
+    xdist_ivg.require_own_namespace(os.environ, _IVG_NAMESPACE)  # 4.9.0: no two xdist workers share a namespace
 
     container_name = iris_test_container.get_container_name()
     cip = _sp.run(
@@ -1032,7 +1032,7 @@ def arno_iris_connection():
             f"{_ARNO_CONTAINER} not running. "
             f"Start with: scripts/enterprise-container.sh up"
         )
-    # 4.8.0: after the skip, so a run with no container (the CI unit suite under -n) skips instead of raising
+    # 4.9.0: after the skip, so a run with no container (the CI unit suite under -n) skips instead of raising
     xdist_ivg.require_own_namespace(os.environ, _IVG_NAMESPACE)
 
     cip = _sp.run(
@@ -1264,14 +1264,14 @@ def pytest_configure(config):
     config.addinivalue_line("markers", "integration: mark test as integration test")
     config.addinivalue_line("markers", "e2e: mark test as end-to-end test")
     config.addinivalue_line("markers", "performance: mark test as performance benchmark")
-    # 4.8.0: IVG_TIMING_LOG=<file> appends a line per test phase as it finishes (tests/timing_log.py)
+    # 4.9.0: IVG_TIMING_LOG=<file> appends a line per test phase as it finishes (tests/timing_log.py)
     from tests import timing_log
 
     timing_log.register(config)
     # 4.6.0 R309: the scratch namespaces the gated E2E files need, and with IVG_GATE=1 the skip gate
     from tests.e2e import gate
 
-    # 4.8.0: pytest-xdist. First: it sets the run id the gate's namespace names are built from.
+    # 4.9.0: pytest-xdist. First: it sets the run id the gate's namespace names are built from.
     def _gate_groups(path):
         plan = config.pluginmanager.get_plugin("ivg-gate-namespaces")
         return plan._groups(path) - plan._caller  # a group the caller (or this worker's own namespace) names is not made

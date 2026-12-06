@@ -1,4 +1,4 @@
-"""4.8.0: parallel E2E, one scratch namespace per pytest-xdist worker.
+"""4.9.0: parallel E2E, one scratch namespace per pytest-xdist worker.
 
 The E2E suite ran serially in one namespace (about 2h45m, one core of a 32-core host). Running it under pytest-xdist
 is only safe when no two workers can read or write the same namespace, and when the files that assume a namespace to

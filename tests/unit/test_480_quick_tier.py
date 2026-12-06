@@ -1,4 +1,4 @@
-"""4.8.0: the quick tier. scripts/dev/quick_tier.py picks the E2E files a change can reach.
+"""4.9.0: the quick tier. scripts/dev/quick_tier.py picks the E2E files a change can reach.
 
 A developer runs the quick tier on every commit: the whole unit suite under pytest-xdist, plus the E2E files that
 import a changed module (or mention a changed ObjectScript class), plus a small fixed smoke set of E2E files that

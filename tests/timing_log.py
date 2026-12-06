@@ -1,4 +1,4 @@
-"""4.8.0: IVG_TIMING_LOG=<file>: one JSON line per test phase, appended as each finishes (readable mid-run, xdist-safe).
+"""4.9.0: IVG_TIMING_LOG=<file>: one JSON line per test phase, appended as each finishes (readable mid-run, xdist-safe).
 
     {"t": <epoch seconds at the end of the phase>, "nodeid": ..., "when": "setup|call|teardown", "outcome": ...,
      "duration": <seconds>, "worker": "gw0"|"master", "pid": ...}

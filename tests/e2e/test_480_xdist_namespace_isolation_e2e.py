@@ -1,4 +1,4 @@
-"""4.8.0: two xdist workers cannot see each other's data.
+"""4.9.0: two xdist workers cannot see each other's data.
 
 Run serially (no xdist, or `-n 1`) each case checks the connection is in the namespace the run names. Run under
 scripts/dev/e2e_parallel.sh (`-n N`, per-worker namespaces) every case, one per work unit and scheduled first

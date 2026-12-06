@@ -1,4 +1,4 @@
-"""4.8.0: scripts/dev/timing_report.py turns an IVG_TIMING_LOG into a per-file table (seconds, share), biggest first."""
+"""4.9.0: scripts/dev/timing_report.py turns an IVG_TIMING_LOG into a per-file table (seconds, share), biggest first."""
 
 from __future__ import annotations
 

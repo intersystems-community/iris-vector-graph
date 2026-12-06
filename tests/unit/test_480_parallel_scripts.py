@@ -1,4 +1,4 @@
-"""4.8.0: scripts/dev/e2e_parallel.sh is the one supported way to run the E2E suite under pytest-xdist.
+"""4.9.0: scripts/dev/e2e_parallel.sh is the one supported way to run the E2E suite under pytest-xdist.
 
 It must turn on per-worker namespaces, ask for `--dist loadgroup`, take only a positive integer for the worker count, and
 keep gate mode (a skip fails) on by default. IVG_E2E_DRY_RUN=1 prints the command instead of running it.

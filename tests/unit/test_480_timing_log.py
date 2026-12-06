@@ -1,4 +1,4 @@
-"""4.8.0: IVG_TIMING_LOG=<file> appends one JSON line per test phase, as each finishes.
+"""4.9.0: IVG_TIMING_LOG=<file> appends one JSON line per test phase, as each finishes.
 
 `--durations` and `--junitxml` are written when the run ends, so a run of hours shows nothing until it is over (nobody
 knew which E2E files held the hours). The log is readable while the run goes, works under pytest-xdist (each worker

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run tests/e2e/test_460_r308_crosstype_e2e.py in N slices at the same time, one namespace each (4.8.0).
+# Run tests/e2e/test_460_r308_crosstype_e2e.py in N slices at the same time, one namespace each (4.9.0).
 #
 # usage: scripts/dev/crosstype_sharded.sh [-n N] [--keep] [pytest args ...]      (default N = 4)
 #

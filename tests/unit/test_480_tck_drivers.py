@@ -1,4 +1,4 @@
-"""4.8.0: scripts/tck/run_drivers.sh runs the TCK under every driver at the same time, each sharded over namespaces.
+"""4.9.0: scripts/tck/run_drivers.sh runs the TCK under every driver at the same time, each sharded over namespaces.
 
 The release gate ran the TCK once per driver, each in one namespace: about 13 minutes per run, 3896 scenarios, the areas
 one after another. run_sharded.sh already deals areas to namespaces; this adds the namespaces (made at once, dropped
