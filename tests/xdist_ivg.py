@@ -228,12 +228,33 @@ def components(file_groups: Dict[str, Set[str]]) -> Dict[str, str]:
 
 #: Files to split into work units, and the part of an item's id that names its unit: (name, pattern, first). `first`: the
 #: units go to the head of the queue, so each worker starts with one (the isolation cases must meet each other).
-_SPLIT = {
-    "test_460_r306_algorithm_oracle_e2e.py": (
-        "r306",
-        # `[arno-seed0-20]`, `[no_arno-bipartite_scc-both-classical]`: the mode, then the seed or periodic family
-        re.compile(r"\[((?:no_)?arno-[^-\]]+)"), False),
-    "test_480_xdist_namespace_isolation_e2e.py": ("isolation", re.compile(r"\[(w\d+)\]"), True),
+_MODES = ("arno", "no_arno")
+
+
+def _oracle_key(nodeid: str) -> Optional[str]:
+    """`mode-graph` of an oracle id. `[arno-seed0-20]`, `[no_arno-bipartite_scc-both-classical]`: the mode, then the
+    seed or periodic family; pytest 8 writes some ids of the same file graph first (`[seed0-arno-20]`), so the mode
+    is looked for in either of the first two places. A test with no graph fixture keys on its mode and first
+    parameter, which is a unit of its own."""
+    m = re.search(r"\[([^\]]*)\]$", nodeid)
+    if not m:
+        return None
+    parts = m.group(1).split("-")
+    if parts[0] in _MODES and len(parts) > 1:
+        return f"{parts[0]}-{parts[1]}"
+    if len(parts) > 1 and parts[1] in _MODES:
+        return f"{parts[1]}-{parts[0]}"
+    return None
+
+
+def _isolation_key(nodeid: str) -> Optional[str]:
+    m = re.search(r"\[(w\d+)\]", nodeid)
+    return m.group(1) if m else None
+
+
+_SPLIT: Dict[str, tuple] = {
+    "test_460_r306_algorithm_oracle_e2e.py": ("r306", _oracle_key, False),
+    "test_480_xdist_namespace_isolation_e2e.py": ("isolation", _isolation_key, True),
 }
 FIRST_PREFIX = "first:"
 
@@ -243,11 +264,11 @@ def _split(nodeid: str):
     rule = _SPLIT.get(path.rsplit("/", 1)[-1])
     if rule is None:
         return None
-    name, rx, first = rule
-    m = rx.search(nodeid)
-    if not m:
+    name, key_of, first = rule
+    key = key_of(nodeid)
+    if key is None:
         raise ValueError(f"{name}: no unit key in the id {nodeid!r}; fix tests/xdist_ivg.py _SPLIT")
-    return name, m.group(1), first
+    return name, key, first
 
 
 def split_key(nodeid: str) -> Optional[str]:

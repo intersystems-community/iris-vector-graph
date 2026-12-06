@@ -260,6 +260,11 @@ def test_a_container_wide_file_is_in_the_serial_group_of_its_kind():
     ("tests/e2e/test_460_r306_algorithm_oracle_e2e.py::test_closeness[no_arno-bipartite_scc-both-classical]",
      "no_arno-bipartite_scc"),
     ("tests/e2e/test_460_r306_algorithm_oracle_e2e.py::test_scc[arno-walkthrough]", "arno-walkthrough"),
+    # pytest 8 puts the graph before the mode in some ids of the same file: the same unit either way
+    ("tests/e2e/test_460_r306_algorithm_oracle_e2e.py::test_kg_pagerank[seed0-arno-20]", "arno-seed0"),
+    ("tests/e2e/test_460_r306_algorithm_oracle_e2e.py::test_closeness[bipartite_scc-no_arno-both-classical]",
+     "no_arno-bipartite_scc"),
+    ("tests/e2e/test_460_r306_algorithm_oracle_e2e.py::test_ppr[seed3-no_arno-30-1e-06-0]", "no_arno-seed3"),
 ])
 def test_the_oracle_file_is_split_by_mode_and_seed(nodeid, key):
     assert x.split_key(nodeid) == key
@@ -273,6 +278,8 @@ def test_a_file_not_in_the_split_table_is_never_split():
 def test_a_split_file_with_an_id_the_rule_cannot_read_fails_loudly():
     with pytest.raises(ValueError, match="r306"):
         x.split_key("tests/e2e/test_460_r306_algorithm_oracle_e2e.py::test_scc")
+    with pytest.raises(ValueError, match="r306"):  # the mode is in neither of the first two places
+        x.split_key("tests/e2e/test_460_r306_algorithm_oracle_e2e.py::test_ppr[30-1e-06-arno]")
 
 
 # --------------------------------------------------------------------------- the real file list
