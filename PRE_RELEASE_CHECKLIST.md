@@ -302,6 +302,14 @@ SHACL class hierarchy is read from every graph in 4.8.0 (USER_GUIDE, KNOWN_ISSUE
 first for the next release (`specs/release-4.9.0/plan.md`); §2b ObjectScript line coverage is not run for 4.8.0 and
 is queued to run in the background after the release.
 
+§9: Tom authorized the chain on 2026-12-03 (once the pending fixes are merged and the Studio gates are green) and
+confirmed on 2026-12-04 that it may run unattended. CHANGELOG dated 2026-12-05 (`cebdc3c6`); ci-parity passed on
+`cebdc3c6`. GitHub CI (27 min) and Quickstart green on `cebdc3c6`; main fast-forwarded from `fd9a0bd4` to
+`cebdc3c6`; tag `v4.8.0`; built at the tag (73 classes in the wheel), `twine check` passed; PyPI
+(<https://pypi.org/project/iris-vector-graph/4.8.0/>); GitHub release with the CHANGELOG section, its two relative
+links pointed at the files at the tag; clean venv (Python 3.13, `intersystems-irispython` 5.4.2) installs 4.8.0 and
+imports with `-I -W error`.
+
 ### 4.7.2 — setup in a shared schema, erase reaches BM25, Bolt transactions, a ledger verify that reads by graph, a failed `kg_RRF_FUSE` leg raises (2026-11-29)
 
 Patch release on branch `release-4.7.2`, 37 commits after 4.7.1's tag (`0c451a4d`), tagged at `dffe4fe7`; `origin/main`
