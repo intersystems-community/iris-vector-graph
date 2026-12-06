@@ -160,7 +160,8 @@ a diff and a replay into an empty namespace; check each value and type. Verify e
 4. **Given** a chain with revisions from 4.8.0 and 4.9.0, **When** it is exported (spec 263) twice, **Then** the two
    exports are byte-identical, and the 4.8.0 revisions' lines are the bytes 4.8.0 exported.
 5. **Given** a diff or replay over a range that spans both versions, **When** it runs, **Then** each value keeps the
-   type its revision recorded, and an untyped (4.8.0) record reads as the text it holds.
+   type its revision recorded; an untyped (4.8.0) record's value is the text it holds, and a replay writes that text
+   unmarked, so it reads by FR-014.
 
 ---
 
@@ -182,10 +183,11 @@ the dry run and prove it read-only by a before/after snapshot.
 
 1. **Given** a 4.8.0 namespace, **When** it is upgraded, **Then** every node and relationship value reads back as 4.8.0
    read it through `RETURN x.p` (FR-011), and from then on new writes keep their own type.
-2. **Given** the upgrade's dry run, **When** it runs, **Then** it reports how many values it would mark per kind and
-   graph, and a before/after snapshot of the whole namespace is identical.
-3. **Given** an interrupted upgrade, **When** it runs again, **Then** it finishes the remaining rows and marks no row
-   twice; reads during and after the interruption answer correctly.
+2. **Given** the upgrade's dry run, **When** it runs, **Then** it reports the typed-storage step it would take
+   (install the triggers, turn typed storage on, record the class fingerprint) and writes no marker, and a
+   before/after snapshot of the whole namespace is identical.
+3. **Given** an upgrade interrupted after some of its steps, **When** `initialize_schema()` runs again, **Then** it
+   finishes the remaining steps and repeats none; reads during and after the interruption answer as 4.8.0 read them.
 4. **Given** an upgraded namespace, **When** `status()` runs, **Then** it reports typed storage on, the typed classes
    deployed, and the number of type markers per graph.
 5. **Given** an upgraded namespace and IVG 4.8.0, **When** 4.8.0 reads it, **Then** it reads and writes as it did before the upgrade, and a value it writes reads in 4.9.0 as unmarked
@@ -263,7 +265,8 @@ value and its kind with the Python answer.
   concatenation, `size()`, `toString()`, `toInteger()`, `toFloat()`, `toBoolean()` and the list predicates MUST use
   the stored type on nodes and relationships, as openCypher does.
 - **FR-008**: The boolean legacy-spelling match MUST go: an equality with a boolean matches only a stored boolean.
-- **FR-009**: The `'inf'` rule MUST go: a stored string that spells an infinity or NaN is a string to every filter.
+- **FR-009**: The `'inf'` rule MUST go: a node string that spells an infinity or NaN, and any string 4.9.0 writes
+  that spells one, is a string to every filter (FR-014 states the unmarked relationship case).
 - **FR-010**: Reads and filters MUST cost no more than the budgets in SC-004 and SC-005.
 
 #### Existing data and upgrade
@@ -276,13 +279,17 @@ value and its kind with the Python answer.
   dry run and a count of the rows it changes. The UPGRADE notes and CHANGELOG MUST say that a `= true` filter over
   such rows stops matching, and name the call.
 - **FR-013**: The upgrade MUST run automatically inside `initialize_schema()`, as earlier migrations do, and it MUST be
-  resumable, idempotent, scoped per graph, and have a dry run that a before/after snapshot proves read-only. A marker
+  resumable, idempotent, and have a dry run that a before/after snapshot proves read-only. A marker
   is needed only where a value's type differs from the type 4.8.0 reads from its bytes (research R1), so by FR-011 the
   upgrade writes no marker for existing values: it installs what keeps markers honest (FR-017) and turns typed
-  storage on.
+  storage on for the whole namespace (all graphs).
 - **FR-014**: A value without a marker (every value written before the upgrade, a value an older IVG writes, and any
-  4.9.0 value whose type 4.8.0's rules already read correctly) MUST read by 4.8.0's `RETURN` rules, except the boolean
-  legacy spellings (FR-012) and the `'inf'` rule (FR-009), so no read answers worse than 4.8.0 did.
+  4.9.0 value whose bytes already say its kind) MUST be read by every reader **and every filter, sort and
+  comparison** as 4.8.0's `RETURN` reads it, so no read answers worse than 4.8.0 did and a filter always agrees with
+  `RETURN`. On a node, 4.8.0's `RETURN` reads `'1'`, `'True'` and `'inf'` as strings, so FR-008, FR-009 and FR-012
+  follow. On a relationship, 4.8.0's `RETURN` reads an unmarked JSON string that spells a number, or `"INF"`, as the
+  number: that is how 4.8.0's Cypher stored numbers, and it stays the reading; a string 4.9.0 writes there carries a
+  marker and is a string everywhere.
 - **FR-015**: `status()` MUST report whether typed storage is on, whether the deployed classes are the typed ones
   (FR-026), and the number of type markers, per graph.
 - **FR-016**: `verify()` MUST report a value whose marker contradicts the stored value (a marker saying number over

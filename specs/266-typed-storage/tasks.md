@@ -36,13 +36,15 @@ namespaces, under `nice`, 8 cores, one heavy run at a time. Ports come from `tes
 ### Tests first
 
 - [ ] T005 [P] Unit tests for the marker rule of data-model.md ("a marker only when the kind differs from 4.8.0's
-      reading of the bytes"), one case per fixture value, node and relationship, in
+      reading of the bytes"), one case per fixture value, node and relationship; and that the generated read guard is true for every marked
+      case and false for every other, in
       `tests/unit/test_266_marker_rule.py`
 - [ ] T006 [P] E2E tests for `Graph.KG.TypedStore` set/get/kill by natural key, default and named graph, in
       `tests/e2e/test_266_typedstore_e2e.py`
 - [ ] T007 [P] E2E trigger tests on `rdf_props` and `rdf_edges`: the marker is killed by every older-style UPDATE
       (identical text, same text other kind, `%NOCHECK`, `%NOINDEX`, `%NOLOCK`, `%NOJOURN`, object save), by DELETE,
-      and kept by `%NOTRIGGER`; on `rdf_edges` with the spec 252 functional index declared and not, beside item 11's
+      and kept by `%NOTRIGGER`; rows of the default graph (NULL or `''` `graph_id`) and with a NULL `ekey` (no
+      `<SUBSCRIPT>`, and a 4.8.0 write still succeeds); on `rdf_edges` with the spec 252 functional index declared and not, beside item 11's
       BEFORE trigger, in `tests/e2e/test_266_triggers_e2e.py`
 - [ ] T008 [P] E2E test that a staged marker of a typed UPDATE lands after the statement and is gone after a failed or
       rolled-back statement, in `tests/e2e/test_266_staging_e2e.py`
@@ -61,6 +63,9 @@ namespaces, under `nice`, 8 cores, one heavy run at a time. Ports come from `tes
 
 ### Implementation
 
+- [ ] T012b [P] Static test (contracts/storage.md "Every reader has a twin or an exemption"): translate the TCK
+      scenarios and the T010 matrix for a typed namespace and assert no old-name reader is applied to a stored property
+      or qualifier leaf; and that no IVG delete statement uses `%NOTRIGGER`; in `tests/unit/test_266_no_old_readers.py`
 - [ ] T013 Create `iris_src/src/Graph/KG/TypedStore.cls` (`SetProp`, `GetProp`, `KillProp`, `SetQual`, `GetQual`,
       `KillQual`, `Stage`, `Flush`, `CheckDeployed`), pure ObjectScript (AGENTS.md hard rule 2); run the
       objectscript-guardrails and objectscript-review checklists first
@@ -76,7 +81,7 @@ namespaces, under `nice`, 8 cores, one heavy run at a time. Ports come from `tes
       for `RETURN x.p`, `properties(x)` and `ORDER BY x.p`, behind a module flag so the spike can be measured on and
       off)
 - [ ] T018 **Gate SC-005.** Benchmark script `scripts/bench/typed_read_spike.py`: 100,000 nodes, shapes `RETURN n.a,
-    n.b, n.c`, `properties(n)`, `ORDER BY n.p`, a filter, a relationship `RETURN r.p`; at least 10 interleaved A/B
+  n.b, n.c`, `properties(n)`, `ORDER BY n.p`, a filter, a relationship `RETURN r.p`; at least 10 interleaved A/B
       runs each on the Studio, medians and spread. Every shape within 5% of the spike off. If any shape is over, try
       the per-key flag (research R2); if still over, stop and report to the lead. No user story starts before this
       passes.
@@ -132,7 +137,8 @@ namespaces, under `nice`, 8 cores, one heavy run at a time. Ports come from `tes
 ### Tests first
 
 - [ ] T032 [P] [US2] E2E tests, one per relationship writer `E1`-`E24` and `i1`-`i5`, of the stored qualifiers bytes
-      (native leaves) and the row marker, and the same-text-other-kind write (FR-003), in `tests/e2e/test_266_us2_edge_writers_e2e.py`
+      (native leaves) and the row marker, and the same-text-other-kind write (FR-003); a 4.9.0 single-leaf `SET r.k`, `REMOVE r.k` and ledger `set_qual` on
+      a row whose other leaves carry markers keep those markers, in `tests/e2e/test_266_us2_edge_writers_e2e.py`
 - [ ] T033 [P] [US2] E2E tests of spec US2 scenarios 1-4 and quickstart "A relationship number survives a Cypher
       write" in `tests/e2e/test_266_us2_e2e.py`
 - [ ] T034 [P] [US2] E2E test that an older write to one leaf unmarks the whole row and the others read by 4.8.0's
@@ -191,7 +197,8 @@ namespaces, under `nice`, 8 cores, one heavy run at a time. Ports come from `tes
       `tests/unit/test_480_state_root_oracle.py`, `tests/unit/test_480_ledger_chain.py`,
       `tests/unit/test_480_ledger_chain_source.py`, `tests/unit/test_480_unreadable_export.py`,
       `tests/unit/test_263_ledger_export_stable.py`, and the e2e files listed in R5; record the run
-- [ ] T048 [P] [US4] Unit tests for the wire op `type`, canonical value text and the fingerprint rule
+- [ ] T048 [P] [US4] Unit tests for the wire op `type`, canonical value text and the fingerprint rule (a string spelling another kind
+      keeps `type` in the fingerprint)
       (contracts/ledger-format.md); change `tests/unit/test_ledger_changeset.py::test_values_are_strings` on purpose to
       the typed contract in `tests/unit/test_266_changeset_types.py`
 - [ ] T049 [P] [US4] Unit tests for record flags `pt=`, `nt=`, `rv=2` order and the version 1 canonical bytes in
@@ -200,7 +207,8 @@ namespaces, under `nice`, 8 cores, one heavy run at a time. Ports come from `tes
       committed by the 4.8.0 wheel (T003) then by 4.9.0, verified by both versions, in `tests/e2e/test_266_us4_e2e.py`
 - [ ] T051 [P] [US4] E2E test that `post_commit_properties` stores `True` as a boolean (route N14) and the as-of
       scratch namespace (N15, E24) keeps kinds, in `tests/e2e/test_266_us4_routes_e2e.py`
-- [ ] T052 [P] [US4] E2E tests for spec 265 branch, merge, diff and revert carrying kinds (FR-022) in
+- [ ] T052 [P] [US4] E2E tests for spec 265 branch, merge, diff and revert carrying kinds (FR-022), including a type-only change (30 over `'30'`), which diff, merge and revert treat as a
+      change though the state root is unchanged, in
       `tests/e2e/test_266_us4_version_control_e2e.py`
 
 ### Implementation
@@ -231,7 +239,8 @@ namespaces, under `nice`, 8 cores, one heavy run at a time. Ports come from `tes
       upgrade resumed, in `tests/e2e/test_266_us5_dry_run_e2e.py`
 - [ ] T059 [P] [US5] FR-017 e2e: the released 4.8.0 wheel reads and writes an upgraded namespace and gets its own
       answers; a value it writes reads in 4.9.0 by 4.8.0's rule; the no-statement exceptions (4.8.0 ledger identical
-      skip, `bulk_create_nodes` merge, `create_edge(on_exists="skip")`) keep the 4.9.0 type, in
+      skip, `bulk_create_nodes` merge, `create_edge(on_exists="skip")`, a 4.8.0 `TemporalIndex` rewrite of identical bytes) keep the 4.9.0 type, and a
+      4.8.0 `TemporalIndex` write of new text unmarks the attribute, in
       `tests/e2e/test_266_us5_downgrade_e2e.py`
 - [ ] T060 [P] [US5] E2E tests for `status()["typed_storage"]` and the three `verify()` drift kinds with their
       repairs, in `tests/e2e/test_266_us5_status_verify_e2e.py`

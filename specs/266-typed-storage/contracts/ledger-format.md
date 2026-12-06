@@ -11,7 +11,9 @@
 `type` is one of `string`, `integer`, `float`, `boolean`, `list`, `map`, `null`. `value` is the canonical text:
 `str(int)`, `repr(float)` (`nan`, `inf`, `-inf` as is), `true` / `false`, `canonical_dumps` of a list or map, a
 string as itself. An op without `type` (an older client) is stored unmarked and recorded untyped. The changeset
-fingerprint omits `"type": "string"`.
+fingerprint omits `type` only for a string that 4.8.0 already reads as a string (the data-model.md rule); a string
+that spells another kind (`"true"`, `"[1]"`, `"\u0000"`) keeps `"type": "string"` in the fingerprint, so it never
+shares one with a 4.8.0 op that meant the other kind.
 
 ## Record
 
