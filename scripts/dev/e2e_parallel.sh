@@ -13,12 +13,15 @@
 #
 # The order (creating or deleting a namespace closes other processes' connections to the instance):
 #   make      the crosstype slice namespaces IVG470X1..XK
-#   phase A   the workers; their controller makes IVG470W1..N, one RAG namespace IVG470W<k>R each when a rag file is
-#             collected, and the gate's namespaces, all before the first test, then writes IVG_XDIST_READY_FILE;
-#             the slices start after that file. Namespaces are kept (IVG_GATE_KEEP_NAMESPACES=1) until both end.
+#   phase A   the workers; their controller makes IVG470W1..N (where the ungrouped files run, as in USER serially),
+#             one primary namespace IVG460FXG<run>W<k>P per worker and the gate's other namespaces (named as the
+#             serial gate names them; a group's files share one worker, in their serial order), all before the
+#             first test, then writes IVG_XDIST_READY_FILE; the slices start after that file. Namespaces are kept
+#             (IVG_GATE_KEEP_NAMESPACES=1) until both end.
 #   drop      every namespace of phase A (python -m tests.xdist_ivg drop-run) and the slice namespaces
-#   phase B   the files that make or drop namespaces themselves (python -m tests.xdist_ivg serial-files), serially,
-#             with nothing else running, as the serial gate runs them (throughput floors measured)
+#   phase B   the files python -m tests.xdist_ivg serial-files lists (they make or drop namespaces, run only in USER,
+#             or depend on what the files before them left), serially, with nothing else running, as the serial
+#             gate runs them (throughput floors measured)
 # IVG_E2E_OUT: where the slice log goes (default a new directory under $TMPDIR). IVG_GATE_RUN_ID may be given.
 #
 #   --crosstype-shards K    (default $IVG_E2E_CROSSTYPE_SHARDS or 4; 0 = off) test_460_r308_crosstype_e2e.py is six

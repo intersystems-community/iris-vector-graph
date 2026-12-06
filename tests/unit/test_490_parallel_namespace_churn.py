@@ -66,6 +66,35 @@ def test_the_real_tree_puts_the_files_the_studio_run_saw_make_namespaces_in_the_
         assert name not in serial, name
 
 
+def test_a_file_that_runs_only_in_user_is_serial_since_a_worker_runs_in_a_namespace_of_its_own():
+    """Run 2 on the release host: test_236_reader_gate's 10 tests and the wgproto file skipped on every worker ("runs
+    only in USER ...; this run's namespace is IVG470W1"). Serially they run in USER."""
+    src = 'pytestmark = requires_user_namespace("the Arno readers read USER\'s ^KG")\n'
+    assert x.serial_reason("tests/e2e/test_x.py", src, set()) == "runs only in USER"
+    serial = {Path(p).name for p in x.serial_files(REPO, [E2E])}
+    assert {"test_236_reader_gate.py", "test_embedded_wgproto_e2e.py"} <= serial
+    for f in sorted(E2E.glob("test_*.py")):
+        if "requires_user_namespace(" in f.read_text():
+            assert f.name in serial, f.name
+
+
+def test_a_file_whose_answer_depends_on_what_the_files_before_it_left_is_serial_and_says_why():
+    """Run 2: r247 read an HNSW index on a routed vector table another file left in the namespace it shared; the
+    opt-out file's snapshot held no ledger in a worker namespace no ledger test had run in yet."""
+    serial = set(x.serial_files(REPO, [E2E]))
+    for rel in ("tests/e2e/test_460_r247_reader_hnsw_status_e2e.py",
+                "tests/e2e/test_temporal_structural_optout_e2e.py"):
+        assert rel in serial, rel
+        assert x.serial_reason(rel, (REPO / rel).read_text(), set()) == x.ORDER_SENSITIVE[rel]
+    for rel in x.ORDER_SENSITIVE:
+        assert (REPO / rel).is_file(), rel  # a renamed file would silently go back to the workers
+
+
+def test_a_file_that_makes_namespaces_says_so():
+    assert x.serial_reason("tests/e2e/test_x.py", "ns262.recreate(NS)\n", set()) == "makes or drops namespaces"
+    assert x.serial_reason("tests/e2e/test_x.py", "def test_a():\n    pass\n", {"primary"}) is None
+
+
 def test_every_file_of_a_name_only_group_is_serial():
     serial = set(x.serial_files(REPO, [E2E]))
     for f in sorted(E2E.glob("test_*.py")):
@@ -130,9 +159,9 @@ def test_the_controller_records_the_worker_count_for_the_gate():
     assert env[x.WORKERS_VAR] == "3" and env[x.RUN_ID_VAR]
 
 
-def test_the_run_namespaces_are_every_worker_namespace_its_rag_namespace_and_the_gate_names_of_the_run():
+def test_the_run_namespaces_are_every_worker_namespace_its_primary_namespace_and_the_gate_names_of_the_run():
     names = x.run_namespaces("AB12", 2, {})
-    for ns in ("IVG470W1", "IVG470W2", "IVG470W1R", "IVG470W2R", "IVG460FXGAB12ALT", "IVG460FXGAB12P",
+    for ns in ("IVG470W1", "IVG470W2", "IVG460FXGAB12W1P", "IVG460FXGAB12W2P", "IVG460FXGAB12ALT", "IVG460FXGAB12P",
                "IVG460FXGAB12OC"):
         assert ns in names, ns
     assert len(names) == len(set(names))

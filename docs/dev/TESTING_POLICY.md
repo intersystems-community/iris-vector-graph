@@ -351,11 +351,18 @@ checkout) and drops after. Four rules keep that sound (`tests/xdist_ivg.py`, `te
 - No namespace is created or deleted while workers run. Creating or deleting one closes other processes' connections
   to the instance: on the first parallel gate (release host, 2026-12-06, 5,160 errors against 242 serially) every worker's
   first `Connection closed` fell inside another worker's namespace change in the audit log. So the controller makes
-  every namespace of the parallel phase before the first test (the worker namespaces, a RAG namespace `IVG470W<k>R` per
-  worker when a `rag` file is collected, the gate's), they are kept until the workers and the slices end, and the 39
-  files that make or drop namespaces themselves (a name-only gate group, `recreate`, `build_release_namespace`,
-  `Config.Namespaces`: `python -m tests.xdist_ivg serial-files`) run after, serially, alone. A worker refuses one at
+  every namespace of the parallel phase before the first test (the worker namespaces, the gate's), they are kept until
+  the workers and the slices end, and the files that make or drop namespaces themselves (a name-only gate group,
+  `recreate`, `build_release_namespace`, `Config.Namespaces`) run after, serially, alone. A worker refuses one at
   collection.
+- Every file gets a namespace its own checks accept, as serially. The ungrouped files run in the worker's namespace, as
+  they run in USER serially. A `primary` file runs in its worker's own primary namespace `IVG460FXG<run>W<k>P` (the
+  serial name with `W<k>`, so its `IVG460FX*` check passes); every other gate group has its one namespace for the run
+  and its files share a worker, in their serial order. Run 2 on the release host (2026-12-06) skipped about 2,000 tests
+  where the worker's `IVG470W<k>` stood in for primary. The files that run only in USER (`requires_user_namespace`) and
+  the two in `xdist_ivg.ORDER_SENSITIVE` run in the serial phase too: 43 files in all
+  (`python -m tests.xdist_ivg serial-files`). `tests/unit/test_490_worker_namespaces_pass_skip_checks.py` collects the
+  whole tree as the serial gate and as a worker and fails on a skip in force only on the worker.
 
 **`--dist loadgroup` does not group with pytest 9.2.0 and pytest-xdist 3.8.0.** xdist reads an `xdist_group` mark through
 `item._nodeid`, which pytest 9.2 stopped reading, so the files and gate groups spread across workers and nothing says so.

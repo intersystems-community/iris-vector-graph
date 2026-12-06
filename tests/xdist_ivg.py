@@ -37,13 +37,12 @@ ENABLE_VAR = "IVG_XDIST_NAMESPACES"
 PREFIX_VAR = "IVG_XDIST_NS_PREFIX"
 RUN_ID_VAR = "IVG_GATE_RUN_ID"
 KEEP_VAR = "IVG_GATE_KEEP_NAMESPACES"
-#: Set by the controller: how many workers, so the gate makes one RAG namespace per worker (tests/e2e/gate.py).
+#: Set by the controller: how many workers, so the gate makes one primary namespace per worker (tests/e2e/gate.py
+#: PER_WORKER).
 WORKERS_VAR = "IVG_XDIST_WORKERS"
 #: A file the controller creates once every namespace of the parallel phase is made, before the first test runs:
 #: scripts/dev/e2e_parallel.sh starts the crosstype slices only then, so no namespace is made while they run.
 READY_VAR = "IVG_XDIST_READY_FILE"
-#: Suffix of a worker's RAG namespace: IVG470W<k>R beside IVG470W<k> (the rag gate group, ns460alt).
-RAG_SUFFIX = "R"
 DEFAULT_PREFIX = "IVG470W"
 _ALLOWED = ("IVG262", "IVG460", "IVG463", "IVG470")
 
@@ -416,9 +415,29 @@ def makes_namespaces(source: str, groups: Iterable[str]) -> bool:
     return any(gate.GROUPS[g].kind == "name" for g in groups if g in gate.GROUPS) or bool(_MAKES_NS.search(source))
 
 
+#: Files whose answer depends on what the files before them left in their namespace, and why. A worker's namespace
+#: holds other files, or the same files in another order, than the serial gate's (release-host run 2, 2026-12-06).
+ORDER_SENSITIVE = {
+    "tests/e2e/test_460_r247_reader_hnsw_status_e2e.py":
+        "reads 'no HNSW index' over every routed vector table of its namespace; a file that leaves one makes it fail",
+    "tests/e2e/test_temporal_structural_optout_e2e.py":
+        "asserts its snapshot carries a ledger, which only a namespace that earlier ledger tests wrote to holds",
+}
+
+
+def serial_reason(rel: str, source: str, groups: Iterable[str]) -> Optional[str]:
+    """Why the test file `rel` (relative to the repo) runs in the serial phase, or None: it makes or drops namespaces,
+    it runs only in USER (a worker runs in a namespace of its own), or it is ORDER_SENSITIVE."""
+    if makes_namespaces(source, groups):
+        return "makes or drops namespaces"
+    if "requires_user_namespace(" in source:
+        return "runs only in USER"
+    return ORDER_SENSITIVE.get(rel)
+
+
 def serial_files(repo: Path, paths: Iterable) -> List[str]:
-    """The test files under `paths` (files, directories or node ids) that make or drop namespaces, relative to `repo`,
-    sorted: the ones scripts/dev/e2e_parallel.sh runs serially after the workers."""
+    """The test files under `paths` (files, directories or node ids) that run serially after the workers
+    (`serial_reason`), relative to `repo`, sorted: the ones scripts/dev/e2e_parallel.sh runs in its phase B."""
     from tests.e2e import gate
 
     repo = Path(repo)
@@ -435,19 +454,20 @@ def serial_files(repo: Path, paths: Iterable) -> List[str]:
         if not f.name.startswith("test_"):
             continue
         src = f.read_text(errors="replace")
-        if makes_namespaces(src, gate.needs(src)):
-            out.append(str(f.resolve().relative_to(repo.resolve())))
+        rel = str(f.resolve().relative_to(repo.resolve()))
+        if serial_reason(rel, src, gate.needs(src)):
+            out.append(rel)
     return sorted(out)
 
 
 def run_namespaces(run_id: str, workers: int, environ) -> List[str]:
-    """Every namespace a parallel phase with this run id and worker count may have made: the worker namespaces, their
-    RAG namespaces and the gate's names for the run."""
+    """Every namespace a parallel phase with this run id and worker count may have made: the worker namespaces, each
+    worker's own namespace of the per-worker gate groups, and the gate's names for the run."""
     from tests.e2e import gate
 
-    own = namespaces_for(workers, environ)
-    names = own + [ns + RAG_SUFFIX for ns in own]
     plan = gate.GateNamespaces(Path(__file__).resolve().parents[1], run_id=run_id, env={}, available=lambda: True)
+    names = namespaces_for(workers, environ)
+    names += [plan.worker_name(g, k) for g in gate.PER_WORKER for k in range(1, workers + 1)]
     for ns in plan.names().values():
         if ns not in names:
             names.append(ns)

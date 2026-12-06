@@ -70,6 +70,9 @@ ROLES = ("solo", "controller", "worker")
 MAKE_JOBS_VAR = "IVG_GATE_MAKE_JOBS"
 #: Creating a namespace edits the instance's configuration; only the installs that follow overlap.
 _MAKE_LOCK = threading.Lock()
+#: Under pytest-xdist each worker has its own namespace of these groups (`GateNamespaces.worker_name`); every other
+#: group has one namespace for the run, and its files share a worker.
+PER_WORKER = ("primary",)
 
 
 @dataclass(frozen=True)
@@ -407,9 +410,11 @@ class GateNamespaces:
         #: are not the caller's.
         self._caller: set = {g for g, grp in GROUPS.items() if self._caller_named(grp)}
         if role != "solo":
-            # under pytest-xdist IVG_NAMESPACE is the worker's own Graph_KG namespace, which stands for primary; the
-            # rag files need a RAG one, and each worker has its own beside it (IVG470W<k>R, made by the controller)
-            self._caller.discard("rag")
+            # Under pytest-xdist IVG_NAMESPACE is the worker's own session namespace (IVG470W<k>), which stands for
+            # USER: the ungrouped files run there, as they run in USER serially. It is not the caller's choice for
+            # primary or rag: a primary file runs in its worker's own primary namespace and a rag file in the run's one
+            # rag namespace, each named as the serial gate names them, so every file's own prefix check passes.
+            self._caller -= {"primary", "rag"}
         #: The names behind each made group, for `finish` (a per-worker group stands for several).
         self._made_names: Dict[str, List[str]] = {}
 
@@ -420,28 +425,33 @@ class GateNamespaces:
         if self.role == "worker":
             from tests import xdist_ivg
 
-            own = xdist_ivg.worker_namespace(self._environ)
-            if own:
-                out["rag"] = own + xdist_ivg.RAG_SUFFIX
+            k = xdist_ivg.worker_number(self._environ)
+            if k is not None and xdist_ivg.worker_namespace(self._environ):
+                out.update({g: self.worker_name(g, k) for g in PER_WORKER})
         return out
 
+    def worker_name(self, g: str, k: int) -> str:
+        """Worker k's own namespace for per-worker group `g`: the serial name with `W<k>` before the suffix
+        (IVG460FXG<run>W2P), so the prefix every file of the group checks for is the one it gets serially."""
+        return f"{NAME_PREFIX}{self.run_id}W{k}{GROUPS[g].suffix}"
+
     def _names_to_make(self, g: str) -> List[str]:
-        """The namespaces behind group `g` this process makes: one, or under xdist one RAG namespace per worker."""
-        if g == "rag" and self.role == "controller":
+        """The namespaces behind group `g` this process makes: one, or under xdist one per worker (PER_WORKER)."""
+        if g in PER_WORKER and self.role == "controller":
             from tests import xdist_ivg
 
             raw = self._environ.get(xdist_ivg.WORKERS_VAR, "")
             if not raw.isdigit() or int(raw) < 1:
-                raise RuntimeError(f"R309 gate: {xdist_ivg.WORKERS_VAR} is {raw!r}: the controller makes one RAG "
+                raise RuntimeError(f"R309 gate: {xdist_ivg.WORKERS_VAR} is {raw!r}: the controller makes one {g} "
                                    "namespace per worker and was not told how many workers there are")
-            return [ns + xdist_ivg.RAG_SUFFIX for ns in xdist_ivg.namespaces_for(int(raw), self._environ)]
+            return [self.worker_name(g, k) for k in range(1, int(raw) + 1)]
         return [self.names()[g]]
 
     def scheduling_groups(self, path) -> set:
         """The gate groups that tie `path`'s file to the other files of the group, on one worker: its groups but the
-        ones the caller named and, under xdist, rag (each worker has a RAG namespace of its own)."""
+        ones the caller named and, under xdist, the per-worker ones (each worker has its own of those)."""
         out = self._groups(path) - self._caller
-        return out - {"rag"} if self.role != "solo" else out
+        return out - set(PER_WORKER) if self.role != "solo" else out
 
     def _caller_named(self, group: Group) -> bool:
         value = self._environ.get(group.var, "")
@@ -528,9 +538,8 @@ class GateNamespaces:
 
     def _in_effect(self, g: str) -> Optional[str]:
         """The namespace group `g`'s variable names for this run: the caller's, else the one this run made."""
-        per_worker_rag = g == "rag" and self.role != "solo"
         if g in self._caller or (GROUPS[g].var == "IVG_NAMESPACE" and self._environ.get("IVG_NAMESPACE")
-                                 and not per_worker_rag):
+                                 and self.role == "solo"):
             return self._environ.get(GROUPS[g].var) or None
         return self.names()[g] if g in self._made else None
 
@@ -788,12 +797,4 @@ def register(config) -> None:
     register_skips(config)
     if not config.pluginmanager.has_plugin("ivg-gate-namespaces"):
         role = _role(config, os.environ)
-        env = None
-        if role == "controller":
-            # primary and rag read IVG_NAMESPACE, which each worker sets to its own namespace: they count as named by
-            # the caller here too, or the controller would make a namespace of that kind nothing reads
-            from tests import xdist_ivg
-
-            env = {**os.environ, "IVG_NAMESPACE": xdist_ivg.namespaces_for(1, os.environ)[0]}
-        config.pluginmanager.register(GateNamespaces(Path(str(config.rootpath)), role=role, env=env),
-                                      "ivg-gate-namespaces")
+        config.pluginmanager.register(GateNamespaces(Path(str(config.rootpath)), role=role), "ivg-gate-namespaces")

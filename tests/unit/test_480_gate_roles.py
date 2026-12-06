@@ -57,15 +57,9 @@ def test_the_controller_makes_what_the_collected_files_need_once_and_drops_it():
         ["IVG460FXGAB12DTL", "IVG460FXGAB12173"])
 
 
-def test_the_controller_does_not_make_the_session_namespace_groups_the_workers_own_namespaces_stand_for():
-    """primary and rag read IVG_NAMESPACE, which each worker sets to its own: the controller must not make another."""
-    plan, made, _ = _plan(role="controller", env={x.RUN_ID_VAR: "AB12", "IVG_NAMESPACE": "IVG470W1"})
-    plan.prepare_for_ids([f"{E2E}/test_460_r050_centrality_ranking_e2e.py::test_a"])
-    assert made == []
-
-
-#: A file of the rag group (ns460alt.requires_namespace): IVG_NAMESPACE must name a namespace whose IVG Schema is RAG.
+#: A file of the rag group (ns460alt.requires_namespace) and one of primary (ns463 / a prefix check).
 RAG_FILE = f"{E2E}/test_460_degree_centrality_call_e2e.py"
+PRIMARY_FILE = f"{E2E}/test_480_cs_list_plus_e2e.py"
 
 
 def _worker_env(k, **extra):
@@ -73,46 +67,55 @@ def _worker_env(k, **extra):
             "IVG_NAMESPACE": f"IVG470W{k}", **extra}
 
 
-def test_a_rag_file_on_a_worker_reads_that_workers_own_rag_namespace_not_its_graph_kg_one():
-    """4.9.0 gate run on the release host: 113 `IVGSchemaError: Namespace IVG470W<n> records Graph_KG as its IVG Schema, and
-    this engine asks for RAG`. The worker's own namespace is Graph_KG; a rag file needs one whose schema is RAG."""
-    assert gate.needs((REPO / RAG_FILE).read_text()) == {"rag"}
+def test_a_primary_file_on_a_worker_reads_that_workers_own_primary_namespace_named_as_the_serial_gate_names_it():
+    """Run 2 on the release host: 1,700 primary-file skips ("IVG_NAMESPACE must name an IVG460FX* scratch
+    namespace", "IVG460F*", ...) because the worker's session namespace IVG470W<k> stood in for primary."""
+    assert gate.needs((REPO / PRIMARY_FILE).read_text()) == {"primary"}
     plan, made, _ = _plan(role="worker", env=_worker_env(2))
-    assert plan.env_for({"rag"}) == {"IVG_NAMESPACE": "IVG470W2R"}
-    assert plan.env_for({"primary"}) == {}  # the worker's own IVG470W2, which conftest already set
-    plan.prepare({"rag"})
-    plan.check({"rag"})  # made by the controller, not here
+    assert plan.env_for({"primary"}) == {"IVG_NAMESPACE": "IVG460FXGAB12W2P"}
+    assert plan.env_for({"primary"})["IVG_NAMESPACE"].startswith("IVG460FX")  # what its files check
+    plan.prepare({"primary"})
+    plan.check({"primary"})  # made by the controller, not here
     assert made == []
 
 
-def test_the_controller_makes_one_rag_namespace_per_worker_when_a_rag_file_is_collected_and_drops_them():
-    env = {x.RUN_ID_VAR: "AB12", "IVG_NAMESPACE": "IVG470W1", x.WORKERS_VAR: "3"}
+def test_a_rag_file_on_a_worker_reads_the_runs_one_rag_namespace_as_serially():
+    """Run 1: 113 `IVGSchemaError: Namespace IVG470W<n> records Graph_KG ... asks for RAG`."""
+    assert gate.needs((REPO / RAG_FILE).read_text()) == {"rag"}
+    plan, _, _ = _plan(role="worker", env=_worker_env(3))
+    assert plan.env_for({"rag"}) == {"IVG_NAMESPACE": "IVG460FXGAB12R"}
+
+
+def test_the_controller_makes_one_primary_namespace_per_worker_and_one_rag_namespace_and_drops_them():
+    env = {x.RUN_ID_VAR: "AB12", x.WORKERS_VAR: "3"}
     plan, made, dropped = _plan(role="controller", env=env)
-    plan.prepare_for_ids([f"{RAG_FILE}::test_a", f"{E2E}/test_460_r050_centrality_ranking_e2e.py::test_b"])
-    assert sorted(made) == [("rag", "IVG470W1R"), ("rag", "IVG470W2R"), ("rag", "IVG470W3R")]
+    plan.prepare_for_ids([f"{RAG_FILE}::test_a", f"{PRIMARY_FILE}::test_b"])
+    assert sorted(made) == [("graph_kg", "IVG460FXGAB12W1P"), ("graph_kg", "IVG460FXGAB12W2P"),
+                            ("graph_kg", "IVG460FXGAB12W3P"), ("rag", "IVG460FXGAB12R")]
     plan.finish()
-    assert sorted(dropped) == ["IVG470W1R", "IVG470W2R", "IVG470W3R"]
+    assert sorted(dropped) == sorted(ns for _, ns in made)
 
 
-def test_a_controller_with_no_worker_count_refuses_to_guess_how_many_rag_namespaces_to_make():
-    plan, made, _ = _plan(role="controller", env={x.RUN_ID_VAR: "AB12", "IVG_NAMESPACE": "IVG470W1"})
-    plan.prepare_for_ids([f"{RAG_FILE}::test_a"])
+def test_a_controller_with_no_worker_count_refuses_to_guess_how_many_primary_namespaces_to_make():
+    plan, made, _ = _plan(role="controller", env={x.RUN_ID_VAR: "AB12"})
+    plan.prepare_for_ids([f"{PRIMARY_FILE}::test_a"])
     assert made == []
     with pytest.raises(RuntimeError, match=x.WORKERS_VAR):
-        plan.check({"rag"})
+        plan.check({"primary"})
 
 
-def test_the_rag_group_does_not_tie_its_files_to_one_worker_since_each_worker_has_its_own():
-    plan, _, _ = _plan(role="controller", env={x.RUN_ID_VAR: "AB12", "IVG_NAMESPACE": "IVG470W1", x.WORKERS_VAR: "2"})
-    assert plan.scheduling_groups(REPO / RAG_FILE) == set()
+def test_primary_spreads_over_workers_and_rag_keeps_its_files_together_in_their_serial_order():
+    plan, _, _ = _plan(role="controller", env={x.RUN_ID_VAR: "AB12", x.WORKERS_VAR: "2"})
+    assert plan.scheduling_groups(REPO / PRIMARY_FILE) == set()
+    assert plan.scheduling_groups(REPO / RAG_FILE) == {"rag"}
     solo, _, _ = _plan(role="solo")
-    assert solo.scheduling_groups(REPO / RAG_FILE) == {"rag"}
+    assert solo.scheduling_groups(REPO / PRIMARY_FILE) == {"primary"}
 
 
-def test_solo_still_makes_one_rag_namespace_of_its_own():
+def test_solo_still_makes_one_namespace_per_group():
     plan, made, _ = _plan(role="solo")
-    plan.prepare({"rag"})
-    assert made == [("rag", plan.names()["rag"])]
+    plan.prepare({"rag", "primary"})
+    assert sorted(made) == sorted([("rag", plan.names()["rag"]), ("graph_kg", plan.names()["primary"])])
 
 
 def test_ids_outside_the_e2e_directory_need_no_namespace():
