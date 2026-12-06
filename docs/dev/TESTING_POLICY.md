@@ -360,9 +360,12 @@ checkout) and drops after. Four rules keep that sound (`tests/xdist_ivg.py`, `te
   serial name with `W<k>`, so its `IVG460FX*` check passes); every other gate group has its one namespace for the run
   and its files share a worker, in their serial order. Run 2 on the release host (2026-12-06) skipped about 2,000 tests
   where the worker's `IVG470W<k>` stood in for primary. The files that run only in USER (`requires_user_namespace`) and
-  the two in `xdist_ivg.ORDER_SENSITIVE` run in the serial phase too: 43 files in all
+  the two in `xdist_ivg.ORDER_SENSITIVE` run in the serial phase too: 44 files in all
   (`python -m tests.xdist_ivg serial-files`). `tests/unit/test_490_worker_namespaces_pass_skip_checks.py` collects the
-  whole tree as the serial gate and as a worker and fails on a skip in force only on the worker.
+  whole tree as the serial gate and as a worker and fails on a skip in force only on the worker; it takes minutes, so
+  the `whole_tree` marker keeps it out of the default unit run and `scripts/ci-parity.sh` runs it. It sees only checks
+  made at collection, so a USER-only file says so with `requires_user_namespace`, never with a `!= "USER"` skip inside
+  a fixture (`test_490_parallel_namespace_churn.py` fails on one).
 
 **`--dist loadgroup` does not group with pytest 9.2.0 and pytest-xdist 3.8.0.** xdist reads an `xdist_group` mark through
 `item._nodeid`, which pytest 9.2 stopped reading, so the files and gate groups spread across workers and nothing says so.

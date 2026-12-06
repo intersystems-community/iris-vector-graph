@@ -187,3 +187,66 @@ def test_the_command_line_refuses_a_run_id_it_did_not_get():
                          cwd=REPO, capture_output=True, text=True, timeout=60,
                          env={k: v for k, v in os.environ.items() if k != x.RUN_ID_VAR})
     assert out.returncode == 2 and "--run-id" in out.stderr
+
+
+# --------------------------------------------------------------------------- USER-only checks a worker can see
+
+def _hand_rolled_user_skips(source: str) -> list:
+    """The functions of `source` with an `if <x> != "USER":` whose body calls pytest.skip: a USER-only check made
+    inside a fixture or test, which collection never sees, so `serial_reason` and the simulated worker miss it."""
+    import ast
+
+    def user_ne(test):
+        return any(isinstance(n, ast.Compare) and any(isinstance(op, ast.NotEq) for op in n.ops)
+                   and any(isinstance(c, ast.Constant) and c.value == "USER" for c in [n.left, *n.comparators])
+                   for n in ast.walk(test))
+
+    def skips(body):
+        return any(isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "skip"
+                   for stmt in body for n in ast.walk(stmt))
+
+    out = []
+    for fn in ast.walk(ast.parse(source)):
+        if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and any(
+                isinstance(n, ast.If) and user_ne(n.test) and skips(n.body) for n in ast.walk(fn)):
+            out.append(fn.name)
+    return out
+
+
+def test_the_hand_rolled_check_is_recognised():
+    src = ('@pytest.fixture\ndef g(iris_connection):\n    ns = iris_connection.namespace\n'
+           '    if ns != "USER":\n        pytest.skip("USER only")\n')
+    assert _hand_rolled_user_skips(src) == ["g"]
+    assert _hand_rolled_user_skips('def f(n):\n    if n.upper() != "USER":\n        return n\n') == []
+    # the opposite check (test_arno_namespace_kept_e2e: skip when no non-USER namespace is found) is not one
+    assert _hand_rolled_user_skips('def f(ns):\n    c = [n for n in ns if n != "USER"]\n    if not c:\n'
+                                   '        pytest.skip("needs a non-USER namespace")\n') == []
+
+
+def test_no_e2e_file_skips_outside_user_by_hand_where_a_worker_cannot_see_it():
+    """Run 3 on the release host: test_build2hop_exact_arno.py's fixture skipped its 7 tests on a worker ("the Arno
+    library's readers read USER only; this run is in IVG470W2"); it checked the namespace by hand, so it was not in
+    the serial phase. A USER-only file says so with conftest's `requires_user_namespace`, which `serial_reason` reads."""
+    found = {f.name: names for f in sorted(E2E.glob("test_*.py")) if (names := _hand_rolled_user_skips(f.read_text()))}
+    assert found == {}
+    assert "tests/e2e/test_build2hop_exact_arno.py" in x.serial_files(REPO, [E2E])
+
+
+# --------------------------------------------------------------------------- the whole-tree test's place
+
+def test_the_whole_tree_collection_test_is_out_of_the_default_unit_run_and_ci_parity_runs_it():
+    """test_490_worker_namespaces_pass_skip_checks.py collects tests/e2e twice (about 2 min 40 s): the `whole_tree`
+    marker keeps it out of every unit run that does not ask for it (CI's unit job, quick.sh, a bare pytest), and
+    scripts/ci-parity.sh asks for it, before any push."""
+    import tomllib
+
+    cfg = tomllib.loads((REPO / "pyproject.toml").read_text())["tool"]["pytest"]["ini_options"]
+    addopts = cfg["addopts"]
+    assert "not whole_tree" in addopts[addopts.index("-m") + 1]
+    assert any(m.startswith("whole_tree:") for m in cfg["markers"])
+    src = (REPO / "tests/unit/test_490_worker_namespaces_pass_skip_checks.py").read_text()
+    assert "pytest.mark.whole_tree" in src
+    for script in ("scripts/dev/quick.sh", ".github/workflows/ci.yml"):
+        assert "whole_tree" not in (REPO / script).read_text(), script  # neither overrides the default -m
+    parity = (REPO / "scripts/ci-parity.sh").read_text()
+    assert "-m whole_tree tests/unit/test_490_worker_namespaces_pass_skip_checks.py" in parity

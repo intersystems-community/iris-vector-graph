@@ -270,7 +270,7 @@ addopts = [
     "-v",
     "--tb=short",
     "--strict-markers",
-    "-m", "not perf"
+    "-m", "not perf and not whole_tree"
 ]
 # Never hide warnings wholesale: --disable-warnings hid an invalid-escape
 # SyntaxWarning in schema.py through 4.1.0. Our own deprecations and syntax
@@ -287,6 +287,7 @@ markers = [
     "integration: marks tests as integration tests",
     "performance: marks tests as performance benchmarks",
     "perf: marks tests as opt-in performance benchmarks (run with '-m perf')",
+    "whole_tree: collects the whole E2E tree, minutes (run with '-m whole_tree'; scripts/ci-parity.sh does)",
     "requires_iris: marks tests that require IRIS database connection",
     "requires_database: marks tests that require database connection (alias for requires_iris)",
     "e2e: marks tests as end-to-end system tests (all query engines)",

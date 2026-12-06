@@ -21,7 +21,9 @@ import pytest
 from tests import xdist_ivg
 
 REPO = Path(__file__).resolve().parents[2]
-pytestmark = pytest.mark.slow  # two collections of tests/e2e, side by side: about three minutes
+#: Two collections of tests/e2e side by side, about 2 min 40 s: out of the default unit run (pyproject addopts), run by
+#: scripts/ci-parity.sh with `-m whole_tree`.
+pytestmark = [pytest.mark.slow, pytest.mark.whole_tree]
 
 
 def _collect(role: str, out: Path, ignore) -> subprocess.Popen:

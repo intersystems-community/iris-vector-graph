@@ -141,6 +141,15 @@ if ! (cd "$src0" && SKIP_IRIS_TESTS=true DOCKER_HOST=unix:///nonexistent/ci-pari
     status=1
 fi
 
+# 4.9.0: every E2E file gets, on a pytest-xdist worker, a namespace its own skip checks accept, as serially. It collects
+# tests/e2e twice (about 2 min 40 s), so the `whole_tree` marker keeps it out of the unit suites above; no container.
+echo "=== E2E files pass their own namespace checks on an xdist worker ==="
+if ! (cd "$src0" && SKIP_IRIS_TESTS=true DOCKER_HOST=unix:///nonexistent/ci-parity.sock \
+    "$venv0/bin/python" -m pytest -m whole_tree tests/unit/test_490_worker_namespaces_pass_skip_checks.py \
+    -q --no-header --tb=short -p no:cacheprovider -rfE); then
+    status=1
+fi
+
 # Doc-test layer 1 (R042) and the installed inventory (spec 262 T061) need the test container. They run when it is
 # running, and say so when it is not; neither is ever skipped silently.
 CONTAINER="${IVG_TEST_CONTAINER:-ivg-iris-enterprise}"
