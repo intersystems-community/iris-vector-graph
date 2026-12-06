@@ -1119,7 +1119,7 @@ class GraphLedger:
         other graphs is a change. The look at existing content reads the same graphs.
         """
         from .errors import CouldNotValidateError
-        from .shapes import Shape, ShapeRegistration, check_shape_loads, normalize_shapes_source
+        from .shapes import PROP_HIERARCHY, Shape, ShapeRegistration, check_shape_loads, normalize_shapes_source
 
         if not isinstance(name, str) or not name.strip() or name != name.strip() or len(name) > 200:
             raise ValueError(f"a shape name is a non-empty text of at most 200 characters without edge spaces, got {name!r}")
@@ -1142,6 +1142,10 @@ class GraphLedger:
                 ) from e
         cs = Changeset(actor=actor, actor_type="system", message=message or f"register shape {name}")
         cs.upsert_node(shape.node_id, labels=[SHAPE_LABEL], properties=shape.props())
+        old = current.get(name)
+        if shape.hierarchy_graphs is None and old is not None and old.hierarchy_graphs is not None:
+            # upsert_node merges properties: the old graphs would stay on the node and the shape would keep them
+            cs.remove_property(shape.node_id, PROP_HIERARCHY)
         cs.validate()
         result = self._commit_plain(cs, "changeset")
         return ShapeRegistration(

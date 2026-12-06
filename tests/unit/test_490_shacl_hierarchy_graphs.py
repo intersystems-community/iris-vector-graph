@@ -545,3 +545,16 @@ def test_register_shape_refuses_hierarchy_graphs_that_are_not_a_list_and_records
     with p, pytest.raises(TypeError):
         gl.register_shape("emp", EMPLOYEE_BADGE, hierarchy_graphs="onto")
     assert sent == []
+
+
+def test_register_shape_again_without_hierarchy_graphs_removes_the_property():
+    """upsert_node merges properties: without a remove_prop the node kept the old graphs, and the shape read back with
+    them (found live, test_490 e2e g3 and g5)."""
+    gl, _ = _ledger_with([Shape("emp", EMPLOYEE_BADGE, hierarchy_graphs=["onto"])])
+    sent, p = _capture(gl)
+    with p:
+        reg = gl.register_shape("emp", EMPLOYEE_BADGE)
+    (cs,) = sent
+    assert "hierarchy_graphs" not in cs.ops[0]["props"]
+    assert cs.ops[1:] == [{"op": "remove_prop", "id": "ivg:shape:emp", "key": "hierarchy_graphs"}]
+    assert reg.shape_set_digest == one("emp", EMPLOYEE_BADGE).digest

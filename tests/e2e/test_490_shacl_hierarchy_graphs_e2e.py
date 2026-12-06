@@ -229,6 +229,8 @@ def test_g3_sh_class_in_the_gate_accepts_a_subclass_only_from_the_named_graphs(w
     assert [(v.focus, v.value) for v in e.value.report.violations] == [(X, BOSS)]
     assert _snapshot(w) == before
     led.register_shape("m", MANAGER_IS_EMPLOYEE)  # every graph: a Contractor is an Employee
+    assert led.shapes().get("m").hierarchy_graphs is None
+    assert not [r for r in _rows(w)["props"] if r[0] == "ivg:shape:m" and r[1] == "hierarchy_graphs"]
     res = _commit(w, build)
     assert res.validation.conforms
     assert (X, EX + "manager", BOSS, "") in _rows(w)["edges"]
