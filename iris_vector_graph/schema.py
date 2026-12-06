@@ -784,6 +784,16 @@ CREATE INDEX idx_edges_confidence ON Graph_KG.rdf_edges(JSON_VALUE(qualifiers, '
         except Exception as e:
             logger.warning("adjacency functional index not declared (^KG stays write-path maintained): %s", e)
             status["adjacency_index"] = {"error": str(e)}
+        try:
+            trigger = GraphSchema.ensure_ekey_trigger(cursor)
+            status["ekey_trigger"] = trigger.get("ekey_trigger", trigger)
+        except Exception as e:
+            logger.warning(
+                "rdf_edges' row trigger %s not declared: an INSERT or UPDATE naming an ekey other than 0 outside "
+                "multigraph mode is refused only where the adjacency index is declared, and not for %%NOINDEX: %s",
+                GraphSchema.EKEY_TRIGGER, e,
+            )
+            status["ekey_trigger"] = {"error": str(e)}
 
         return status
 
@@ -873,6 +883,53 @@ CREATE INDEX idx_edges_confidence ON Graph_KG.rdf_edges(JSON_VALUE(qualifiers, '
         if not rows:
             return "absent"
         return "functional" if any(r[0] for r in rows) else "plain"
+
+    #: 4.9.0 item 11: the row trigger that refuses an ekey other than 0 outside multigraph mode (Graph.KG.Adjacency
+    #: RowRefused). Its body has no apostrophe, ``?`` or ``:1``, which the DB-API driver takes for its own tokens.
+    EKEY_TRIGGER = "ekey_outside_multigraph"
+    EKEY_TRIGGER_DDL = (
+        f"CREATE TRIGGER {EKEY_TRIGGER} BEFORE INSERT,UPDATE ON Graph_KG.rdf_edges LANGUAGE OBJECTSCRIPT "
+        "{ If +{ekey*N} { If ##class(Graph.KG.Adjacency).RowRefused({graph_id*N},{s*N},{p*N},{o_id*N},{ekey*N},"
+        "{graph_id*O},{s*O},{p*O},{o_id*O},{ekey*O}) { Set %ok = 0 } } }"
+    )
+
+    @staticmethod
+    def ensure_ekey_trigger(cursor) -> Dict[str, Any]:
+        """Declare the row trigger ``ekey_outside_multigraph`` on ``rdf_edges`` (4.9.0 item 11): ``{"ekey_trigger":
+        "created"}``, ``"present"`` when it is there, or ``{"skipped": reason}``.
+
+        Outside multigraph mode a triple has one row, at ekey 0; a row at another ekey is a second row for it. The
+        adjacency index refuses one in its callback, which runs only where the index is declared and only for a write
+        that maintains indexes. The trigger fires before the index for every INSERT and UPDATE, ``%NOINDEX`` and
+        ``%NOCHECK`` included, and fails the statement with ``Graph.KG.Adjacency.RowRefused``'s text: SQLCODE -130 for
+        an INSERT, -132 for an UPDATE. A row whose ekey is 0 costs it one comparison; ``BulkLoader.load_edges``, whose
+        rows always are, skips it with ``%NOTRIGGER`` where its user holds that privilege.
+
+        Skipped before ``Graph.KG.Adjacency.RowRefused`` is compiled (a trigger calling a missing method would fail
+        every write of an ekey other than 0, a multigraph's included) and before ``rdf_edges.ekey`` exists.
+        """
+        def counts_any(sql: str, *params) -> bool:
+            cursor.execute(sql, *params)
+            row = cursor.fetchone()
+            return bool(row and int(row[0]))
+
+        if not counts_any(
+            "SELECT COUNT(*) FROM %Dictionary.CompiledMethod WHERE parent = 'Graph.KG.Adjacency' AND Name = 'RowRefused'"
+        ):
+            return {"skipped": "Graph.KG.Adjacency.RowRefused not compiled"}
+        if not counts_any(
+            "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS "
+            "WHERE TABLE_SCHEMA = 'Graph_KG' AND TABLE_NAME = 'rdf_edges' AND COLUMN_NAME = 'ekey'"
+        ):
+            return {"skipped": "rdf_edges has no ekey column yet (spec 234's migration adds it)"}
+        # INFORMATION_SCHEMA.TRIGGERS lists no trigger of a DDL table on 2026.3 (measured); the class dictionary does
+        if counts_any(
+            "SELECT COUNT(*) FROM %Dictionary.CompiledTrigger WHERE parent = 'Graph.KG.rdfedges' AND SqlName = ?",
+            [GraphSchema.EKEY_TRIGGER],
+        ):
+            return {"ekey_trigger": "present"}
+        cursor.execute(GraphSchema.EKEY_TRIGGER_DDL)
+        return {"ekey_trigger": "created"}
 
     @staticmethod
     def ensure_adjacency_index(cursor) -> Dict[str, Any]:

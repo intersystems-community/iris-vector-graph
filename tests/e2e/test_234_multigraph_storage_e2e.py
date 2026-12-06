@@ -480,9 +480,10 @@ def test_build_kg_without_any_multigraph_is_the_pre_234_layout(mg):
 def _downgrade(conn):
     """Put rdf_edges back the way a pre-234 install has it.
 
-    Spec 252's adjacency index reads ekey, and a pre-234 install has neither; it goes first.
+    Spec 252's adjacency index and 4.9.0's row trigger read ekey, and a pre-234 install has neither; they go first.
     """
     for sql in (
+        "DROP TRIGGER ekey_outside_multigraph FROM Graph_KG.rdf_edges",
         "DROP INDEX Graph_KG.rdf_edges.idx_edges_adj",
         "ALTER TABLE Graph_KG.rdf_edges ADD CONSTRAINT u_spo_graph UNIQUE (s, p, o_id, graph_id)",
         "ALTER TABLE Graph_KG.rdf_edges DROP CONSTRAINT u_spo_graph_ekey",

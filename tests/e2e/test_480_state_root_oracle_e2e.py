@@ -118,12 +118,11 @@ def _preload(w):
     eng.create_node(P + "bob", labels=["Person"], properties={"name": "Bob"})
     eng.create_node(P + "carol")
     eng.create_node(P + "dave")
-    for ekey, since in ((0, "2020"), (1, "2021")):
-        w.sql(
-            f"INSERT INTO {w.schema}.rdf_edges (s, p, o_id, qualifiers, graph_id, ekey) VALUES (?, ?, ?, ?, ?, ?)",
-            [P + "alice", "KNOWS", P + "bob", json.dumps({"since": since}), "", ekey],
-        )
-    w.conn.commit()
+    # two rows for one triple outside multigraph mode, as a release before 4.9.0 let in (4.9.0 item 11 refuses them)
+    w.legacy_edges(
+        [(P + "alice", "KNOWS", P + "bob", json.dumps({"since": since}), "", ekey)
+         for ekey, since in ((0, "2020"), (1, "2021"))]
+    )
 
 
 def _build(w):

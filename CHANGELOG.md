@@ -110,9 +110,16 @@
   `BulkLoader.load_edges(skip_existing=False)`. A delete of one row through the ledger, Cypher `DELETE r` or SQL
   took the triple out of `^KG` and `^NKG` while the other row still held it, so traversals lost the edge and Cypher
   still found it. A row delete now keeps the triple, with the remaining row's weight, until its last row goes; the
-  ledger does the same without the adjacency index. With the index declared, an INSERT or UPDATE that gives a row an
-  `ekey` other than 0 in a graph that is not a multigraph fails with SQLCODE -400 `ekey_outside_multigraph`; a
-  rebuild of the index takes rows already there. `verify_graph()` reports a graph's pairs as drift of kind
+  ledger does the same without the adjacency index. An INSERT or UPDATE that gives a row an `ekey` other than 0 in
+  a graph that is not a multigraph fails, with or without the adjacency index and with `%NOINDEX` and `%NOCHECK`
+  too: `rdf_edges` has a row trigger, `ekey_outside_multigraph`, that `initialize_schema()` declares. The INSERT
+  fails with SQLCODE -130 and the UPDATE with -132 (a BEFORE trigger failed), and `%msg` starts
+  `ekey_outside_multigraph:`. A namespace without the trigger and with the index refuses the same rows with SQLCODE
+  -400 and the same text. An UPDATE that leaves the triple and the `ekey` alone, such as a qualifier change on a row
+  already there, is not refused; neither is a rebuild of the index. `BulkLoader.load_edges` inserts `%NOTRIGGER`,
+  since its rows are at `ekey` 0, when its user holds the %NOTRIGGER privilege, and with the trigger firing
+  otherwise. The trigger adds about 1 µs to a row written by SQL: about 4% on a plain INSERT, and nothing measurable
+  on `bulk_create_edges`. `verify_graph()` reports a graph's pairs as drift of kind
   `duplicate` on `Graph_KG.rdf_edges`; deleting the extra row repairs it. It no longer counts a multigraph's
   parallel edges, or such a pair, as a missing `^KG` entry. 4.9.0 plan item 11.
 

@@ -80,6 +80,13 @@ CREATE TABLE Graph_KG.rdf_edges(
 once, each with its own `ekey`; everywhere else `ekey` is 0 and the triple is unique per graph. `qualifiers` holds the
 relationship's properties as JSON, `weight` among them when it is not 1.0.
 
+The row trigger `ekey_outside_multigraph` (BEFORE INSERT and UPDATE, 4.9.0) keeps `ekey` at 0 outside multigraph mode.
+An INSERT or UPDATE that writes another `ekey` into a graph that is not a multigraph fails with SQLCODE -130 (INSERT)
+or -132 (UPDATE), and `%msg` names the graph, the row and the `ekey`, starting `ekey_outside_multigraph:`. It fires
+with or without the adjacency index, and for `%NOINDEX` and `%NOCHECK` writes; `%NOTRIGGER` skips it, which is how
+`BulkLoader.load_edges` writes its rows (always at `ekey` 0). An UPDATE that leaves the triple and the `ekey` as they
+were is not refused. `initialize_schema()` declares it once `Graph.KG.Adjacency` is compiled.
+
 ### Indexes on the graph tables
 
 | Index                                                    | On                                                                                                           |

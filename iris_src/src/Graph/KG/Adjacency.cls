@@ -536,13 +536,43 @@ ClassMethod RowPut(pGraphId As %String, pSrc As %String, pPred As %String, pDst 
 /// 4.9.0 item 11: throw for a row of graph key pGraph, not a multigraph, whose ekey is not 0. The unique key is
 /// (s, p, o_id, graph_id, ekey), so such a row would be a second row for a triple that has one ^KG leaf. IRIS does
 /// not read a functional index callback's error status (4.7.0 row 17): the exception is what fails the statement
-/// (SQLCODE -400, with this text in its message). A rebuild of the index does not call this (RowPut's pRebuild):
-/// those rows are already the namespace's. Graph.KG.GraphVerify reports such a row as a duplicate.
+/// (SQLCODE -400, with this text in its message). Where rdf_edges' row trigger ekey_outside_multigraph is declared
+/// (RowRefused) it refuses the row first, with the same text, so this fires only in a namespace without the trigger or
+/// for a write that skipped it (%NOTRIGGER). A rebuild of the index does not call this (RowPut's pRebuild): those rows
+/// are already the namespace's. Graph.KG.GraphVerify reports such a row as a duplicate.
 ClassMethod RefuseEkey(pGraph, pSrc As %String, pPred As %String, pDst As %String, pEkey As %String) [ Private ]
 {
 	Quit:(+pEkey=0)
+	$$$ThrowStatus($$$ERROR($$$GeneralError, ..EkeyRefusal(pGraph, pSrc, pPred, pDst, pEkey)))
+}
+
+/// The text RefuseEkey and RowRefused refuse a row with; pGraph is the graph's key (GraphKey.ForIndex).
+ClassMethod EkeyRefusal(pGraph, pSrc As %String, pPred As %String, pDst As %String, pEkey As %String) As %String [ Private ]
+{
 	Set tName = $Select(pGraph = 0: "(default)", 1: pGraph)
-	$$$ThrowStatus($$$ERROR($$$GeneralError, "ekey_outside_multigraph: graph "_tName_" is not a multigraph, so its edge rows have ekey 0, and the row "_pSrc_" -["_pPred_"]-> "_pDst_" has ekey "_pEkey_". Turn multigraph mode on (set_multigraph) to keep parallel edges"))
+	Quit "ekey_outside_multigraph: graph "_tName_" is not a multigraph, so its edge rows have ekey 0, and the row "_pSrc_" -["_pPred_"]-> "_pDst_" has ekey "_pEkey_". Turn multigraph mode on (set_multigraph) to keep parallel edges"
+}
+
+/// 4.9.0 item 11, the row trigger ekey_outside_multigraph on Graph_KG.rdf_edges (GraphSchema.ensure_ekey_trigger):
+/// 1, with %msg set to the refusal, when an INSERT or UPDATE writes a row of a graph that is not a multigraph with an
+/// ekey other than 0; the trigger then sets %ok to 0 and the statement fails (SQLCODE -130 for the INSERT, -132 for the
+/// UPDATE, as IRIS numbers a failed BEFORE trigger) with this text in %msg. The trigger calls it only for a row whose new
+/// ekey is not 0, and passes the old values for an UPDATE: an UPDATE that leaves the triple and the ekey as they were
+/// (a qualifier change on a row an earlier release let in) is not refused, as RowUpdate does not refuse it. The
+/// trigger fires for every INSERT and UPDATE, %NOINDEX and %NOCHECK included, whether the adjacency index is declared
+/// or not; RefuseEkey, in the index, refuses the same rows where the trigger is not (a namespace set up before 4.9.0).
+ClassMethod RowRefused(pGraphId As %String, pSrc As %String, pPred As %String, pDst As %String, pEkey As %String, pOldGraphId As %String = "", pOldSrc As %String = "", pOldPred As %String = "", pOldDst As %String = "", pOldEkey As %String = "") As %Boolean
+{
+	Quit:(+pEkey=0) 0
+	Quit:(pSrc="")||(pPred="")||(pDst="") 0
+	Set tG = ##class(Graph.KG.GraphKey).ForIndex(pGraphId)
+	Quit:($Get(^IVG.GraphMode(tG))="multi") 0
+	If pOldSrc '= "" {
+		Set tSame = (tG = ##class(Graph.KG.GraphKey).ForIndex(pOldGraphId)) && (pSrc = pOldSrc) && (pPred = pOldPred) && (pDst = pOldDst) && (+pEkey = +pOldEkey)
+		Quit:tSame 0
+	}
+	Set %msg = ..EkeyRefusal(tG, pSrc, pPred, pDst, pEkey)
+	Quit 1
 }
 
 /// The inverse of RowPut, for a deleted row. pId is the row's ID (rdf_edges.edge_id) when the caller knows it.

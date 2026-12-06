@@ -104,7 +104,10 @@ For millions of rows, `engine.bulk_load_session()` disables and rebuilds the ind
 of once per batch (see its entry in the API Reference).
 
 `iris_vector_graph.bulk_loader.BulkLoader(conn, graph=...).load_edges(edges)` writes `(source, predicate, target,
-qualifiers)` tuples with `INSERT %NOINDEX %NOCHECK`; call `rebuild_all_indices()` after the load. An edge whose
+qualifiers)` tuples with `INSERT %NOINDEX %NOCHECK`, and `%NOTRIGGER` when its user holds that privilege (its rows
+are at `ekey` 0, which the `ekey_outside_multigraph` trigger never refuses); call `rebuild_all_indices()` after the
+load. The user needs the %NOINDEX and %NOCHECK privileges, and without %NOTRIGGER it loads with the trigger firing,
+about a tenth slower. An edge whose
 triple the loader's graph already holds is skipped, and so is a repeat of one earlier in the same call, whatever
 `skip_existing` says (4.9.0; `skip_existing=False` used to write a second row for a held triple). The returned
 `skipped` counts them.

@@ -77,9 +77,39 @@ class BulkLoader:
         self.graph = graph or ""
         self._stats: Dict[str, Any] = {}
         self._skipped = 0
+        #: True when this loader's user may write %NOTRIGGER; None until asked (`_may_skip_triggers`)
+        self._notrigger: Optional[bool] = None
 
     def _table(self, name: str) -> str:
         return f"{self.schema}.{name}"
+
+    def _may_skip_triggers(self, cursor) -> bool:
+        """Whether the edge insert may carry ``%NOTRIGGER`` (4.9.0 item 11), asked once per loader.
+
+        ``rdf_edges``' row trigger ``ekey_outside_multigraph`` refuses an ekey other than 0 outside multigraph mode.
+        This loader's rows name no ekey and land at 0, so the trigger refuses none of them, and it costs about a tenth
+        of the ``%NOINDEX %NOCHECK`` insert (~1 us of ~10 us a row). ``%NOTRIGGER`` needs the %NOTRIGGER admin
+        privilege, which a user granted %NOINDEX and %NOCHECK need not hold: the question is an INSERT that writes no
+        row, refused with SQLCODE -99 without the privilege, and the loader then inserts with the trigger firing.
+        """
+        if self._notrigger is None:
+            t = self._table("rdf_edges")
+            try:
+                cursor.execute(
+                    f"INSERT %NOINDEX %NOCHECK %NOTRIGGER INTO {t} (graph_id, s, p, o_id) "
+                    f"SELECT graph_id, s, p, o_id FROM {t} WHERE 1 = 0"
+                )
+                self._notrigger = True
+            except Exception as e:
+                text = str(e)
+                if "-99" not in text:
+                    raise
+                logger.info(
+                    "BulkLoader: this user may not write %%NOTRIGGER (%s); edges are inserted %%NOINDEX %%NOCHECK "
+                    "with rdf_edges' row trigger firing, about a tenth slower", text.splitlines()[0][:200],
+                )
+                self._notrigger = False
+        return self._notrigger
 
     def _executemany_batched(
         self,
@@ -464,6 +494,9 @@ class BulkLoader:
                 edge_params.append([self.graph, src, pred, tgt, qual_json])
 
             edge_hint = " %NOINDEX %NOCHECK" if use_noindex else ""
+            # 4.9.0 item 11: these rows land at ekey 0, which rdf_edges' row trigger never refuses
+            if use_noindex and self._may_skip_triggers(cursor):
+                edge_hint += " %NOTRIGGER"
             sql = (
                 f"INSERT{edge_hint} INTO {self._table('rdf_edges')} "
                 "(graph_id, s, p, o_id, qualifiers) VALUES (?, ?, ?, ?, ?)"

@@ -7,8 +7,9 @@ Outside multigraph mode a triple has one ^KG leaf and one ^NKG entry, whatever r
 - ``BulkLoader.load_edges(..., skip_existing=False)`` over a triple already loaded: its ``INSERT %NOINDEX %NOCHECK``
   skips the unique check, so both rows sit at ekey 0.
 
-The write side: with the adjacency functional index declared (spec 252), the row's index refuses an ekey other than 0
-outside multigraph mode, for an INSERT and an UPDATE; a multigraph takes it. A rebuild of the index over a namespace
+The write side: rdf_edges' row trigger ekey_outside_multigraph refuses an ekey other than 0 outside multigraph mode, for
+an INSERT and an UPDATE, and so does the adjacency functional index (spec 252) where the trigger is not declared; a
+multigraph takes it (the cases without the index: tests/e2e/test_490_ekey_trigger_e2e.py). A rebuild of the index over a namespace
 that already holds such a row is not refused (the rows are the namespace's, and refusing would leave ^KG empty).
 
 The delete side, for a namespace that already holds such a pair (written here the way the routes above wrote it before
@@ -56,8 +57,9 @@ def _indexed(w):
 
 def _restore_adjacency_index(w):
     from iris_vector_graph.schema import GraphSchema
+    from iris_vector_graph.schema_name import SchemaCursor
 
-    cur = w.conn.cursor()
+    cur = SchemaCursor(w.conn.cursor(), w.schema)  # its setup SQL names the world's IVG Schema (RAG in the gate)
     try:
         GraphSchema.ensure_adjacency_index(cur)
     finally:
@@ -124,13 +126,14 @@ def _rebuild_indexes(w):
 
 #: How a pair got into a namespace before the fix: the second row by the write the route made, %NOINDEX %NOCHECK
 #: (the bulk loader's own INSERT), so no index refused it; then the indexes rebuilt, as the loader's caller does.
+#: %NOTRIGGER too: rdf_edges' row trigger refuses the ekey-1 row now (tests/e2e/test_490_ekey_trigger_e2e.py).
 LEGACY = {"ekey1": [(0, "2020"), (1, "2021")], "same-ekey": [(0, "2020"), (0, "2021")]}
 
 
 def _put_legacy_pair(w, graph, how):
     _nodes(w, graph)
     _insert(w, graph, "2020")
-    _insert(w, graph, "2021", ekey=LEGACY[how][1][0], hint=" %NOINDEX %NOCHECK")
+    _insert(w, graph, "2021", ekey=LEGACY[how][1][0], hint=" %NOINDEX %NOCHECK %NOTRIGGER")
     _rebuild_indexes(w)
 
 

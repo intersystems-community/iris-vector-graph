@@ -98,12 +98,11 @@ def _history(w):
     s = w.schema
     for n in ("v472rd_a", "v472rd_b", "v472Zoë日"):
         eng.create_node(n)
-    for ekey, (o, q) in enumerate((("v472rd_b", {"w": "1"}), ("v472Zoë日", {"since": "2020"}))):
-        w.sql(
-            f"INSERT INTO {s}.rdf_edges (s, p, o_id, qualifiers, graph_id, ekey) VALUES (?, ?, ?, ?, ?, ?)",
-            ["v472rd_a", "KNOWS", o, json.dumps(q), "", ekey],
-        )
-    w.conn.commit()
+    # the second row at ekey 1 outside multigraph mode, as a release before 4.9.0 let in (4.9.0 item 11 refuses it)
+    w.legacy_edges(
+        [("v472rd_a", "KNOWS", o, json.dumps(q), "", ekey)
+         for ekey, (o, q) in enumerate((("v472rd_b", {"w": "1"}), ("v472Zoë日", {"since": "2020"})))]
+    )
     led = eng.ledger
     led.enable()
     # non-ASCII and escaped ids, labels and values

@@ -84,11 +84,11 @@ def test_a_second_load_of_a_held_triple_makes_no_second_row_at_one_ekey(bw, grap
 @HINTS
 def test_a_triple_held_at_ekey_1_takes_no_row_at_ekey_0(bw, graph, use_noindex):
     """A row a release before 4.9.0 let in at ekey 1 outside multigraph mode (the INSERT refuses one now, so it is
-    written here %NOINDEX %NOCHECK, as such a namespace may hold it): the loader's row at ekey 0 would make a pair."""
+    written here %NOINDEX %NOCHECK %NOTRIGGER, as such a namespace may hold it): the loader's row at ekey 0 would make a pair."""
     for n in (A, B):
         bw.engine.create_node(n, graph=graph or None)
     bw.sql(
-        f"INSERT %NOINDEX %NOCHECK INTO {bw.schema}.rdf_edges (s, p, o_id, qualifiers, graph_id, ekey) "
+        f"INSERT %NOINDEX %NOCHECK %NOTRIGGER INTO {bw.schema}.rdf_edges (s, p, o_id, qualifiers, graph_id, ekey) "
         "VALUES (?, ?, ?, ?, ?, 1)",
         [A, REL, B, json.dumps({"since": "2019"}), graph],
     )
