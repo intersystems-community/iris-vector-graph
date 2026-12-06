@@ -84,7 +84,7 @@ done
 [ $named -eq 1 ] || paths=(tests/e2e)
 
 # Creating or deleting a namespace closes other processes' connections to the instance (the first parallel gate on the
-# Studio, 2026-12-06: every worker's first "Connection closed" fell inside another worker's namespace change). So the
+# release host, 2026-12-06: every worker's first "Connection closed" fell inside another worker's namespace change). So the
 # files that make or drop namespaces (tests/xdist_ivg.py `serial_files`) run alone, after the workers and the slices,
 # and every namespace the parallel phase uses is made before its first test and dropped after its last.
 serial=()

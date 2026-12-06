@@ -74,7 +74,7 @@ def _worker_env(k, **extra):
 
 
 def test_a_rag_file_on_a_worker_reads_that_workers_own_rag_namespace_not_its_graph_kg_one():
-    """4.9.0 gate run on the Studio: 113 `IVGSchemaError: Namespace IVG470W<n> records Graph_KG as its IVG Schema, and
+    """4.9.0 gate run on the release host: 113 `IVGSchemaError: Namespace IVG470W<n> records Graph_KG as its IVG Schema, and
     this engine asks for RAG`. The worker's own namespace is Graph_KG; a rag file needs one whose schema is RAG."""
     assert gate.needs((REPO / RAG_FILE).read_text()) == {"rag"}
     plan, made, _ = _plan(role="worker", env=_worker_env(2))

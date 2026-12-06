@@ -373,7 +373,7 @@ class XdistPlugin:
 
     def pytest_collection_modifyitems(self, session, config, items):
         """A worker with a namespace of its own refuses a file that makes or drops namespaces: creating or deleting
-        one closes other processes' connections to the instance (the Studio run, 2026-12-06), so those files run
+        one closes other processes' connections to the instance (the release-host run, 2026-12-06), so those files run
         serially after the parallel phase (scripts/dev/e2e_parallel.sh)."""
         if worker_namespace(self.controller.env) is None:
             return

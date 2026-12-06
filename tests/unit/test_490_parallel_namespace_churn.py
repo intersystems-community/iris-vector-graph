@@ -1,6 +1,6 @@
 """4.9.0: no namespace is created or deleted while the parallel E2E workers run.
 
-The first parallel gate on the Studio (4 workers, 37 min) had 5,160 errors against 242 serially. Its audit log puts
+The first parallel gate on the release host (4 workers, 37 min) had 5,160 errors against 242 serially. Its audit log puts
 every first `<COMMUNICATION LINK ERROR> Connection closed` of a worker inside the instant another worker's file
 created or deleted a namespace (`Set switch 10` around `Create/Delete section Namespace`): 10:48:51.787 when
 test_262_alt_schema_paths made IVG460FXG<run>ALT killed gw3's connection, 10:49:09.328 when test_262_fresh_namespace

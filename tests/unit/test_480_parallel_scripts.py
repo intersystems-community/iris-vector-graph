@@ -162,7 +162,7 @@ def test_the_environment_sets_the_default_slice_count():
 
 # --------------------------------------------------------------------------- 4.9.0: no namespace made mid-run
 
-SERIAL = "tests/e2e/test_262_alt_schema_paths.py"  # recreates IVG262ALT: the Studio run's first killer
+SERIAL = "tests/e2e/test_262_alt_schema_paths.py"  # recreates IVG262ALT: the release-host run's first killer
 
 
 def _phases(out):
