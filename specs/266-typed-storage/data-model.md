@@ -22,7 +22,9 @@ Node value (`rdf_props.val`), as 4.8.0's `RETURN x.p` reads it:
 
 Relationship leaf (`rdf_edges.qualifiers`), as 4.8.0 reads it: a JSON number an integer or float as JSON spells it, a
 JSON boolean a boolean, a JSON array or object a list or map, a JSON string that spells a number a number, `"NAN"`,
-`"INF"`, `"-INF"` the float, any other JSON string a string.
+`"INF"`, `"-INF"` the float, a JSON string whose text is one of the node table's boolean, list, map or `$Char(0)` cases
+that kind (KNOWN_ISSUES line 498), any other JSON string a string. T016 confirms each case on 4.8.0 before this table
+is final.
 
 ## Bytes carry the kind where they can
 
