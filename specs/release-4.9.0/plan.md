@@ -3,6 +3,10 @@
 Work to start as soon as 4.8.0 is published. The version number is not decided: item 1 adds a keyword argument, so
 it may make the next release 4.9.0 rather than 4.8.1.
 
+Order (Tom, 2026-12-06): items 7 and 8 first, both silent wrong answers, then item 1, then the rest. The 4.9.0 scope
+is items 1 to 10 and the parallel test tooling (branch `speed-490`). Anything found after 2026-12-06 waits for the
+release after 4.9.0 unless Tom adds it. If 4.9.0 slips, items 7 and 8 can ship alone as 4.8.1.
+
 ## 1. SHACL class hierarchy per graph (first)
 
 Tom, 2026-12-03: 4.8.0 reads the `rdfs:subClassOf` hierarchy from every graph; "queue work for per-graph immediately
@@ -94,3 +98,41 @@ and keep the current loop's tokens as the reference: a change of tokens changes 
 Tests: a unit test that the tokenizer makes no failing call (count exceptions, or time 10,000 calls against a ceiling),
 and an e2e test that a known query gets its known top document before and after. Size S. Found 2026-12-01 in the
 functional-index spike.
+
+## 7. A ledger delete of one parallel edge drops the other (first)
+
+Found by G5 (PR #14, claim 1), checked against 4.8.0 on 2026-12-06 (evidence in the G5 evaluation ledger, section
+"PR #14 vs 4.8.0"). In multigraph mode, deleting one of two parallel edges through the ledger loses the survivor:
+the row `DELETE`'s functional index moves the adjacency entry to the surviving edge, then
+`iris_src/src/Graph/KG/LedgerApply.cls` (lines 1068-1069) deletes the whole triple from `^KG` anyway. The survivor
+drops out of traversal and out of `^NKG`, with no error. 4.8.0's parallel-statement tests run outside multigraph mode
+and never read `^KG`. G5's patch does not apply to 4.8.0 and has to be ported. Tests: an e2e test in multigraph mode
+that commits two parallel edges, deletes one by statement id through the ledger, and reads the survivor back from a
+traversal, `^KG` and `^NKG`. Confirm on IRIS before the fix. Size M.
+
+## 8. List slices give wrong answers (first)
+
+G5 claim 5, still present in 4.8.0. Two defects in the translator:
+
+- In `RETURN $l[$s..$e]` the SQL markers come in the order s, e, list, s, e, but the values are bound as list, s, e,
+  s, e.
+- After `WITH`, a negative bound from a parameter or a row is not counted from the end: `l[-3..5]` returns
+  `[0,1,2,3,4]` instead of `[3,4]`, and `items[0..-1]` returns `[]`.
+
+G5's slice tests check the SQL text; ours must check the answers, with Neo4j's answer as the reference. Tests: a unit
+case per bound kind (literal, parameter, row value; positive, negative, missing) and an e2e test that runs each one.
+Size M.
+
+## 9. BM25 changes stored node ids
+
+G5 claim 7. `part:.5` comes back as `part:0.5`: the JSON repair regex rewrites a bare decimal inside an id. Both
+copies do it (`iris_vector_graph/_engine/vector.py:1924` and `_fix_iris_json`, which `betweenness_neighbourhood` also uses).
+G5's patch applies to 4.8.0 and its probes pass with it; review it as a fix to port, not a merge. Tests: an id with
+`.5`, `-.5` and `1.` round-trips unchanged through BM25 search and betweenness. Size S.
+
+## 10. An empty temporal window raises
+
+G5 claim 6. `iris_vector_graph/stores/iris_sql_store.py:2991` raises `ValueError` on `float("None")`, and
+`iris_vector_graph/_engine/temporal.py:993` returns `None` although its docstring says it never does. Two 4.8.0 unit
+tests assert the `None`: change them to the documented answer. G5's patch applies to 4.8.0. Tests: an aggregate over
+a window with no edges returns the documented empty answer through the engine and the SQL store. Size S.
