@@ -4,7 +4,7 @@ Work to start as soon as 4.8.0 is published. The version number is not decided: 
 it may make the next release 4.9.0 rather than 4.8.1.
 
 Order (Tom, 2026-12-06): items 7 and 8 first, both silent wrong answers, then item 1, then the rest. The 4.9.0 scope
-is items 1 to 10 and the parallel test tooling (branch `speed-490`). Anything found after 2026-12-06 waits for the
+is items 1 to 11 and the parallel test tooling (branch `speed-490`). Tom added item 11 on 2026-12-06. Anything found after 2026-12-06 waits for the
 release after 4.9.0 unless Tom adds it. If 4.9.0 slips, items 7 and 8 can ship alone as 4.8.1.
 
 ## 1. SHACL class hierarchy per graph (first)
@@ -135,3 +135,20 @@ PR #14 claim 6. `iris_vector_graph/stores/iris_sql_store.py:2991` raises `ValueE
 `iris_vector_graph/_engine/temporal.py:993` returns `None` although its docstring says it never does. Two 4.8.0 unit
 tests assert the `None`: change them to the documented answer. PR #14's patch applies to 4.8.0. Tests: an aggregate over
 a window with no edges returns the documented empty answer through the engine and the SQL store. Size S.
+
+## 11. A delete of one of two rows for a triple drops the other from `^KG` (Tom added, 2026-12-06)
+
+Found while fixing item 7 (probe branch `probe-490-dup-triple`, 8 strict-xfail cases in
+`tests/e2e/test_490_probe_dup_triple_e2e.py`). Outside multigraph mode the unique key (s, p, o_id, graph_id, ekey)
+lets two rows for one triple in by two routes: `BulkLoader.load_edges(..., skip_existing=False)`, whose `INSERT`
+uses `%NOCHECK`, and an SQL insert with `ekey = 1`. Deleting one of them through the ledger, Cypher `DELETE r` or SQL
+`DELETE` then removes the triple from `^KG` and `^NKG` while the other row still holds it: the `^KG` traversals lose
+the edge and Cypher still finds it. With the adjacency index declared, the cause is the index's delete callback, which
+outside multigraph mode removes the whole triple; without it, the ledger delete does the same. `engine.delete_edge`
+removes both rows and is right.
+
+Fix both sides: the bulk loader and an `ekey` other than 0 outside multigraph mode no longer make a second row for a
+triple, and the delete callback (and the ledger's unindexed path) keeps the triple while another row holds it. An
+existing namespace may already hold such pairs: say how `verify()` or `status()` reports them and what repairs them.
+Tests: the probe's cases turn from strict xfail to passing, for the default and a named graph, index declared and not;
+each write route refuses or folds the second row. Size M.
