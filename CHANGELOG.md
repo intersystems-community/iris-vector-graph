@@ -4,6 +4,18 @@
 
 ### Unreleased (4.9.0)
 
+**Added: the graphs a SHACL check reads the class hierarchy from (`hierarchy_graphs`)**
+
+- **`validate_shacl(..., hierarchy_graphs=[...])` and `ledger.register_shape(..., hierarchy_graphs=[...])`.** 4.8.0
+  read the `rdfs:subClassOf` edges of every graph, so an edge in one graph changed how another was checked, and the
+  10,000-edge limit counted every graph. With `hierarchy_graphs` (graph ids, `""` for the default graph) only the
+  named graphs' `rdfs:subClassOf` edges are the hierarchy: the edges of other graphs are left out of the data checked,
+  in `validate_shacl` (whole graph and `node_ids`) and in the shape gate (whether the scope read them or the changeset
+  wrote them), and the limit counts the named graphs only. A shape registered with them records them on its node and
+  in the shape set's digest, and shapes registered with different graphs are checked separately. The default, `None`,
+  is every graph, as in 4.8.0; a shape registered without them keeps the digest 4.8.0 recorded (Known issues, "By
+  default the SHACL class hierarchy is read from every graph").
+
 **Fixed**
 
 - **BM25 search and neighbourhood betweenness answer node ids as stored.** Reading the server's JSON put a `0`

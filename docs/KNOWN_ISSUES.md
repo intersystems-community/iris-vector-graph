@@ -465,18 +465,21 @@ engine.execute_cypher("MATCH (x {node_id: 'lt1'}) RETURN x.p, x.n").rows
 # → [('p', '30')]
 ```
 
-### The SHACL class hierarchy is read from every graph
+### By default the SHACL class hierarchy is read from every graph
 
 - **Symptom:** a shape on `Employee` validating graph B also treats `X` as a subclass of `Employee` when graph A holds
   `X rdfs:subClassOf Employee`. Nodes labelled `X` in graph B are then checked against the shape, and `sh:class
 Employee` accepts a node of class `X`. The hierarchy limit (10,000 `rdfs:subClassOf` edges, or
   `ledger.shape_hierarchy_limit` for the shape gate) counts the edges of all graphs, so one large ontology makes every
-  graph's check refuse with `hierarchy_too_large`.
-- **Versions:** 4.8.0.
-- **Workaround:** keep `rdfs:subClassOf` edges that must not apply everywhere out of the namespace, or in a namespace
-  of their own.
+  graph's check refuse with `hierarchy_too_large`. This is the default, kept so that no 4.8.0 check changes.
+- **Versions:** 4.8.0; from 4.9.0 only when `hierarchy_graphs` is not given.
+- **Workaround:** name the graphs the hierarchy comes from: `engine.validate_shacl(shapes, hierarchy_graphs=["onto"])`,
+  and `ledger.register_shape(name, shape, hierarchy_graphs=["onto"])` for the shape gate. The limit then counts the
+  named graphs only. Before 4.9.0: keep `rdfs:subClassOf` edges that must not apply everywhere out of the namespace,
+  or in a namespace of their own.
 - **Check:** `SELECT graph_id, COUNT(*) FROM Graph_KG.rdf_edges WHERE p = 'http://www.w3.org/2000/01/rdf-schema#subClassOf'
-GROUP BY graph_id` lists the hierarchy each check reads.
+GROUP BY graph_id` lists the hierarchy a default check reads; `ledger.shapes().get(name).hierarchy_graphs` is `None`
+  for a shape that reads every graph.
 
 ### A commit that adds an `rdfs:subClassOf` edge is not checked against the nodes it brings under a shape
 

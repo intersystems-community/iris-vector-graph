@@ -1533,13 +1533,14 @@ except ShapeViolationError as e:
     [(v.shape_name, v.focus, v.value, v.operation_index) for v in e.report.violations]
 ```
 
-- **Shapes are records of the ledger.** `register_shape(name, shape, allow_unreadable=False)`, `remove_shape(name)` and
+- **Shapes are records of the ledger.** `register_shape(name, shape, allow_unreadable=False, hierarchy_graphs=None)`,
+  `remove_shape(name)` and
   `ledger.shapes(at=None)` (the set in force now, or at a revision) are changes to the ledger's own state, so they have
   a revision, are read as of any revision, and are covered by `verify()`. They are stored as nodes labelled `IvgShape`
   with ids `ivg:shape:<name>`: they appear in the live graph, and editing one directly instead of through
   `register_shape` is not checked at registration (a shape the validator cannot load then fails every later commit
   closed, as `could not validate`). `ShapeSet.digest` is the SHA-256 of the set (name, text hash and allowance of each,
-  sorted by name); it is `None` for an empty set. A shape too large for one record (60,000 characters) is refused.
+  and its hierarchy graphs when it was registered with them, sorted by name); it is `None` for an empty set. A shape too large for one record (60,000 characters) is refused.
 - **What is checked.** The changeset is applied to a projection of the entities it reaches: the nodes it touches, the
   nodes one relationship away from them in either direction (so a change to one end of a relationship is checked
   against the shapes that name the other end), and the nodes the shapes' targets select among those. A touched
@@ -1550,9 +1551,16 @@ except ShapeViolationError as e:
   refuse; it comes back in `result.validation.warnings`.
 - **Subclasses.** When a shape uses `sh:targetClass` or `sh:class`, the `rdfs:subClassOf` edges of every graph are
   read with the scope (one indexed read), so a shape on `Employee` checks a node labelled `Technician` when the graph
-  says `Technician` is a subclass of `Employee`, however many steps away. The hierarchy is read from every graph, so an
-  ontology kept in its own graph applies to the data in all others, and an `rdfs:subClassOf` edge written in one graph
-  changes how nodes in another are checked; the limit counts the edges of all graphs together. The changeset's own operations on those
+  says `Technician` is a subclass of `Employee`, however many steps away. By default the hierarchy is read from every
+  graph, and the limit counts the edges of all graphs together. To read it from some graphs only, register the shape
+  with them: `register_shape("emp", shape, hierarchy_graphs=["onto"])` (graph ids, `""` for the default graph). Then
+  the commits are checked against the `rdfs:subClassOf` edges of `onto` alone: an edge in another graph, read with the
+  scope or written by the changeset, makes no node a target of the shape and no class acceptable to `sh:class`, and
+  `ledger.shape_hierarchy_limit` counts the edges of `onto` only. Each shape keeps its own graphs, and shapes
+  registered with different ones are checked separately. The graphs are recorded with the shape, so they are part of
+  `ShapeSet.digest` and of what `validated_against` returns; registering the same text with other graphs is a new
+  revision, and `ledger.shapes().get("emp").hierarchy_graphs` reads them back. The look at existing content at
+  registration reads the same graphs. The changeset's own operations on those
   edges are applied first. Labels and class nodes meet by IRI (see
   [A shape on a class applies to its subclasses](SEMANTIC_LAYER.md#a-shape-on-a-class-applies-to-its-subclasses)).
   A changeset that adds an `rdfs:subClassOf` edge is checked on the entities it reaches, not on every node of the

@@ -28,31 +28,74 @@ _XSD_IRI = "http://www.w3.org/2001/XMLSchema#"
 
 
 RDFS_SUBCLASSOF = _RDFS_IRI + "subClassOf"
-#: Most ``rdfs:subClassOf`` edges a SHACL check reads as the class hierarchy (validate_shacl with ``node_ids``, the
-#: ledger's shape gate). Over it the check is refused (``CouldNotValidateError(reason="hierarchy_too_large")``): a
-#: check made with part of the hierarchy is not a check.
+#: Most ``rdfs:subClassOf`` edges a SHACL check reads as the class hierarchy (validate_shacl with ``node_ids`` or
+#: ``hierarchy_graphs``, the ledger's shape gate), counted in the graphs it reads them from. Over it the check is
+#: refused (``CouldNotValidateError(reason="hierarchy_too_large")``): a check made with part of the hierarchy is not a
+#: check.
 HIERARCHY_LIMIT = 10_000
 
 
-def read_class_hierarchy(conn, schema: str, limit: int) -> list:
-    """``[(s, o, graph_id), ...]``: the ``rdfs:subClassOf`` edges of every graph, at most ``limit + 1`` of them (one
-    more than the limit, so the caller can tell a hierarchy that is over it). One indexed read (``idx_edges_p``)."""
+def normalize_hierarchy_graphs(graphs) -> Optional[tuple]:
+    """The graphs a SHACL check reads the class hierarchy from, as a sorted tuple of graph ids without repeats.
+
+    ``None`` is every graph (the default, as in 4.8.0). ``""`` (or ``None`` in the list) is the default graph. An empty
+    list names no graph: the check follows no ``rdfs:subClassOf`` edge. A bare string is refused, not read as the list
+    of its characters, and so is any entry that is not a text."""
+    if graphs is None:
+        return None
+    if isinstance(graphs, (str, bytes)) or not hasattr(graphs, "__iter__"):
+        raise TypeError(
+            f"hierarchy_graphs is a list of graph ids (\"\" for the default graph), got {type(graphs).__name__} {graphs!r}"
+        )
+    out = set()
+    for g in graphs:
+        if g is None:
+            g = ""
+        if not isinstance(g, str):
+            raise TypeError(f"hierarchy_graphs holds graph ids (texts), got {type(g).__name__} {g!r}")
+        out.add(g)
+    return tuple(sorted(out))
+
+
+def read_class_hierarchy(conn, schema: str, limit: int, graphs: Optional[tuple] = None) -> list:
+    """``[(s, o, graph_id), ...]``: the ``rdfs:subClassOf`` edges of every graph, or of ``graphs`` (graph ids, ``""``
+    for the default graph; see :func:`normalize_hierarchy_graphs`), at most ``limit + 1`` of them (one more than the
+    limit, so the caller can tell a hierarchy that is over it). One indexed read (``idx_edges_p``); the graph ids are
+    bound, and the default graph is matched as ``NULL`` or ``''``."""
+    sql = f"SELECT TOP {int(limit) + 1} s, o_id, graph_id FROM {schema}.rdf_edges WHERE p = ?"
+    params = [RDFS_SUBCLASSOF]
+    if graphs is not None:
+        named = sorted(g for g in graphs if g != "")
+        terms = []
+        if "" in graphs:
+            terms.append("COALESCE(graph_id, '') = ''")  # an empty bind can arrive as NULL: the default is a literal
+        if named:
+            terms.append(f"graph_id IN ({','.join('?' for _ in named)})")
+            params += named
+        if not terms:
+            return []
+        sql += f" AND ({' OR '.join(terms)})"
     cur = conn.cursor()
     try:
-        cur.execute(
-            f"SELECT TOP {int(limit) + 1} s, o_id, graph_id FROM {schema}.rdf_edges WHERE p = ?", [RDFS_SUBCLASSOF]
-        )
+        cur.execute(sql, params)
         return [(str(s), str(o), g) for s, o, g in cur.fetchall()]
     finally:
         cur.close()
 
 
-def hierarchy_too_large(limit: int, outcome: str):
-    """The error for a class hierarchy over ``limit``; ``outcome`` says what was not done ("nothing was recorded")."""
+def in_hierarchy_graphs(graph_id, graphs: Optional[tuple]) -> bool:
+    """Is a ``rdfs:subClassOf`` edge in ``graph_id`` part of the hierarchy ``graphs`` names (None: every graph)?"""
+    return graphs is None or ("" if graph_id in (None, "\x00") else str(graph_id)) in graphs
+
+
+def hierarchy_too_large(limit: int, outcome: str, graphs: Optional[tuple] = None):
+    """The error for a class hierarchy over ``limit``; ``outcome`` says what was not done ("nothing was recorded").
+    ``graphs`` names the graphs the hierarchy was read from (None: every graph)."""
     from iris_vector_graph.ledger.errors import CouldNotValidateError
 
+    where = "the graph holds" if graphs is None else f"the hierarchy graphs {list(graphs)!r} hold"
     return CouldNotValidateError(
-        f"the graph holds more than {limit} rdfs:subClassOf edges, over the SHACL check's limit for the class "
+        f"{where} more than {limit} rdfs:subClassOf edges, over the SHACL check's limit for the class "
         f"hierarchy; {outcome}. A check made with part of the hierarchy is not a check",
         reason="hierarchy_too_large",
     )

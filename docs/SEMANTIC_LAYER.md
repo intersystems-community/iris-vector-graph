@@ -207,10 +207,29 @@ from the graph itself: the `rdfs:subClassOf` edges between class nodes, which is
 ontology file. No inference runs; the edges are given to the validator with the data. With `node_ids`, the
 `rdfs:subClassOf` edges of every graph are read as well (one indexed read), so a shape on `Employee` checks a node
 typed `Technician` when `Technician rdfs:subClassOf IndividualContributor` and
-`IndividualContributor rdfs:subClassOf Employee` are in the graph. Every graph's hierarchy applies to every node,
-because `validate_shacl` checks the rows of every graph together. Over 10,000 `rdfs:subClassOf` edges a call with
+`IndividualContributor rdfs:subClassOf Employee` are in the graph. By default every graph's hierarchy applies to every
+node, because `validate_shacl` checks the rows of every graph together. Over 10,000 `rdfs:subClassOf` edges a call with
 `node_ids` raises `CouldNotValidateError` (`reason="hierarchy_too_large"`) and validates nothing, rather than check
 with part of the hierarchy. `rdfs:subPropertyOf` is not read: SHACL paths do not follow it.
+
+`hierarchy_graphs` names the graphs the hierarchy comes from, so an ontology kept in a graph of its own applies to the
+data and an `rdfs:subClassOf` edge in any other graph does not. The graphs are graph ids; `""` is the default graph:
+
+<!-- doc-test: skip reason="needs an ontology imported into the graph onto" -->
+
+```python
+engine.import_rdf("ontology.ttl", graph="onto")   # ex:Technician rdfs:subClassOf ex:Employee
+engine.validate_shacl(shapes, hierarchy_graphs=["onto"])
+engine.validate_shacl(shapes, node_ids=["t1"], hierarchy_graphs=["onto"])
+```
+
+With `hierarchy_graphs` the `rdfs:subClassOf` edges of other graphs are left out of the data checked, whole graph or
+`node_ids`: a node labelled with a class that only another graph makes a subclass of `Employee` is not a target of a
+shape on `Employee`, and `sh:class Employee` does not accept it. A shape whose own path is `rdfs:subClassOf` sees only
+the named graphs' edges too. The 10,000-edge limit counts the named graphs' edges alone, with or without `node_ids`.
+An empty list names no graph: the check follows no hierarchy, and a shape on a class checks only the nodes typed with
+that class. The default, `None`, is every graph. The ledger's shape gate takes the same argument when a shape is
+registered (`register_shape(..., hierarchy_graphs=[...])`, see the User Guide).
 
 A label and a class node agree when they name the same IRI. By the rule above, a label that is an absolute IRI
 (`http://example.org/Technician`) is used as it is, and a short label (`Technician`) is `urn:ivg:Technician`. A class
