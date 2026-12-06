@@ -1,16 +1,18 @@
 """Shapes registered on a ledger (spec 265 story 5, FR-027, FR-034).
 
 A shape is a record of the ledger's own graph state: a node with id ``ivg:shape:<name>`` and label ``IvgShape``,
-whose properties hold the shape's text (``turtle``), its text format (``format``), its name (``name``) and whether it
-tolerates unreadable items (``allow_unreadable``, ``"true"`` or ``"false"``). Registering, changing and removing a
-shape are ordinary changesets (an ``upsert_node``, a ``delete_node``), so the shapes in force at any revision are
-whatever the reconstruction of that revision holds: ``ledger.shapes(at=...)``, an as-of read, ``verify()`` and the
-state root all see them with no format of their own.
+whose properties hold the shape's text (``turtle``), its text format (``format``), its name (``name``), whether it
+tolerates unreadable items (``allow_unreadable``, ``"true"`` or ``"false"``) and, when it was registered with them, the
+graphs its class hierarchy is read from (``hierarchy_graphs``, a JSON list of graph ids, sorted; absent is every
+graph). Registering, changing and removing a shape are ordinary changesets (an ``upsert_node``, a ``delete_node``),
+so the shapes in force at any revision are whatever the reconstruction of that revision holds: ``ledger.shapes(at=...)``,
+an as-of read, ``verify()`` and the state root all see them with no format of their own.
 
 The **shape set** is the registered shapes together. Its digest (:attr:`ShapeSet.digest`) is a function of content
 only: SHA-256 of the canonical JSON of ``[{"allow_unreadable", "name", "sha256"}]`` sorted by name, ``sha256`` being the
-digest of the shape's text. No shapes is ``None``, never a digest of an empty list, so "none in force" is a value a
-caller can test for.
+digest of the shape's text, and ``"hierarchy_graphs"`` (the sorted list) in the entry of a shape registered with them.
+A shape without them has no such key, so its digest is the one 4.8.0 recorded. No shapes is ``None``, never a digest
+of an empty list, so "none in force" is a value a caller can test for.
 """
 
 from __future__ import annotations
@@ -38,6 +40,7 @@ PROP_TEXT = "turtle"
 PROP_FORMAT = "format"
 PROP_NAME = "name"
 PROP_ALLOW = "allow_unreadable"
+PROP_HIERARCHY = "hierarchy_graphs"
 FORMATS = ("turtle", "json-ld")
 #: A property value is at most 64,000 characters in the tables (rdf_props.val); a larger shape is refused up front.
 MAX_SHAPE_CHARS = 60_000
@@ -65,6 +68,14 @@ class Shape:
     text: str
     format: str = "turtle"
     allow_unreadable: bool = False
+    #: The graphs the class hierarchy is read from for this shape (sorted graph ids, ``""`` the default graph), or
+    #: None for every graph.
+    hierarchy_graphs: Optional[Tuple[str, ...]] = None
+
+    def __post_init__(self):
+        from iris_vector_graph._engine._rdf_utils import normalize_hierarchy_graphs
+
+        object.__setattr__(self, "hierarchy_graphs", normalize_hierarchy_graphs(self.hierarchy_graphs))
 
     @property
     def node_id(self) -> str:
@@ -76,12 +87,15 @@ class Shape:
 
     def props(self) -> Dict[str, str]:
         """The node properties that hold this shape."""
-        return {
+        out = {
             PROP_NAME: self.name,
             PROP_TEXT: self.text,
             PROP_FORMAT: self.format,
             PROP_ALLOW: "true" if self.allow_unreadable else "false",
         }
+        if self.hierarchy_graphs is not None:
+            out[PROP_HIERARCHY] = canonical_dumps(list(self.hierarchy_graphs))
+        return out
 
     def graph(self) -> "rdflib.Graph":
         """The shape parsed. :class:`ShapeMalformedError` names the shape when it does not parse."""
@@ -123,9 +137,12 @@ class ShapeSet:
         """SHA-256 of the set's content, or None when no shape is registered (see the module note)."""
         if not self.shapes:
             return None
-        doc = [
-            {"allow_unreadable": s.allow_unreadable, "name": s.name, "sha256": s.text_sha256} for s in self.shapes
-        ]
+        doc = []
+        for s in self.shapes:
+            entry: Dict[str, Any] = {"allow_unreadable": s.allow_unreadable, "name": s.name, "sha256": s.text_sha256}
+            if s.hierarchy_graphs is not None:
+                entry["hierarchy_graphs"] = list(s.hierarchy_graphs)
+            doc.append(entry)
         return hashlib.sha256(canonical_dumps(doc).encode("utf-8")).hexdigest()
 
     def with_shape(self, shape: Shape) -> "ShapeSet":
@@ -152,7 +169,8 @@ class ShapeSet:
             if fmt not in FORMATS:
                 raise LedgerVerificationReadError(f"could not read the shape {nid!r}: unknown format {fmt!r}")
             allow = props.get(PROP_ALLOW)
-            out.append(Shape(name, text, fmt, allow == "true"))
+            graphs = _stored_hierarchy_graphs(nid, props.get(PROP_HIERARCHY))
+            out.append(Shape(name, text, fmt, allow == "true", graphs))
         return cls(tuple(out))
 
     @classmethod
@@ -170,6 +188,24 @@ class ShapeSet:
             for t in s.graph():
                 g.add(t)
         return g
+
+
+def _stored_hierarchy_graphs(nid: str, stored) -> Optional[Tuple[str, ...]]:
+    """The ``hierarchy_graphs`` property of a shape node: absent is every graph; anything but a JSON list of texts is
+    a failure to read, never "every graph"."""
+    if stored is None:
+        return None
+    try:
+        parsed = json.loads(stored) if isinstance(stored, str) else None
+    except ValueError as e:
+        raise LedgerVerificationReadError(
+            f"could not read the shape {nid!r}: its hierarchy_graphs {stored!r} are not JSON ({e})"
+        ) from e
+    if not isinstance(parsed, list) or not all(isinstance(g, str) for g in parsed):
+        raise LedgerVerificationReadError(
+            f"could not read the shape {nid!r}: its hierarchy_graphs {stored!r} are not a list of graph ids"
+        )
+    return tuple(parsed)
 
 
 @dataclass

@@ -1090,6 +1090,7 @@ class GraphLedger:
         actor: str = "system:ledger-shapes",
         message: Optional[str] = None,
         check_existing: bool = True,
+        hierarchy_graphs: Optional[List[str]] = None,
     ) -> "ShapeRegistration":
         """Register (or replace) the shape ``name`` on this ledger. From the next commit on, every changeset is
         validated against the shapes in force before it is recorded (spec 265 FR-028).
@@ -1109,6 +1110,13 @@ class GraphLedger:
 
         ``allow_unreadable=True`` lets commits through when an item this shape needs is recorded as unreadable
         (default: they are refused, story 2). Registering the text that is already registered records nothing.
+
+        ``hierarchy_graphs`` names the graphs this shape's class hierarchy (the ``rdfs:subClassOf`` edges that
+        ``sh:targetClass`` and ``sh:class`` follow) is read from: graph ids, ``""`` for the default graph. None (the
+        default) is every graph. The gate leaves the ``rdfs:subClassOf`` edges of other graphs, and the changeset's
+        own operations on them, out of this shape's check, and ``shape_hierarchy_limit`` counts the named graphs only.
+        They are recorded with the shape, so they are part of the shape set's digest; registering the same text with
+        other graphs is a change. The look at existing content reads the same graphs.
         """
         from .errors import CouldNotValidateError
         from .shapes import Shape, ShapeRegistration, check_shape_loads, normalize_shapes_source
@@ -1116,7 +1124,7 @@ class GraphLedger:
         if not isinstance(name, str) or not name.strip() or name != name.strip() or len(name) > 200:
             raise ValueError(f"a shape name is a non-empty text of at most 200 characters without edge spaces, got {name!r}")
         text, fmt = normalize_shapes_source(name, shapes)
-        shape = Shape(name, text, fmt, bool(allow_unreadable))
+        shape = Shape(name, text, fmt, bool(allow_unreadable), hierarchy_graphs)
         check_shape_loads(shape)
         current = self._shape_reader().read()
         if current.get(name) == shape:
@@ -1125,7 +1133,7 @@ class GraphLedger:
         existing = None
         if check_existing:
             try:
-                existing = self._engine.validate_shacl(shape.graph())
+                existing = self._engine.validate_shacl(shape.graph(), hierarchy_graphs=shape.hierarchy_graphs)
             except Exception as e:
                 raise CouldNotValidateError(
                     f"could not look at the content that is already there to report what it violates "

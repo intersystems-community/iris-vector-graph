@@ -193,11 +193,12 @@ class LiveScopeReader:
                 out.setdefault(str(s), set()).add(str(label))
         return out
 
-    def class_hierarchy(self, limit: int) -> List[EdgeRow]:
-        """The ``rdfs:subClassOf`` edges of every graph, at most ``limit + 1`` (one over says the hierarchy is)."""
+    def class_hierarchy(self, limit: int, graphs: Optional[Tuple[str, ...]] = None) -> List[EdgeRow]:
+        """The ``rdfs:subClassOf`` edges of every graph (or of ``graphs``, ``""`` the default graph), at most
+        ``limit + 1`` (one over says the hierarchy is)."""
         from iris_vector_graph._engine._rdf_utils import RDFS_SUBCLASSOF, read_class_hierarchy
 
-        rows = read_class_hierarchy(self._conn, self._schema, limit)
+        rows = read_class_hierarchy(self._conn, self._schema, limit, graphs)
         return [EdgeRow(s, RDFS_SUBCLASSOF, o, _g(g)) for s, o, g in rows]
 
     def props(self, ids: Iterable[str]) -> Dict[str, Dict[str, str]]:
@@ -404,22 +405,35 @@ def needs_hierarchy(parsed: "_Parsed") -> bool:
     return any(terms & _CLASS_TERMS for terms in parsed.terms.values())
 
 
-def add_hierarchy(proj: Projection, reader, limit: int) -> None:
-    """Put the graph's ``rdfs:subClassOf`` edges (every graph, as the rest of the scope is read) into ``proj``, before
-    the changeset is applied, so an operation on one of them is applied to it like any edge. Over ``limit`` edges is
+def add_hierarchy(proj: Projection, reader, limit: int, graphs: Optional[Tuple[str, ...]] = None) -> None:
+    """Put the graph's ``rdfs:subClassOf`` edges (every graph, as the rest of the scope is read, or the hierarchy
+    graphs ``graphs`` a shape was registered with) into ``proj``, before the changeset is applied, so an operation on
+    one of them is applied to it like any edge. Over ``limit`` edges, counted in the graphs read, is
     ``CouldNotValidateError(hierarchy_too_large)``; a read that fails is ``read_failed``."""
     from iris_vector_graph._engine._rdf_utils import hierarchy_too_large
 
+    if graphs == ():
+        return  # no graph named: no hierarchy to read
     try:
-        rows = reader.class_hierarchy(limit)
+        # a reader written for 4.8.0 takes the limit alone, and the default asks it for nothing more
+        rows = reader.class_hierarchy(limit) if graphs is None else reader.class_hierarchy(limit, graphs=graphs)
     except Exception as e:
         raise CouldNotValidateError(
             f"could not read the class hierarchy ({type(e).__name__}: {e}); nothing was recorded", reason="read_failed"
         ) from e
     if len(rows) > limit:
-        raise hierarchy_too_large(limit, "nothing was recorded")
+        raise hierarchy_too_large(limit, "nothing was recorded", graphs)
     for edge in rows:
         proj.edges.setdefault(edge.key, dict(edge.quals))
+
+
+def _hierarchy_groups(shape_set: ShapeSet) -> List[Tuple[Optional[Tuple[str, ...]], ShapeSet]]:
+    """``[(hierarchy graphs, the shapes registered with them)]``: every graph (None) first, then by the graphs."""
+    groups: Dict[Optional[Tuple[str, ...]], List[Shape]] = {}
+    for shape in shape_set.shapes:
+        groups.setdefault(shape.hierarchy_graphs, []).append(shape)
+    order = sorted(groups, key=lambda g: (g is not None, g or ()))
+    return [(g, ShapeSet(tuple(groups[g]))) for g in order]
 
 
 def _too_large(n: int, limit: int) -> CouldNotValidateError:
@@ -594,12 +608,20 @@ def _could_stem(item: Item, r: Dict[str, Any]) -> bool:
     return key[0] == r["focus"] and attr == "" and r["path"] == _mint_iri(key[1])
 
 
-def _to_rdflib(proj: Projection, ids: Iterable[str]):
-    """The projection as the RDF export maps it: ``(graph, {IRI: node id})``."""
+def _to_rdflib(proj: Projection, ids: Iterable[str], hierarchy_graphs: Optional[Tuple[str, ...]] = None):
+    """The projection as the RDF export maps it: ``(graph, {IRI: node id})``. With ``hierarchy_graphs`` the
+    ``rdfs:subClassOf`` edges of other graphs are left out, whether the scope read them or the changeset wrote them."""
     from rdflib import Graph, URIRef
     from rdflib.namespace import RDF
 
-    from iris_vector_graph._engine._rdf_utils import _add_edge_triples, _mint_iri, _prop_predicate, _to_literal
+    from iris_vector_graph._engine._rdf_utils import (
+        RDFS_SUBCLASSOF,
+        _add_edge_triples,
+        _mint_iri,
+        _prop_predicate,
+        _to_literal,
+        in_hierarchy_graphs,
+    )
 
     g = Graph()
     iri_of: Dict[str, URIRef] = {}
@@ -623,7 +645,9 @@ def _to_rdflib(proj: Projection, ids: Iterable[str]):
             lit = _to_literal(val)
             if lit is not None:
                 g.add((subj, _prop_predicate(key), lit))
-    for (s, p, o, _gr), quals in proj.edges.items():
+    for (s, p, o, gr), quals in proj.edges.items():
+        if p == RDFS_SUBCLASSOF and not in_hierarchy_graphs(gr, hierarchy_graphs):
+            continue
         _add_edge_triples(g, iri(s), URIRef(_mint_iri(p)), iri(o), quals or None)
     return g, back
 
@@ -712,9 +736,6 @@ def check_changeset(
 
     _rdflib, pyshacl = require_validator()
     parsed = _parsed(shape_set)
-    shapes_graph = _rdflib.Graph()
-    shapes_graph += parsed.graph  # the validator may add to the graph it is given; the cached one stays as parsed
-    owner = parsed.owner
     touched, last = touched_nodes(changeset)
     touched = touched | set(extra_touched)
     before, touched, tied = load_scope(reader, touched, scope_limit)
@@ -729,29 +750,42 @@ def check_changeset(
             reason="unreadable",
             items=named,
         )
-    if needs_hierarchy(parsed):
-        add_hierarchy(before, reader, _rdf_utils.HIERARCHY_LIMIT if hierarchy_limit is None else hierarchy_limit)
+    # the shapes grouped by the graphs their class hierarchy is read from; one group (every graph) unless a shape was
+    # registered with hierarchy_graphs. Each group is validated on its own, with its own hierarchy
+    groups = [(graphs, _parsed(sub)) for graphs, sub in _hierarchy_groups(shape_set)]
+    limit = _rdf_utils.HIERARCHY_LIMIT if hierarchy_limit is None else hierarchy_limit
+    for graphs, gp in groups:
+        if needs_hierarchy(gp):
+            add_hierarchy(before, reader, limit, graphs)
     after = before.copy()
     apply_ops(after, changeset.ops)
     ids = set(before.nodes) | set(after.nodes)
-    data_after, back = _to_rdflib(after, ids)
     focus_ids = touched | tied
 
-    results = [r for r in _results(_run(pyshacl, data_after, shapes_graph), back, owner, shapes_graph) if r["focus"] in focus_ids]
-    if unread_now:
+    reject: List[Dict[str, Any]] = []
+    warn: List[Dict[str, Any]] = []
+    for graphs, gp in groups:
+        shapes_graph = _rdflib.Graph()
+        shapes_graph += gp.graph  # the validator may add to the graph it is given; the cached one stays as parsed
+        data_after, back = _to_rdflib(after, ids, graphs)
         results = [
-            r
-            for r in results
-            if not (parsed.tolerant.get(r["shape_name"], False) and any(_could_stem(i, r) for i in unread_now))
+            r for r in _results(_run(pyshacl, data_after, shapes_graph), back, gp.owner, shapes_graph)
+            if r["focus"] in focus_ids
         ]
-
-    reject = [r for r in results if r["severity"] == "Violation"]
-    warn = [r for r in results if r["severity"] != "Violation"]
-    # a violation on a tied entity rejects only when this changeset made it
-    if any(r["focus"] not in touched for r in reject):
-        data_before, back0 = _to_rdflib(before, ids)
-        old = {_key(r) for r in _results(_run(pyshacl, data_before, shapes_graph), back0, owner, shapes_graph)}
-        reject = [r for r in reject if r["focus"] in touched or _key(r) not in old]
+        if unread_now:
+            results = [
+                r
+                for r in results
+                if not (parsed.tolerant.get(r["shape_name"], False) and any(_could_stem(i, r) for i in unread_now))
+            ]
+        g_reject = [r for r in results if r["severity"] == "Violation"]
+        warn += [r for r in results if r["severity"] != "Violation"]
+        # a violation on a tied entity rejects only when this changeset made it
+        if any(r["focus"] not in touched for r in g_reject):
+            data_before, back0 = _to_rdflib(before, ids, graphs)
+            old = {_key(r) for r in _results(_run(pyshacl, data_before, shapes_graph), back0, gp.owner, shapes_graph)}
+            g_reject = [r for r in g_reject if r["focus"] in touched or _key(r) not in old]
+        reject += g_reject
 
     def index_of(r: Dict[str, Any]) -> Optional[int]:
         focus = r["focus"]

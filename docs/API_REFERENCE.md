@@ -2330,7 +2330,11 @@ Validating the graph against SHACL shapes. Defined in `ShaclMixin` (`iris_vector
 #### `validate_shacl`
 
 ```python
-def validate_shacl(shapes_source, node_ids: 'Optional[List[str]]' = None) -> 'ValidationReport'
+def validate_shacl(
+    shapes_source,
+    node_ids: 'Optional[List[str]]' = None,
+    hierarchy_graphs: 'Optional[List[str]]' = None,
+) -> 'ValidationReport'
 ```
 
 Validate the labels, properties and edges of every graph (or only `node_ids`) against SHACL Core shapes with `pyshacl`, without inference; reads only and returns a `ValidationReport`.
