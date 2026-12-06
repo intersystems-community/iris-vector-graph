@@ -12,7 +12,8 @@ the survivor is deleted too, and all three are empty.
 
 Before the fix, LedgerApply.DeleteRelInternal killed the whole triple from ^KG after the row DELETE, although the row's
 functional index (spec 252) had already moved the entry to the surviving edge: the survivor dropped out of traversal and
-out of ^NKG with no error.
+out of ^NKG with no error. Without the index (dropped for one case, declared again after it) the ledger keeps ^KG
+itself, and removes the deleted row's own edge by its ekey.
 
 Needs the scratch namespace named by ``IVG_NAMESPACE`` (IVG470*), with this checkout's classes deployed.
 """
@@ -37,16 +38,50 @@ G = "g472pm"
 ROWS = {0: ("2020", "2"), 1: ("2021", "3")}
 
 
-@pytest.fixture(params=["", G], ids=["default-graph", "named-graph"])
+def _indexed(w):
+    return str(w.native.classMethodValue("Graph.KG.Adjacency", "Indexed")) == "1"
+
+
+def _drop_adjacency_index(w):
+    w.sql(f"DROP INDEX {w.schema}.rdf_edges.idx_edges_adj")
+    w.conn.commit()
+    assert not _indexed(w)
+
+
+def _restore_adjacency_index(w):
+    from iris_vector_graph.schema import GraphSchema
+
+    cur = w.conn.cursor()
+    try:
+        GraphSchema.ensure_adjacency_index(cur)
+    finally:
+        cur.close()
+    w.conn.commit()
+    assert _indexed(w), "the adjacency index was not declared again"
+
+
+@pytest.fixture(
+    params=[("", True), (G, True), ("", False)],
+    ids=["default-graph", "named-graph", "default-graph-unindexed"],
+)
 def mw(world, request):  # noqa: F811  (the imported fixture)
-    graph = request.param
+    """(world, graph). The unindexed case drops the adjacency functional index (spec 252) for the test, so the ledger
+    keeps ^KG itself, and declares it again afterwards."""
+    graph, indexed = request.param
     world.reset()
+    assert _indexed(world), "the namespace must start with the adjacency index declared"
+    if not indexed:
+        _drop_adjacency_index(world)
     world.engine.set_multigraph(graph or None, True)
     try:
         yield world, graph
     finally:
-        world.reset()
-        world.engine.set_multigraph(graph or None, False)
+        try:
+            world.reset()
+            world.engine.set_multigraph(graph or None, False)
+        finally:
+            if not indexed:
+                _restore_adjacency_index(world)
 
 
 def _gkey(w, graph):
@@ -62,6 +97,10 @@ def _preload(w, graph):
             [A, REL, B, json.dumps({"since": since, "weight": weight}), graph, ekey],
         )
     w.conn.commit()
+    if not _indexed(w):
+        # no index wrote ^KG for the rows: the rebuild does, with the multigraph layout
+        status = str(w.native.classMethodValue("Graph.KG.TraversalBuild", "BuildKG"))
+        assert status == "1", status
     # ^NKG is maintained by the writers only once it is built
     status = str(w.native.classMethodValue("Graph.KG.TraversalBuild", "BuildNKG"))
     assert status == "1", status
