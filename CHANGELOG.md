@@ -40,6 +40,16 @@
   that answer, but for an empty window's `avg`, `min` or `max` the SQL store raised `ValueError` (the server's
   empty answer reached it as `None`, read as the text `"None"`), and the engine answered `None` when the store
   returned no row. Both now answer `0` for `count` and `0.0` for the others. Reported in PR #14.
+- **Deleting one of two rows for a triple keeps the edge in `^KG` and `^NKG`.** Outside multigraph mode, a graph
+  could hold two `rdf_edges` rows for one (s, p, o), written by an SQL insert that named an `ekey` other than 0 or by
+  `BulkLoader.load_edges(skip_existing=False)`. A delete of one row through the ledger, Cypher `DELETE r` or SQL
+  took the triple out of `^KG` and `^NKG` while the other row still held it, so traversals lost the edge and Cypher
+  still found it. A row delete now keeps the triple, with the remaining row's weight, until its last row goes; the
+  ledger does the same without the adjacency index. With the index declared, an INSERT or UPDATE that gives a row an
+  `ekey` other than 0 in a graph that is not a multigraph fails with SQLCODE -400 `ekey_outside_multigraph`; a
+  rebuild of the index takes rows already there. `verify_graph()` reports a graph's pairs as drift of kind
+  `duplicate` on `Graph_KG.rdf_edges`; deleting the extra row repairs it. It no longer counts a multigraph's
+  parallel edges, or such a pair, as a missing `^KG` entry. 4.9.0 plan item 11.
 
 ### v4.8.0 (2026-12-05)
 

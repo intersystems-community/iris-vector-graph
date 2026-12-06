@@ -61,8 +61,12 @@ ClassMethod VerifyGraph(pGraph As %String = "") As %String
 	//
 	// The cost is the graph_id index: verification full-scans the table.
 	// Correctness first — an oracle that misses rows is worse than a slow one.
+	//
+	// A triple has one ^KG leaf whatever rows hold it, so the missing counts below are of triples, not rows: a
+	// multigraph's parallel edges (spec 234) are one leaf. Outside multigraph mode a triple held by two or more rows
+	// is a duplicate (4.9.0 item 11): an ekey other than 0, or a %NOCHECK bulk load, wrote it before 4.9.0.
 	Kill tRow
-	Set tSqlEdges = 0
+	Set tSqlEdges = 0, tTriples = 0, tDuplicates = 0
 	&sql(DECLARE ivgEdges CURSOR FOR
 		SELECT s, p, o_id INTO :tS, :tP, :tO
 		FROM Graph_KG.rdf_edges
@@ -73,10 +77,18 @@ ClassMethod VerifyGraph(pGraph As %String = "") As %String
 		&sql(FETCH ivgEdges)
 		If SQLCODE < 0 { $$$ThrowStatus($$$ERROR($$$GeneralError, "VerifyGraph: cursor ivgEdges failed with SQLCODE "_SQLCODE_" "_$Get(%msg))) }
 		Quit:SQLCODE'=0
-		Set tRow(tS, tP, tO) = ""
+		Set tN = $Increment(tRow(tS, tP, tO))
+		If tN = 1 {
+			Set tTriples = tTriples + 1
+		} ElseIf tN = 2 {
+			Set tDuplicates = tDuplicates + 1
+		}
 		Set tSqlEdges = tSqlEdges + 1
 	}
 	&sql(CLOSE ivgEdges)
+	If $Get(^IVG.GraphMode(tKey)) = "multi" {
+		Set tDuplicates = 0
+	}
 
 	// --- ^KG("out"): orphans, and what the rows found ----------------------
 	Set tOutEdges = 0, tOutOrphan = 0, tOutMatched = 0
@@ -101,7 +113,7 @@ ClassMethod VerifyGraph(pGraph As %String = "") As %String
 			}
 		}
 	}
-	Set tOutMissing = tSqlEdges - tOutMatched
+	Set tOutMissing = tTriples - tOutMatched
 
 	// --- ^KG("in"): the mirror, subscripted (o, p, s) ----------------------
 	Set tInEdges = 0, tInOrphan = 0, tInMatched = 0
@@ -126,7 +138,7 @@ ClassMethod VerifyGraph(pGraph As %String = "") As %String
 			}
 		}
 	}
-	Set tInMissing = tSqlEdges - tInMatched
+	Set tInMissing = tTriples - tInMatched
 
 	// --- ^KG("degc"): the degree cache --------------------------------------
 	// A current entry (generation equals the source's) must equal a recount. A stale
@@ -157,6 +169,7 @@ ClassMethod VerifyGraph(pGraph As %String = "") As %String
 	Set tSC = ..Note(tDrift, "^KG(""in"")", "orphan", tInOrphan, "inbound entries with no backing row in Graph_KG.rdf_edges for this graph")
 	Set tSC = ..Note(tDrift, "^KG(""in"")", "missing", tInMissing, "rows with no ^KG(""in"") entry, so inbound traversal cannot see them")
 	Set tSC = ..Note(tDrift, "^KG(""degc"")", "count", tCacheWrong, "current degree-cache entries that disagree with a recount of the out entries")
+	Set tSC = ..Note(tDrift, "Graph_KG.rdf_edges", "duplicate", tDuplicates, "triples held by two or more rows in a graph that is not a multigraph; delete the extra rows (each delete keeps the triple while another row holds it), or turn multigraph mode on when their ekeys differ and then rebuild_kg()")
 
 	Set tReport = {}
 	Set tReport.graph = pGraph

@@ -186,15 +186,7 @@ GONE = {"kg_out": None, "kg_in": None, "nkg": False}
 
 
 def _delete_ledger(w, graph, since):
-    w.engine.ledger.enable()
-    by = {}
-    for r in w.sql(f"SELECT * FROM {w.schema}.ledger_records(1, 1, 1, 100000)"):
-        if r[3] == "rel" and r[2] == "set_qual" and r[5] == "since":
-            by[r[8]] = r[4]
-    assert sorted(by) == ["2020", "2021"], by
-    cs = Changeset(actor="user:ada", actor_type="human")
-    cs.delete_relationship(stmt_id=by[since])
-    w.engine.ledger.commit(cs)
+    _ledger_delete(w, _ledger_ids(w)[since])
 
 
 def _delete_cypher(w, graph, since):
@@ -225,25 +217,70 @@ CASES = [
 ]
 
 
+def _weightless(seen):
+    """The answer with the leaves' weights replaced by whether they are there."""
+    return {k: (v is not None) if k in ("kg_out", "kg_in") else v for k, v in seen.items()}
+
+
 @pytest.mark.parametrize("graph, how, indexed, route", CASES)
 def test_deleting_one_of_two_rows_of_a_triple_keeps_the_other_in_kg_nkg_and_traversal(dw, graph, how, indexed, route):
     _setup(dw, graph, how, indexed)
     DELETE[route](dw, graph, "2021")
     assert [s for _, s in _rows(dw)] == ["2020"]
-    assert _seen(dw, graph) == _survivor(graph, "2020")
+    if indexed or route == "ledger":
+        # a writer of ^KG saw the delete: the leaf carries the surviving row's weight, as a rebuild writes it
+        assert _seen(dw, graph) == _survivor(graph, "2020")
+    else:
+        # without the index an SQL or Cypher delete writes no ^KG at all: the leaf keeps the weight it had
+        assert _weightless(_seen(dw, graph)) == _weightless(_survivor(graph, "2020"))
+
+
+def _ledger_ids(w):
+    """{since: statement id} of the two rows, the ledger enabled over them."""
+    w.engine.ledger.enable()
+    by = {}
+    for r in w.sql(f"SELECT * FROM {w.schema}.ledger_records(1, 1, 1, 100000)"):
+        if r[3] == "rel" and r[2] == "set_qual" and r[5] == "since":
+            by[r[8]] = r[4]
+    assert sorted(by) == ["2020", "2021"], by
+    return by
+
+
+def _ledger_delete(w, stmt_id):
+    cs = Changeset(actor="user:ada", actor_type="human")
+    cs.delete_relationship(stmt_id=stmt_id)
+    w.engine.ledger.commit(cs)
 
 
 @pytest.mark.parametrize("graph", ["", G], ids=["default", "named"])
-@pytest.mark.parametrize("indexed", [True, False], ids=["indexed", "unindexed"])
-def test_deleting_the_other_row_leaves_the_survivors_weight_and_the_last_delete_removes_the_triple(dw, graph, indexed):
+@pytest.mark.parametrize(
+    "indexed, route",
+    [(True, "sql"), (True, "ledger"), (False, "ledger")],
+    ids=["indexed-sql", "indexed-ledger", "unindexed-ledger"],
+)
+def test_deleting_the_other_row_leaves_the_survivors_weight_and_the_last_delete_removes_the_triple(
+    dw, graph, indexed, route
+):
     _setup(dw, graph, "same-ekey", indexed)
-    _delete_sql(dw, graph, "2020")
+    if route == "ledger":
+        by = _ledger_ids(dw)
+
+        def delete(since):
+            _ledger_delete(dw, by[since])
+    else:
+
+        def delete(since):
+            _delete_sql(dw, graph, since)
+
+    delete("2020")
     assert [s for _, s in _rows(dw)] == ["2021"]
     assert _seen(dw, graph) == _survivor(graph, "2021")
-    _delete_sql(dw, graph, "2021")
+    delete("2021")
     assert _rows(dw) == []
     seen = _seen(dw, graph)
     assert {k: seen[k] for k in GONE} == GONE
+    if route == "ledger":
+        assert dw.engine.ledger.verify().result == "equal"
 
 
 @pytest.mark.parametrize("graph", ["", G], ids=["default", "named"])
@@ -273,7 +310,7 @@ def _drift(w, graph):
 @pytest.mark.parametrize("how", list(LEGACY))
 def test_verify_graph_reports_a_pair_as_a_duplicate_and_a_one_row_delete_repairs_it(dw, graph, how):
     _setup(dw, graph, how, True)
-    assert _drift(dw, graph) == (0, [("Graph_KG.rdf_edges", "duplicate", 1)])
+    assert _drift(dw, graph) == (0, [(f"{dw.schema}.rdf_edges", "duplicate", 1)])
     _delete_sql(dw, graph, "2021")
     assert _drift(dw, graph) == (1, [])
 
