@@ -2,6 +2,9 @@
 
 ## Kinds
 
+One set of kinds, spelled two ways: letters in the marker globals (below), names (`null`, `boolean`, `integer`,
+`float`, `string`, `list`, `map`) in the ledger's flags and wire, the Python API and the export wrapper.
+
 `null`, `boolean`, `integer`, `float`, `string`, `list`, `map`. One letter each in storage: `Z` null, `B` boolean,
 `I` integer, `F` float, `S` string, `L` list, `M` map.
 
@@ -99,8 +102,10 @@ not only the leaf it sets) in `^||IVG.Stage(key)` before the statement. The AFTE
 marker and then moves a staged marker for the row's new key into place, inside the statement and so inside its
 transaction; a failed or rolled-back statement leaves no marker, and the stage is killed at the end of the statement
 whatever happens (T008). A typed INSERT sets its marker directly after the insert, in the same transaction, and kills
-any marker already at that key. No IVG delete uses `%NOTRIGGER` (a static test pins it), so no stale marker can wait
-at a key for a later insert.
+any marker already at that key. No IVG delete uses `%NOTRIGGER` (a static test pins it). Every IVG path that empties a table or a graph without
+row deletes (a `TRUNCATE`, a graph drop, a test reset) kills the marker globals for that scope in the same step, and
+`BulkLoader`'s `%NOTRIGGER` insert kills any marker at the keys it inserts. The `val_key` backfill (`UPDATE ... SET
+val = val`, route N22) saves and restores the markers of the rows it touches, because its own trigger kills them.
 
 ## Validation (`verify()`, FR-016)
 

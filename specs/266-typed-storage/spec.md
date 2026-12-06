@@ -356,8 +356,8 @@ value and its kind with the Python answer.
 - **SC-005**: Read latency of the read benchmark queries (the property-read and filter set the 4.6.x and 4.7.x speed
   gates use) stays within 5%.
 - **SC-006**: The upgrade of a namespace holding 10 million property values finishes in under 1 minute on the
-  enterprise container (it writes no marker for existing values; a marker pass, if one is ever needed, ran at 74
-  million values a minute in research), and its dry run is proven read-only by a whole-namespace snapshot.
+  enterprise container (it writes no marker for existing values; a marker pass, if one is ever needed, ran at 86
+  million values a minute by natural key in research), and its dry run is proven read-only by a whole-namespace snapshot.
 - **SC-007**: 100% of existing ledger chains in the test fixtures (4.8.0-committed, 4.7.x-committed, mixed) verify
   after the upgrade, and two exports of each are byte-identical.
 - **SC-008**: An ObjectScript run of the SC-001 matrix through `IVG.CypherEngine.Execute` agrees with the Python run
@@ -370,7 +370,7 @@ value and its kind with the Python answer.
 - Neo4j (or the TCK) is the reference for what openCypher answers; where Neo4j and the TCK disagree, the TCK wins.
 - The TCK stays at its current pass count on both drivers (5.4.0 and 5.4.1); this feature may turn known-failing
   scenarios into passes but MUST NOT add a failure.
-- Performance and e2e runs use `ivg-iris-enterprise` on the Studio only, IVG470\* scratch namespaces, 8 cores at
+- Performance and e2e runs use `ivg-iris-enterprise` on the Studio only, IVG470T\* scratch namespaces, 8 cores at
   `nice`.
 - Stage columns inside one query (what a `WITH` or `UNWIND` carries) already keep each kind's spelling
   (`prop_values.py` clause 1); this spec changes stored values and their reads, not the in-query typing rules, except

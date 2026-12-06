@@ -70,10 +70,11 @@ specs/266-typed-storage/
 
 ```text
 iris_src/src/Graph/KG/
-├── PropWrite.cls            # typed twins (Prop_SetT, SetValT); Layout unchanged
-├── TypedStore.cls           # new: marker set/get/kill, fingerprint check, triggers' bodies
-├── Cypher/Props.cls         # typed read twin
-├── LedgerApply.cls          # typed apply, (kind, value) no-op skip, native qualifier leaves
+├── PropWrite.cls            # unchanged (4.8.0 bodies)
+├── TypedStore.cls           # new: marker set/get/kill, stage, fingerprint check, triggers' bodies
+├── TypedPropWrite.cls       # new: Prop_SetT, SetValT
+├── Cypher/TypedProps.cls    # new: GetT
+├── TypedLedgerApply.cls     # new: typed apply, (kind, value) no-op skip, native qualifier leaves
 ├── Ledger.cls               # record flags pt=/nt=/rv=2
 ├── GraphVerify.cls          # drift kinds: marker over contradicting text, marker without row
 └── TemporalIndex.cls        # typed edgeprop values
@@ -112,23 +113,23 @@ legacy spelling.
    typed sort key. Re-run the R2 benchmark with interleaved A/B runs: every shape within 5% (SC-005). Over budget:
    stop and report to the lead; fallback is the per-key flag (research R2).
 
-**Phase 3, US1 + US2 (P1): strings stay strings; relationship types survive Cypher.** Writers set sparse markers and
-native JSON; readers go through the typed names; Bolt/REST/GraphQL cases. Gate: the SC-001 matrix rows for these
+**Phase 3, US1 (P1): strings stay strings; Phase 4, US2 (P1): relationship types survive Cypher.** Writers set sparse
+markers and native JSON; readers go through the typed names; Bolt/REST/GraphQL cases. Gate: the SC-001 matrix rows for these
 kinds pass; direction-symmetry e2e; TCK both drivers.
 
-**Phase 4, US3 (P2): filters, sorts, arithmetic.** Typed comparison, `ORDER BY` key, `+`/`size()`/`toString()`; drop
+**Phase 5, US3 (P2): filters, sorts, arithmetic.** Typed comparison, `ORDER BY` key, `+`/`size()`/`toString()`; drop
 the boolean legacy match and the `'inf'` rule. Gate: SC-002 matrix; TCK.
 
-**Phase 5, US4 (P2): ledger.** Typed wire ops, record flags, (kind, value) skip, typed replay/diff, export version 3;
+**Phase 6, US4 (P2): ledger.** Typed wire ops, record flags, (kind, value) skip, typed replay/diff, export version 3;
 the pinned-bytes tests unchanged; mixed 4.8.0/4.9.0 chain verify both ways. Gate: SC-007.
 
-**Phase 6, US5 (P2): upgrade and downgrade.** `initialize_schema()` steps (triggers, state, fingerprint), dry run with
+**Phase 7, US5 (P2): upgrade and downgrade.** `initialize_schema()` steps (triggers, state, fingerprint), dry run with
 whole-namespace snapshot, `status()`, `retype_legacy_booleans()`, `verify()` drift kinds, snapshot/NDJSON round trips
 from 4.8.0 and 4.9.0 files, legacy installs from frozen DDL. Gate: US5 scenarios, SC-006.
 
-**Phase 7, US6 (P3): ObjectScript.** The SC-001 matrix through `IVG.CypherEngine.Execute`. Gate: SC-008.
+**Phase 8, US6 (P3): ObjectScript.** The SC-001 matrix through `IVG.CypherEngine.Execute`. Gate: SC-008.
 
-**Phase 8, polish.** SC-004/SC-005 measured on the final branch (interleaved A/B, at least 10 runs); KNOWN_ISSUES,
+**Phase 9, polish.** SC-004/SC-005 measured on the final branch (interleaved A/B, at least 10 runs); KNOWN_ISSUES,
 USER_GUIDE, API_REFERENCE (regenerated), UPGRADE notes, CHANGELOG; installed-wheel test; ci-parity; full e2e gate.
 
 ## Risks

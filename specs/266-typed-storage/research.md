@@ -125,7 +125,7 @@ compares text; export versions 1 and 2 write values as strings.
 
 **Decision.**
 
-1. **Wire.** A 4.9.0 op carries `"type"` beside `"value"` (`string`, `integer`, `float`, `boolean`, `list`, `map`);
+1. **Wire.** A 4.9.0 op carries `"type"` beside `"value"` (`string`, `integer`, `float`, `boolean`, `list`, `map`, `null`);
    `"value"` is the canonical text (`str(int)`, `repr(float)`, `true`/`false`, `canonical_dumps` for a list or map,
    a string itself). An op without `"type"` is from an older client and is stored unmarked and recorded untyped. The
    fingerprint omits `"type": "string"`, so an all-string changeset keeps its fingerprint across the upgrade; a
