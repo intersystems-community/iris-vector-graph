@@ -1071,7 +1071,7 @@ ClassMethod DeleteRelInternal(pSchema As %String, pSeq As %Integer, pStmt As %St
     Set tRow = $Get(^IVG.Ledger("stmt", pStmt), "")
     If tRow '= "" Set ^IVG.Ledger("stmt", pStmt) = $ListBuild($ListGet(tRow, 1), $ListGet(tRow, 2), $ListGet(tRow, 3), $ListGet(tRow, 4), $ListGet(tRow, 5), pSeq)
     If tIndexed Do ..RepointTuple(pSchema, pS, pP, pO, pG)
-    // Adjacency. With the functional index (spec 252) the row DELETE above already changed ^KG and ^NKG; in a
+    // Adjacency. With the functional index (spec 252) the row DELETE above already changed ^KG and the integer index; in a
     // multigraph it took this edge's entry and left the triple to the parallel edges still live, so ^KG still holding
     // the triple here means another edge holds it, and it stays. Without the index the entry goes here, as the index
     // would remove it: by the row's ekey in a multigraph.
