@@ -3,7 +3,7 @@
 # IVG 4.7.1 plan (hotfix)
 
 Tom, 2026-11-14: "yes on 4.7.1", for the four findings of the 4.7.0 code review that were confirmed or checked
-(review scripts in `~/.cache/ivg-bench/rel-470/review/`). Branch `release-4.7.1` from `81a02bd9` (4.7.0's tag
+(review scripts in `<bench-dir>/rel-470/review/`). Branch `release-4.7.1` from `81a02bd9` (4.7.0's tag
 `fabf4fae` plus the checklist's release-notes links). Scope is these four; the rest of the review goes to the
 4.7.1 queue in `specs/release-4.7.0` (unchanged by this hotfix).
 

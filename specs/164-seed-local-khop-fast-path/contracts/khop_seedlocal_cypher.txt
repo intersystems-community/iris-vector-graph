@@ -1,0 +1,108 @@
+; Contract: Cypher procedure for seed-local k-hop fast path
+;
+; Spec: 164-seed-local-khop-fast-path
+; Component: Cypher procedure dispatch
+; Files affected:
+;   - iris_vector_graph/cypher/translator.py  (new _translate_khop_seedlocal handler)
+;   - iris_vector_graph/schema.py            (new ivg.khopSeedLocal procedure DDL)
+;
+; Status: xfail-marked at e2e-test layer pending Bug S upstream fix
+;         (mirrors spec 162 / spec 163 Cypher procedure pattern).
+
+; -----------------------------------------------------------------------------
+; Procedure: ivg.khopSeedLocal
+; -----------------------------------------------------------------------------
+
+CALL ivg.khopSeedLocal({
+    seed: $seedId,                ; required, VARCHAR(256) — the source node id
+    hops: 1,                      ; default 1; valid values: 0, 1, 2
+                                  ; (validated by translator; values >2 are
+                                  ; rejected with an unknown-key-style error
+                                  ; per spec 163's FR-015 strict-validation
+                                  ; convention)
+    predicate: '',                ; default '' (all predicates, dedup-per-node);
+                                  ; otherwise the predicate string to filter by
+    maxResults: 10000             ; default 10000; 0 means unlimited
+})
+YIELD node, hops
+RETURN node, hops
+ORDER BY hops ASC                 ; ordering convention from FR-164-001 / Q1
+LIMIT 100;
+
+; -----------------------------------------------------------------------------
+; Translator handler signature (new at iris_vector_graph/cypher/translator.py)
+; -----------------------------------------------------------------------------
+;
+;   def _translate_khop_seedlocal(proc, context) -> None:
+;       opts = proc.options or {}
+;       _validate_khop_seedlocal_proc_map("ivg.khopSeedLocal", opts.keys())
+;       seed       = _val("seed", required=True)
+;       hops       = int(_val("hops", default=1))
+;       predicate  = str(_val("predicate", default=""))
+;       max_results= int(_val("maxResults", default=10000))
+;
+;       fn = f"{_schema_prefix}.kg_KHopSeedLocal"
+;       cte_sql = (
+;           f"SELECT j.node_id AS node, j.hops "
+;           f"FROM JSON_TABLE("
+;           f"  {fn}(?, ?, ?, ?), "
+;           f"  '$[*]' COLUMNS("
+;           f"    node_id VARCHAR(256) PATH '$.node_id', "
+;           f"    hops INTEGER PATH '$.hops'"
+;           f"  )"
+;           f") j"
+;       )
+;       context.all_stage_params.extend([seed, hops, predicate, max_results])
+;       context.stages.insert(0, f"KHopSeedLocal AS ({cte_sql})")
+;       for item in proc.yield_items:
+;           context.variable_aliases[item] = "KHopSeedLocal"
+;       if "hops" in proc.yield_items:
+;           context.scalar_variables.add("hops")
+
+; -----------------------------------------------------------------------------
+; SQL function shim (new at iris_vector_graph/schema.py::get_procedures_sql_list)
+; -----------------------------------------------------------------------------
+;
+; CREATE OR REPLACE FUNCTION {schema}.kg_KHopSeedLocal(
+;   seedId VARCHAR(256),
+;   hops INT DEFAULT 1,
+;   predicate VARCHAR(128) DEFAULT '',
+;   maxResults INT DEFAULT 10000
+; )
+; RETURNS VARCHAR(32000)
+; LANGUAGE OBJECTSCRIPT
+; {
+;     set result = ##class(Graph.KG.NKGAccel).KHopNeighborsSeedLocal(seedId, hops, predicate, maxResults)
+;     quit result
+; }
+;
+; NOTE: This function uses ##class(...) which fails Bug S from external SQL
+; bindings (same blocker as spec 162's kg_DegreeCentrality and spec 163's
+; kg_Leiden). The Cypher path is xfail-marked until Bug S is upstream-fixed.
+; The Python API path (engine.khop_seedlocal()) does NOT have this problem
+; because it uses iris.classMethodValue (Native API) which bypasses the
+; %SYS.DBSRV class lookup that trips Bug S.
+
+; -----------------------------------------------------------------------------
+; Acceptance scenario (e2e — xfail-marked)
+; -----------------------------------------------------------------------------
+;
+;   @pytest.mark.xfail(
+;       reason="Bug S — same as spec 162/163 Cypher path; kg_KHopSeedLocal "
+;              "calls ##class(Graph.KG.NKGAccel) which returns "
+;              "<CLASS DOES NOT EXIST> via SQL bindings. Python API path "
+;              "engine.khop_seedlocal() works. See ENGINEERING_DEBT.md Bug S.",
+;       strict=False,
+;   )
+;   def test_cypher_call_ivg_khop_seedlocal(iris_connection, iris_master_cleanup):
+;       engine = IRISGraphEngine(iris_connection)
+;       fixture = make_chain_graph(n=5)
+;       prefix = _load_unique_graph(engine, fixture)
+;       result = engine.execute_cypher(
+;           "CALL ivg.khopSeedLocal({seed: $s, hops: 1, maxResults: 10}) "
+;           "YIELD node, hops RETURN node, hops ORDER BY hops",
+;           {"s": prefix + "node_0"},
+;       )
+;       assert result.error is None or result.error == "", \
+;           f"Cypher error: {result.error}"
+;       assert len(result.rows) <= 10

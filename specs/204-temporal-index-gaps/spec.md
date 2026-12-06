@@ -6,12 +6,12 @@
 
 ## Overview
 
-`Graph.KG.TemporalIndex` has four API gaps that force the opsreview aggregator
+`Graph.KG.TemporalIndex` has four API gaps that force the ConsumerA aggregator
 to manipulate `^KG` globals it does not own. This creates a coupling between
-opsreview's release cycle and IVG's internal global layout; any change to
-subscript order or naming silently corrupts opsreview's data.
+ConsumerA's release cycle and IVG's internal global layout; any change to
+subscript order or naming silently corrupts ConsumerA's data.
 
-This feature closes all four gaps, giving opsreview zero direct `^KG` access
+This feature closes all four gaps, giving ConsumerA zero direct `^KG` access
 after migration. It also fixes a latent correctness bug in bucket-boundary
 calculations that affects any caller using millisecond timestamps.
 
@@ -23,7 +23,7 @@ An operator wants to keep raw metric samples for 48 hours (for debugging) but
 retain 13-month aggregate rollups (for trend analysis). Today both are deleted
 together by `PurgeBefore`, making independent retention windows impossible.
 
-**Why this priority**: Largest code reduction in opsreview (8 direct `^KG`
+**Why this priority**: Largest code reduction in ConsumerA (8 direct `^KG`
 statements in `MetricPurge.cls` all blocked on this). No other gap can be
 fully exercised until purge is safe to call.
 
@@ -250,7 +250,7 @@ range.
   over a 1-hour window scans exactly 12 buckets.
 - **SC-005**: All existing unit and integration tests pass without
   modification (backward compatibility).
-- **SC-006**: opsreview `MetricPurge.cls` and `MetricIngest.cls` have zero
+- **SC-006**: ConsumerA `MetricPurge.cls` and `MetricIngest.cls` have zero
   direct `^KG` references after migration (verified by grep).
 
 ## Assumptions
@@ -258,7 +258,7 @@ range.
 - SHA1 is available via `$SYSTEM.Encryption.SHA1Hash` on IRIS 2024.1+ (same
   as existing HLL code in `UpdateHLL`).
 - The `^KG("labelset")` subscript is currently unoccupied in IVG's global
-  (opsreview's existing writes go there, but IVG does not).
+  (ConsumerA's existing writes go there, but IVG does not).
 - `TSUNIT` change is opt-in; existing deployments leave it unset and retain
   second-precision behavior unchanged.
 - The Python `_call_classmethod` helper is available (established in spec 199).
@@ -270,6 +270,6 @@ range.
 - Changing the HLL concurrency model (min/max and HLL race condition noted in
   existing code comments — tracked separately).
 - Refcounting for label set GC (never-purge is the specified contract).
-- Migration tooling for existing opsreview data written under the old layout.
+- Migration tooling for existing ConsumerA data written under the old layout.
 - Any changes to `QueryWindow`, `QueryWindowSources`, `GetAggregate`, or
   `GetBucketGroups` beyond bucket-width arithmetic.

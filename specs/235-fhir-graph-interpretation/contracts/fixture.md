@@ -6,14 +6,14 @@
 
 ```bash
 curl -sL https://github.com/synthetichealth/synthea/releases/download/v4.0.0/synthea-with-dependencies.jar \
-  -o ~/.cache/ivg-235/synthea-4.0.0.jar           # sha256 recorded in SOURCE.md
-java -jar ~/.cache/ivg-235/synthea-4.0.0.jar -s 235 -cs 235 -r 20260101 -e 20260927 -p 10 \
+  -o <bench-dir>/235/synthea-4.0.0.jar           # sha256 recorded in SOURCE.md
+java -jar <bench-dir>/235/synthea-4.0.0.jar -s 235 -cs 235 -r 20260101 -e 20260927 -p 10 \
   --exporter.years_of_history 5 --exporter.fhir.export true \
-  --exporter.baseDirectory ~/.cache/ivg-235/synthea-10
-.venv/bin/python -m tests.e2e.interp_fixture vendor ~/.cache/ivg-235/synthea-10/fhir
+  --exporter.baseDirectory <bench-dir>/235/synthea-10
+.venv/bin/python -m tests.e2e.interp_fixture vendor <bench-dir>/235/synthea-10/fhir
 ```
 
-The scale set uses the same command with `-p 100` and `~/.cache/ivg-235/synthea-100`. It is never vendored.
+The scale set uses the same command with `-p 100` and `<bench-dir>/235/synthea-100`. It is never vendored.
 
 ## `tests/e2e/interp_fixture.py`
 

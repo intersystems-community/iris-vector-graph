@@ -158,7 +158,21 @@ DOCS_IRIS_PYTHON_ISSUES.md
 # Speckit planning artifacts (internal dev workflow)
 .specify/
 .sisyphus/
-specs/
+
+# specs/ is tracked. These stay local: spec folders too sensitive to publish
+# (matched by number so this file names nothing), and benchmark output dumps.
+specs/027-*/
+specs/031-*/
+specs/192-*/
+specs/195-*/
+specs/261-*/
+specs/archive/015-*/
+specs/**/*_benchmarks.json
+specs/**/benchmarks_baseline.json
+specs/**/*.pyc
+specs/**/__pycache__/
+specs/**/*.log
+specs/**/.DS_Store
 
 # Internal audits and pain-point docs
 API_AUDIT.md

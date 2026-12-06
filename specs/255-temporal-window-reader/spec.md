@@ -5,20 +5,20 @@
 **Feature Branch**: not created (draft)
 **Created**: 2026-10-21
 **Status**: Draft, decisions recorded
-**Input**: opsreview's Event Store evaluation (2026-10-20, opsreview
-`docs/wayfinder/mvp-gaps-se-and-mso/research/event-store-flat-sql-vs-ivg.md` § 4.3 and § 5.3, go/no-go G2–G4), sent over
-the agent bus as request 4 of 5. The hero query (one tenant, a 5-minute window, every entity type, with payload) took
+**Input**: ConsumerA's Event Store evaluation (2026-10-20, ConsumerA
+its event-store evaluation § 4.3 and § 5.3, go/no-go G2–G4), sent over
+the internal bus as request 4 of 5. The hero query (one tenant, a 5-minute window, every entity type, with payload) took
 20–45 ms through IVG's public API against about 1 ms on the flat table. The cause is that `QueryWindow` returns keys only,
 so each event's payload costs a further `GetEdgeAttrs` round trip. A custom one-call server join took 1.6–6.8 ms.
 `QueryWindow` builds its answer as one `%String`: a fleet-wide 1-hour window at 80 tenants raised `<MAXSTRING>`.
-There is no "latest event per entity" read; opsreview widened `QueryWindow` until it found one (2.0–22.6 ms).
+There is no "latest event per entity" read; ConsumerA widened `QueryWindow` until it found one (2.0–22.6 ms).
 
-**Update 2026-10-22** (Tom's go-ahead, relayed from opsreview): this is opsreview's priority 2, needed now. Its
+**Update 2026-10-22** (Tom's go-ahead, relayed from ConsumerA): this is ConsumerA's priority 2, needed now. Its
 explorer's window graph, live on its EKS cluster, calls `get_edges_in_window` and then `get_edge_attrs` once per action
 or finding. A paged reader returning the attributes in the same call, on the pattern of `Graph.KG.Cypher.Exec`'s
-`ReadPage`, is what it asks for, and a fleet-wide window must not hit `<MAXSTRING>`. opsreview now keeps one graph per
+`ReadPage`, is what it asks for, and a fleet-wide window must not hit `<MAXSTRING>`. ConsumerA now keeps one graph per
 tenant (IVG is a derived index over a flat SQL event table), so Story 1's shared-graph prefix filter (FR-003's prefix,
-FR-004, SC-002) moves to P3: still worth having for callers who share a graph, not blocking opsreview.
+FR-004, SC-002) moves to P3: still worth having for callers who share a graph, not blocking ConsumerA.
 
 ## What the code does today
 
@@ -26,14 +26,14 @@ Read from `Graph.KG.TemporalIndex` and `iris_vector_graph/stores/iris_sql_store.
 prove with the first tests:
 
 - **`QueryWindow` concatenates every edge into one string.** IRIS's string limit is 3,641,144 characters, about 35 k
-  edges at roughly 100 characters each. The opsreview run fit 11.6 k edges in a 5-minute fleet window and failed at
+  edges at roughly 100 characters each. The ConsumerA run fit 11.6 k edges in a 5-minute fleet window and failed at
   1 hour.
 - **The failure is invisible from Python.** `execute_temporal_window_query` catches the exception, logs a warning and
   returns no rows without setting `error`, so `get_edges_in_window` returns `[]`. A full window and an empty one look
   the same. That breaks the repo's rule against silent wrong answers.
 - **A source filter does not narrow the walk.** With `source` given, `QueryWindow` still `$Order`s every source at
   every timestamp in the window and skips the rest. A tenant's read therefore costs as much as the fleet's activity in
-  the window, which is the 3–5.6× growth opsreview measured from 10 to 80 tenants in a shared graph.
+  the window, which is the 3–5.6× growth ConsumerA measured from 10 to 80 tenants in a shared graph.
 - **Attributes need one call per edge** (`GetEdgeAttrs(ts, s, p, o)`).
 
 ## User Scenarios & Testing
@@ -46,7 +46,7 @@ event id where the caller encodes one in the target (spec 254 no longer adds one
 
 **Why this priority**: it is G2, and the largest measured gap: 20–45 ms against about 1 ms.
 
-**Independent Test**: load opsreview's synthetic mix for 10 and 80 tenants and run the hero query through the new
+**Independent Test**: load ConsumerA's synthetic mix for 10 and 80 tenants and run the hero query through the new
 reader. Compare its rows with `QueryWindow` plus `GetEdgeAttrs` for every edge.
 
 **Acceptance Scenarios**:
@@ -90,7 +90,7 @@ and assert that it raises.
 A caller asks for the most recent event of each of a tenant's entities, optionally of one predicate and before a
 given time.
 
-**Why this priority**: it is G3. opsreview measured 2.0–22.6 ms by widening windows. SQL answers it with
+**Why this priority**: it is G3. ConsumerA measured 2.0–22.6 ms by widening windows. SQL answers it with
 `TOP 1 ... ORDER BY EventTime DESC` per entity in about 1 ms.
 
 **Independent Test**: for 80 tenants, compare the reader's answer with a brute-force walk for every entity, with and
@@ -148,7 +148,7 @@ without a predicate and a cutoff.
 
 ### Measurable Outcomes
 
-These use opsreview's bench (opsreview `research/event_store_bench/`) on the same laptop VM, so the numbers are
+These use ConsumerA's bench (ConsumerA `research/event_store_bench/`) on the same laptop VM, so the numbers are
 comparable with § 4.3.
 
 - **SC-001**: Hero query p50 at most 2× the custom server join: one graph per tenant ≤ 3.6 ms; shared graph at 80
@@ -169,5 +169,5 @@ comparable with § 4.3.
 
 ## Not in this spec
 
-Spec 254 (purge, collisions, rebuild) is independent of this reader. opsreview's requests 2, 3 and 5 are outside both
+Spec 254 (purge, collisions, rebuild) is independent of this reader. ConsumerA's requests 2, 3 and 5 are outside both
 specs (see spec 254, "Not in this spec").

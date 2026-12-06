@@ -4,7 +4,7 @@
 
 ## Summary
 
-Close four API gaps in `Graph.KG.TemporalIndex` that force opsreview to
+Close four API gaps in `Graph.KG.TemporalIndex` that force ConsumerA to
 manipulate `^KG` globals it doesn't own. Changes: new `PurgeRawBefore`
 ObjectScript classmethod + Python wrapper; `suppressReverseIndex` optional
 parameter on `InsertEdge` + `BulkInsert`; `InternLabelSet`/`ResolveLabelSet`

@@ -22,7 +22,7 @@
 
   Record the commit sha in the file. Load fixtures through the existing `genomics_loaded` path and 231's loaders with a fixed prefix `b410` so T079 can reload the same keys.
 
-- [x] T004 Download the Synthea v4.0.0 jar to `~/.cache/ivg-235/synthea-4.0.0.jar` and record its sha256. Run the generation commands in `contracts/fixture.md` for `-p 10` into `~/.cache/ivg-235/synthea-10` and for `-p 100` into `~/.cache/ivg-235/synthea-100`. Record the Java version. Nothing under `~/.cache` is committed.
+- [x] T004 Download the Synthea v4.0.0 jar to `<bench-dir>/235/synthea-4.0.0.jar` and record its sha256. Run the generation commands in `contracts/fixture.md` for `-p 10` into `<bench-dir>/235/synthea-10` and for `-p 100` into `<bench-dir>/235/synthea-100`. Record the Java version. Nothing under `<cache-dir>` is committed.
 
 ## Phase 2: Foundational (blocks all stories)
 
@@ -40,18 +40,18 @@ The Synthea fixture, its loader, and the bench harness. Every story's E2E loads 
   - every remaining `reference` is `Type/id` in the set;
   - the counts dict reports per type, `rewritten`, `conditional`, `links_added`;
   - the input is not mutated.
-- [x] T006 [P] Write `tests/unit/test_235_fixture.py::TestVendoredFile` against `tests/e2e/fixtures/fhir/synthea/synthea-r4-10.json`: a `collection` Bundle; unique `Type/id` keys; every id at most 54 characters; every reference is `Type/id` in the set; no `urn:` or `?identifier=` reference; no `text`; no `attachment.data`; exactly one pair of Patients linked both ways; per-type counts equal the counts block in `SOURCE.md`; the file sha256 equals `SOURCE.md`. When `~/.cache/ivg-235/synthea-10/fhir` exists, re-running `assemble` over it reproduces the file byte for byte (skip only that test when absent; record the exemption in `SOURCE.md`, as 233 did).
+- [x] T006 [P] Write `tests/unit/test_235_fixture.py::TestVendoredFile` against `tests/e2e/fixtures/fhir/synthea/synthea-r4-10.json`: a `collection` Bundle; unique `Type/id` keys; every id at most 54 characters; every reference is `Type/id` in the set; no `urn:` or `?identifier=` reference; no `text`; no `attachment.data`; exactly one pair of Patients linked both ways; per-type counts equal the counts block in `SOURCE.md`; the file sha256 equals `SOURCE.md`. When `<bench-dir>/235/synthea-10/fhir` exists, re-running `assemble` over it reproduces the file byte for byte (skip only that test when absent; record the exemption in `SOURCE.md`, as 233 did).
 - [x] T007 [P] Write `tests/unit/test_235_bench.py` for `compare(baseline, current)` in `scripts/fhir/bench_235.py`: sync +15.0% passes and +15.1% fails; group-by PPR is compared with the baseline default PPR median, +20% limit; reports at 2.0 s fail; a missing measurement fails; the exit code is 1 on any breach and the breaches are printed.
 - [x] T008 Run T005–T007 and confirm they fail (ImportError or missing file).
 
 ### Implementation (Foundational)
 
 - [x] T009 Implement `assemble`, `FIXTURE`, `DROP_TYPES` and the `vendor <synthea-fhir-dir>` CLI in `tests/e2e/interp_fixture.py` per `contracts/fixture.md` and research R16. The CLI reads `*.json` in the directory, splits patient bundles from `hospitalInformation*` / `practitionerInformation*` support bundles, writes `FIXTURE` with sorted keys and a 1-space indent, and prints the counts block. Make T005 pass.
-- [x] T010 Run `.venv/bin/python -m tests.e2e.interp_fixture vendor ~/.cache/ivg-235/synthea-10/fhir`. If the file exceeds 3 MB, record the size in research R16 and continue (no silent trimming).
+- [x] T010 Run `.venv/bin/python -m tests.e2e.interp_fixture vendor <bench-dir>/235/synthea-10/fhir`. If the file exceeds 3 MB, record the size in research R16 and continue (no silent trimming).
 - [x] T011 Write `tests/e2e/fixtures/fhir/synthea/SOURCE.md` per `contracts/fixture.md` (generator, Apache-2.0, jar URL and sha256, Java version, command and seeds, output sha256, the edits, the synthetic `Patient.link` and why, the counts block, the test-skip exemption). Run `markdownlint-cli2 --fix` and `prettier --write` on it. Make T006 pass.
 - [x] T012 Add a module-scoped `synthea_loaded` fixture to `tests/e2e/fhir_conftest.py`, modelled on `genomics_loaded`: `fhir_conn_required`, `prefix_resources(load(FIXTURE), prefix)`, PUT in dependency order (Organization, Location, Practitioner, Patient, Medication, Encounter, then the rest), fail listing any rejected resource, register with `denylist=[]`, sync, yield `(prefix, resources)`, and `teardown_run` at the end. Add `load_synthea()` to `tests/e2e/interp_fixture.py`.
 - [x] T013 Implement `scripts/fhir/bench_235.py` per `contracts/fixture.md` §Bench: `--label`, `--repo`, `--set {fixture|scale}`, `--out`, and `compare`. Measurements a 4.1.0 checkout does not support (group-by, reports) are skipped when `--label baseline`. Make T007 pass.
-- [x] T014 Run the bench baseline against 4.1.0 before any engine change: `git archive` the T003 sha to `~/.cache/ivg-235/src_<sha>`, `tcp-deploy` it, run `bench_235.py --label baseline --set fixture` and `--set scale`, then redeploy this branch. Store both results in `specs/235-fhir-graph-interpretation/baseline.json`.
+- [x] T014 Run the bench baseline against 4.1.0 before any engine change: `git archive` the T003 sha to `<bench-dir>/235/src_<sha>`, `tcp-deploy` it, run `bench_235.py --label baseline --set fixture` and `--set scale`, then redeploy this branch. Store both results in `specs/235-fhir-graph-interpretation/baseline.json`.
 
 **Checkpoint**: T005–T007 pass; `.venv/bin/pytest tests/e2e/fhir_conftest.py --collect-only` is clean; `ruff check tests/e2e/interp_fixture.py tests/e2e/fhir_conftest.py scripts/fhir/` is clean; a smoke run of `synthea_loaded` (a one-test scratch file, deleted afterwards) loads and tears down with zero rejections.
 

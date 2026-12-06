@@ -11,10 +11,10 @@ All measured 2026-10-03 in `ivg-iris-enterprise` (IRIS 2026.3.0AI.113.0, aarch64
 
 ## Arno source (VERIFIED by reading)
 
-- `~/ws/arno/iris-integration/arno-callout/src/lib.rs:78` `#[rzf] pub fn capabilities() -> ShortString`, no args.
+- `../arno/iris-integration/arno-callout/src/lib.rs:78` `#[rzf] pub fn capabilities() -> ShortString`, no args.
 - `contract_tests.rs:31` descriptor `("capabilities", "2B")`: zero args, returns 2-byte-length string.
 - `READERS` are only populated with feature `zf_global`.
-- Smoke recipe: `~/ws/arno/iris-integration/arno-callout/tests/e2e_release_smoke.sh`:
+- Smoke recipe: `../arno/iris-integration/arno-callout/tests/e2e_release_smoke.sh`:
   `Set f=$ZF(-4,3,id,"capabilities") Write "CAPS|",$ZF(-5,id,f),!` after `Set id=$ZF(-4,1,path)`. It never uses -6.
   Expected readers count 11, wcc=2, cdlp=2, ppr=2.
 
@@ -106,4 +106,4 @@ behaviour of the x86_64 build; the Community container.
 ## Cleanup (VERIFIED)
 
 Unloaded both dlls; dropped scratch class `IVGSpike.Caps` (`%ExistsId` = 0); removed `/tmp/libarno_callout_110.so` and `/tmp/IVGSpikeCaps.cls` from the container.
-`/tmp/libarno_callout.so` untouched (sha still 35ea20ae...). `docker/enterprise/libarno_callout.so` and `~/ws/arno` untouched. No other repo files changed.
+`/tmp/libarno_callout.so` untouched (sha still 35ea20ae...). `docker/enterprise/libarno_callout.so` and `../arno` untouched. No other repo files changed.

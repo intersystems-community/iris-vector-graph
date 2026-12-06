@@ -1,0 +1,158 @@
+/// Centrality Suite — Spec 162 ClassMethod Contract Reference
+/// 
+/// This file is a SPEC ARTIFACT, not source code. The actual implementations
+/// live in iris_src/src/Graph/KG/Centrality.cls during Phase 2 implementation.
+///
+/// Storage: process-private globals (^||CENT, ^||BC, ^||CL, ^||EIG)
+///          + durable warning log (^IVG.warnings("centrality", ...))
+/// Reads:   ^KG("out", 0, s, p, o), ^KG("in", 0, o, p, s),
+///          ^KG("deg", node), ^KG("degp", node, predicate)
+/// Writes:  none to ^KG; only to ^||* and ^IVG.warnings
+
+Class Graph.KG.Centrality Extends %RegisteredObject [ SqlSchemaName = Graph_KG ]
+{
+
+// ============================================================================
+// PUBLIC: No-progress path (single ObjectScript call, full algorithm in one shot)
+// ============================================================================
+
+/// Degree Centrality, normalized to (n-1).
+ClassMethod DegreeCentralityJson(
+    direction As %String = "out",
+    predicate As %String = "",
+    topK As %Integer = 10000
+) As %String
+{
+    // Returns JSON: [{"id":"node_id","score":0.42,"degree":17}, ...]
+    // Sorted desc by score; empty graph returns "[]"
+}
+
+/// Betweenness Centrality via Brandes' algorithm (2001).
+ClassMethod BetweennessJson(
+    sampleSize As %Integer = 0,
+    direction As %String = "out",
+    maxHops As %Integer = 0,
+    topK As %Integer = 10000,
+    memBudgetMB As %Integer = 256
+) As %String
+{
+    // Returns JSON: [{"id":"node_id","score":12345.6}, ...]
+    // sampleSize=0 = exact; sampleSize>0 = Brandes-Pich approximation
+    // memBudget exceeded sources logged to ^IVG.warnings, skipped, marked approximate
+}
+
+/// Closeness Centrality.
+ClassMethod ClosenessJson(
+    formula As %String = "harmonic",
+    direction As %String = "out",
+    maxHops As %Integer = 0,
+    topK As %Integer = 10000
+) As %String
+{
+    // formula: "harmonic" (sum 1/d) | "classical" ((n-1)/sum d)
+    // Returns JSON: [{"id":"node_id","score":0.42}, ...]
+}
+
+/// Eigenvector Centrality (principal eigenvector of A).
+ClassMethod EigenvectorJson(
+    maxIter As %Integer = 30,
+    tol As %Double = 0.000001,
+    topK As %Integer = 10000
+) As %String
+{
+    // Power iteration over RAW adjacency A; L2-normalized each step
+    // NOT equivalent to PageRank with alpha=1 (different matrix)
+    // Returns JSON: [{"id":"node_id","score":0.42}, ...]
+}
+
+// ============================================================================
+// PUBLIC: Progress-driven path (Python-driven loop, called per-source/per-iter)
+// ============================================================================
+
+/// Initialize Brandes accumulator state.
+ClassMethod BetweennessInit(
+    direction As %String = "out",
+    memBudgetMB As %Integer = 256
+) As %String
+{
+    // Sets ^||BC.config(*), kills any stale ^||BC.bc, ^||BC.skippedSources
+    // Returns JSON: {"status":"ok","total_sources":N}
+}
+
+/// Run forward BFS + reverse pass for one source.
+ClassMethod BetweennessProcessSource(
+    sourceId As %String,
+    maxHops As %Integer = 0
+) As %String
+{
+    // Updates ^||BC.bc(*) with this source's contribution
+    // If memBudget exceeded: kills per-source state, logs to ^IVG.warnings, increments skippedSources
+    // Returns JSON: {"status":"ok"|"skipped","reason":"..."}
+}
+
+/// Sort, apply Brandes-Pich correction, return top-K.
+ClassMethod BetweennessFinalize(
+    topK As %Integer = 10000,
+    sampleSize As %Integer = 0,
+    totalSources As %Integer
+) As %String
+{
+    // sampleSize > 0 multiplies each score by (totalSources / sampleSize)
+    // Returns JSON: [{"id":..., "score":...}, ..., {"_approximate": true, "_skipped_sources": N}]
+}
+
+/// Kill ^||BC.* and ^||CENT.* — call from Python try/finally.
+ClassMethod BetweennessCleanup() As %Status
+{
+    // Unconditional cleanup
+}
+
+ClassMethod ClosenessInit(formula As %String = "harmonic", direction As %String = "out") As %String { }
+ClassMethod ClosenessProcessSource(sourceId As %String, maxHops As %Integer = 0) As %String { }
+ClassMethod ClosenessFinalize(topK As %Integer = 10000) As %String { }
+ClassMethod ClosenessCleanup() As %Status { }
+
+ClassMethod EigenvectorInit() As %String { }
+ClassMethod EigenvectorProcessIteration(iterIdx As %Integer) As %String
+{
+    // Returns JSON: {"iter":N,"maxDelta":F,"converged":bool}
+}
+ClassMethod EigenvectorFinalize(topK As %Integer = 10000) As %String { }
+ClassMethod EigenvectorCleanup() As %Status { }
+
+// ============================================================================
+// PUBLIC: Helpers
+// ============================================================================
+
+/// Return JSON array of source node IDs (for Python-driven progress loop).
+/// sampleSize=0 returns ALL nodes; sampleSize>0 returns N random nodes.
+ClassMethod GetCandidateSources(sampleSize As %Integer = 0, direction As %String = "out") As %String { }
+
+// ============================================================================
+// PUBLIC: SqlProc wrappers (used by Cypher CALL ivg.* procedures)
+// ============================================================================
+
+/// SQL stored procedure wrapper for DegreeCentralityJson.
+/// Cypher CALL ivg.degreeCentrality({...}) translates to a CTE using JSON_TABLE
+/// over this proc's return value.
+ClassMethod kgDegreeCentrality(direction As %String, predicate As %String, topK As %Integer) As %String [ SqlName = kg_DegreeCentrality, SqlProc ]
+{
+    Return ..DegreeCentralityJson(direction, predicate, topK)
+}
+
+ClassMethod kgBetweenness(sampleSize As %Integer, direction As %String, maxHops As %Integer, topK As %Integer, memBudgetMB As %Integer) As %String [ SqlName = kg_Betweenness, SqlProc ]
+{
+    Return ..BetweennessJson(sampleSize, direction, maxHops, topK, memBudgetMB)
+}
+
+ClassMethod kgCloseness(formula As %String, direction As %String, maxHops As %Integer, topK As %Integer) As %String [ SqlName = kg_Closeness, SqlProc ]
+{
+    Return ..ClosenessJson(formula, direction, maxHops, topK)
+}
+
+ClassMethod kgEigenvector(maxIter As %Integer, tol As %Double, topK As %Integer) As %String [ SqlName = kg_Eigenvector, SqlProc ]
+{
+    Return ..EigenvectorJson(maxIter, tol, topK)
+}
+
+}

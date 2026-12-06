@@ -1,0 +1,143 @@
+/// Community Detection Suite — Spec 163 Cypher Procedure Contract Reference
+///
+/// This file is a SPEC ARTIFACT, not source code. The actual translator handlers
+/// live in iris_vector_graph/cypher/translator.py during Phase 2 implementation.
+/// The actual SQL function DDLs live in iris_vector_graph/schema.py::get_procedures_sql_list().
+///
+/// Bug S notice: Cypher CALL → SQL function → ##class() path is currently blocked
+/// by the IRIS bindings server cache (Bug S in ENGINEERING_DEBT.md). E2E Cypher
+/// tests are xfail-marked per FR-014. The Python API path (engine.leiden_communities,
+/// etc.) is the production surface and works fully (gref-bypass via Native API).
+/// Single coordinated Bug S unblock event will turn green both spec 162 + 163
+/// Cypher tests simultaneously.
+
+// ============================================================================
+// PROCEDURE: ivg.leiden
+// ============================================================================
+//
+// Allowed map-parameter keys (FR-015 forward-compat — `weighted` reserved for Phase 2):
+//   maxLevels:   INTEGER, default 10   — outer loop cap
+//   gamma:       DOUBLE,  default 1.0  — resolution parameter (matches GDS)
+//   tol:         DOUBLE,  default 1e-4 — convergence tolerance on per-level modularity delta
+//   topK:        INTEGER, default 10000 — max rows returned (0 = uncapped)
+//   memBudgetMB: INTEGER, default 256  — community-graph hierarchy memory cap
+//   randomSeed:  INTEGER, default NULL — None = stochastic (matches networkx/igraph/GDS)
+//
+// YIELD columns:
+//   node:       VARCHAR — node identifier
+//   community:  INTEGER — contiguous in [0, K-1], sorted by descending community size
+//   size:       INTEGER — total nodes in this community
+//
+// Example:
+//   CALL ivg.leiden({gamma: 1.5, randomSeed: 42, topK: 100})
+//   YIELD node, community, size
+//   RETURN community, size, count(*) AS members
+//   ORDER BY size DESC LIMIT 10
+
+// ============================================================================
+// PROCEDURE: ivg.triangleCount
+// ============================================================================
+//
+// Allowed map-parameter keys:
+//   topK: INTEGER, default 10000 — max rows returned
+//
+// YIELD columns:
+//   node:      VARCHAR — node identifier
+//   triangles: INTEGER — count of triangles through node (symmetrized adjacency, FR-008)
+//   lcc:       DOUBLE  — local clustering coefficient = triangles / C(|N|, 2)
+//
+// Example:
+//   CALL ivg.triangleCount({topK: 50})
+//   YIELD node, triangles, lcc
+//   RETURN node, triangles, lcc
+//   ORDER BY triangles DESC LIMIT 10
+
+// ============================================================================
+// PROCEDURE: ivg.scc
+// ============================================================================
+//
+// Allowed map-parameter keys:
+//   topK: INTEGER, default 10000 — max rows returned
+//
+// YIELD columns:
+//   node:      VARCHAR — node identifier
+//   component: INTEGER — contiguous in [0, K-1], sorted by descending component size
+//   size:      INTEGER — total nodes in this component
+//
+// Example:
+//   CALL ivg.scc()
+//   YIELD node, component, size
+//   RETURN component, size, count(*) AS members
+//   ORDER BY size DESC LIMIT 10
+
+// ============================================================================
+// PROCEDURE: ivg.kcore
+// ============================================================================
+//
+// Allowed map-parameter keys:
+//   topK: INTEGER, default 10000 — max rows returned
+//
+// YIELD columns:
+//   node:     VARCHAR — node identifier
+//   coreness: INTEGER — max k for which node belongs to the k-core
+//
+// Example: find the 3-core
+//   CALL ivg.kcore()
+//   YIELD node, coreness
+//   WHERE coreness >= 3
+//   RETURN node, coreness
+//   ORDER BY coreness DESC
+
+// ============================================================================
+// SQL FUNCTION DDLs (added to schema.py::get_procedures_sql_list())
+// ============================================================================
+//
+// CREATE OR REPLACE FUNCTION Graph_KG.kg_Leiden(
+//   maxLevels INT DEFAULT 10,
+//   gamma DOUBLE DEFAULT 1.0,
+//   tol DOUBLE DEFAULT 0.0001,
+//   topK INT DEFAULT 10000,
+//   memBudgetMB INT DEFAULT 256,
+//   randomSeed INT DEFAULT NULL
+// )
+// RETURNS VARCHAR(32000)
+// LANGUAGE OBJECTSCRIPT
+// {
+//     set result = ##class(Graph.KG.Communities).LeidenJson(maxLevels, gamma, tol, topK, memBudgetMB, randomSeed)
+//     quit result
+// }
+//
+// CREATE OR REPLACE FUNCTION Graph_KG.kg_TriangleCount(
+//   topK INT DEFAULT 10000
+// )
+// RETURNS VARCHAR(32000)
+// LANGUAGE OBJECTSCRIPT
+// {
+//     set result = ##class(Graph.KG.Communities).TriangleCountJson(topK)
+//     quit result
+// }
+//
+// CREATE OR REPLACE FUNCTION Graph_KG.kg_SCC(
+//   topK INT DEFAULT 10000
+// )
+// RETURNS VARCHAR(32000)
+// LANGUAGE OBJECTSCRIPT
+// {
+//     set result = ##class(Graph.KG.Communities).SCCJson(topK)
+//     quit result
+// }
+//
+// CREATE OR REPLACE FUNCTION Graph_KG.kg_KCore(
+//   topK INT DEFAULT 10000
+// )
+// RETURNS VARCHAR(32000)
+// LANGUAGE OBJECTSCRIPT
+// {
+//     set result = ##class(Graph.KG.Communities).KCoreJson(topK)
+//     quit result
+// }
+//
+// Note: Graph.KG.Communities ObjectScript class is DEFERRED per FR-023 — Bug S
+// blocks the SQL function path at runtime. DDLs are installed for forward-compat
+// so the SQL functions immediately work when (a) Bug S is upstream-fixed AND (b)
+// the ObjectScript class is added in a future spec.

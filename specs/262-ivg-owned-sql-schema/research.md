@@ -3,7 +3,7 @@
 # Research: One IVG Schema per namespace (spec 262)
 
 Measured 2026-11-03 on `ivg-iris-enterprise` (`irishealth:2026.3.0AI.113.0`, port 31972), namespace `IVGSWAP`. Scripts and
-raw output: `~/.cache/ivg-bench/spec262/` (`r1_bench.py`, `r1.json`, `r2_probe.py`, `r4d.py`).
+raw output: `<bench-dir>/spec262/` (`r1_bench.py`, `r1.json`, `r2_probe.py`, `r4d.py`).
 
 ## R1. How the ObjectScript classes follow the recorded schema
 
@@ -153,7 +153,7 @@ mechanism; a test checks that a plan compiled before the upgrade is gone after i
 
 **Decision**: the baseline is commit `a42db224` (the release branch before spec 262), deployed to its own scratch
 namespace on the same container; the gate runs each path there and on the 262 build, interleaved, and compares medians
-of at least 5 runs. Paths: FR-020a's list. Output under `~/.cache/ivg-bench/spec262/gate/`.
+of at least 5 runs. Paths: FR-020a's list. Output under `<bench-dir>/spec262/gate/`.
 
 **Rationale**: "4.5.2" was never published (it became 4.6.0); `a42db224` is its last code state.
 

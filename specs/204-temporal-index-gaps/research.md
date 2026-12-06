@@ -18,8 +18,8 @@ ObjectScript SHA1 (unacceptable complexity). Both rejected.
 
 **Decision**: Use `^KG("labelset", hash)` as the canonical storage subscript.
 
-**Rationale**: The spec confirms opsreview already writes here and IVG does
-not. Adopting it as the IVG-owned subscript means opsreview's existing data
+**Rationale**: The spec confirms ConsumerA already writes here and IVG does
+not. Adopting it as the IVG-owned subscript means ConsumerA's existing data
 is immediately compatible — no migration needed. The `Purge()` method kills
 `^KG("tout")`, `^KG("tin")`, `^KG("bucket")`, `^KG("edgeprop")`, `^KG("tagg")`
 but not `^KG("labelset")`. Adding `PurgeRawBefore` must also not touch it

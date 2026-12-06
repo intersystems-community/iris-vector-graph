@@ -9,8 +9,8 @@
 Measured 2026-10-22 on `ivg-iris-enterprise`, namespace IVGTEST, by the journal offset
 (`%SYS.Journal.System.GetCurrentFileOffset`) before and after: `BulkInsert` of 3,000 edges with attributes costs
 3,496–3,522 journal bytes per edge; one `Set ^KG("tlast", g, s, p) = ts` per edge costs 100–122 bytes, about 3%
-(4.5% of opsreview's 2.25 kB per event). Spec 254's SC-003 allows 15%, so the index is (b), maintained on every
-write. The probe is `~/.cache/ivg-bench/255/journal_probe.py`.
+(4.5% of ConsumerA's 2.25 kB per event). Spec 254's SC-003 allows 15%, so the index is (b), maintained on every
+write. The probe is `<bench-dir>/255/journal_probe.py`.
 
 ## Design
 
@@ -65,9 +65,9 @@ Not built: SC-002 passes with the per-timestamp lookup (below).
 
 ## Measured (2026-10-22, `ivg-iris-enterprise`, IVGTEST, shared container)
 
-`~/.cache/ivg-bench/255/sc_bench.py`: 5 entities per tenant, about 145 events per tenant per 5 minutes (opsreview's
+`<bench-dir>/255/sc_bench.py`: 5 entities per tenant, about 145 events per tenant per 5 minutes (ConsumerA's
 11.6 k per 5-minute fleet window at 80 tenants), second timestamps, event ids as targets, 3 attributes; 15 minutes
-loaded; p50 / p95 of 40 runs after a warm-up. Not opsreview's bench or VM, so comparable in shape, not to the digit.
+loaded; p50 / p95 of 40 runs after a warm-up. Not ConsumerA's bench or VM, so comparable in shape, not to the digit.
 
 | Read (hero tenant, 5-minute window, about 140 events) | 1 tenant  | 10 tenants | 80 tenants |
 | ----------------------------------------------------- | --------- | ---------- | ---------- |

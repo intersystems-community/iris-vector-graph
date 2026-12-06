@@ -2,7 +2,7 @@
 
 # IVG 4.7.0 tasks
 
-Rows are `~/.cache/ivg-bench/rel-470/ranked.md`'s. Each row has a test task, written and seen failing on 4.6.5 first, then its fix task. A fix task includes its KNOWN_ISSUES entry and its CHANGELOG line.
+Rows are `<bench-dir>/rel-470/ranked.md`'s. Each row has a test task, written and seen failing on 4.6.5 first, then its fix task. A fix task includes its KNOWN_ISSUES entry and its CHANGELOG line.
 
 ## Setup
 
@@ -63,7 +63,7 @@ Rows are `~/.cache/ivg-bench/rel-470/ranked.md`'s. Each row has a test task, wri
 
 ## Wave 2: relationships and time
 
-- [ ] T034 [W2-TIME] Row 15 test: +00:53:28 in a `python:3.12-slim` container and on macOS; probe `~/.cache/ivg-bench/tzprobe/probe.py`
+- [ ] T034 [W2-TIME] Row 15 test: +00:53:28 in a `python:3.12-slim` container and on macOS; probe `<bench-dir>/tzprobe/probe.py`
 - [ ] T035 [W2-TIME] Row 15 fix: Named zones read the host's tz database first (Stockholm 1818: +01:12:12 on Debian, +00:53:28 on macOS); one helper reading the `tzdata` wheel first, used at the three `ZoneInfo` sites in translator.py; `tzdata` a dependency; drop the `tests/tck/environment_dependent.txt` entry and the "IVG does not pin tzdata" text in docs/dev/TCK.md
 - [ ] T036 [W2-TIME] Row 18 test: the 36 cases leave `KNOWN_WRONG_461` in tests/oracle/crosstype.py and agree with the oracle
 - [ ] T037 [W2-TIME] Row 18 fix: A date or time read by position from a `collect()`ed list compares as its text (36 cases)
@@ -109,14 +109,14 @@ Rows are `~/.cache/ivg-bench/rel-470/ranked.md`'s. Each row has a test task, wri
 ## Waiting on Tom
 
 - [ ] T062 [TOM] Row 6 test (Tom 2026-11-10: on by default): with defaults, a purge leaves no edgeless endpoint it created; a node with other edges or properties stays
-- [ ] T063 [TOM] Row 6 fix: opsreview: a temporal purge keeps the endpoint nodes it leaves bare unless `retire_bare_nodes=True`; the default becomes True (Tom, 2026-11-10), `False` keeps the old behaviour; CHANGELOG says the default changed
+- [ ] T063 [TOM] Row 6 fix: ConsumerA: a temporal purge keeps the endpoint nodes it leaves bare unless `retire_bare_nodes=True`; the default becomes True (Tom, 2026-11-10), `False` keeps the old behaviour; CHANGELOG says the default changed
 - [ ] T064 [TOM] Row 27 test: outside multigraph mode: a parallel edge or an error, as Tom decides
 - [ ] T065 [TOM] Row 27 fix: `CREATE` of a relationship that already exists writes nothing and says nothing; waits on Tom's decision
 
 ## Waiting on the reporter
 
 - [ ] T066 [REPORTER] Row 7 test: the reporter's query on their graph on 4.6.5 or later; not reproduced here on a 305-edge hub (405 / 405)
-- [ ] T067 [REPORTER] Row 7 fix: Mindwalk: variable-length `RETURN DISTINCT b.id AS dst LIMIT 25` from a 305-edge node answered no rows (4.2.2); close if it answers; otherwise reproduce from their data
+- [ ] T067 [REPORTER] Row 7 fix: PartnerB: variable-length `RETURN DISTINCT b.id AS dst LIMIT 25` from a 305-edge node answered no rows (4.2.2); close if it answers; otherwise reproduce from their data
 
 ## Docs
 
@@ -127,7 +127,7 @@ Rows are `~/.cache/ivg-bench/rel-470/ranked.md`'s. Each row has a test task, wri
 ## Gates (plan.md), on the final commit
 
 - [ ] T071 Unit suite, 0 failed
-- [ ] T072 Full E2E on dpgenai1, no product failure
+- [ ] T072 Full E2E on the Linux test host, no product failure
 - [ ] T088 `tests/integration` on the final commit, 0 failed (no gate ran it before 4.7.0)
 - [ ] T073 `scripts/ci-parity.sh` exit 0
 - [ ] T074 TCK enterprise 2026.3 and Community 2026.1, drivers 5.4.0 and 5.4.1, 3896 / 3896 each
@@ -139,9 +139,9 @@ Rows are `~/.cache/ivg-bench/rel-470/ranked.md`'s. Each row has a test task, wri
 
 ## Opened against closed (2026-11-11, at 0db71450)
 
-Of the 55 open defects on 4.6.5 (`~/.cache/ivg-bench/rel-470/ranked.md`), **29 are closed**: rows 1-6, 8-22, 24 (node
+Of the 55 open defects on 4.6.5 (`<bench-dir>/rel-470/ranked.md`), **29 are closed**: rows 1-6, 8-22, 24 (node
 properties; relationship properties go with row 23), 25, 26, 28, 29, 33, 34, 35. Row 5 was not IVG's (python-devx's
-check filtered `Graph.KG.*`), pinned by a test. Open from the cut: row 7 (waits on Mindwalk's rerun), row 23 (typed storage: 4.8.0, Tom 2026-11-11), row 27 (moves to 4.8.0 with the parallel-relationship default).
+check filtered `Graph.KG.*`), pinned by a test. Open from the cut: row 7 (waits on PartnerB's rerun), row 23 (typed storage: 4.8.0, Tom 2026-11-11), row 27 (moves to 4.8.0 with the parallel-relationship default).
 
 **Final count (2026-11-12, at the release commit):** 29 of 55 closed (unchanged). Found during 4.7.0 and fixed: 39,
 the 33 below and six the release gate found (orphaned property rows `create_node` and `bulk_create_nodes` now replace;

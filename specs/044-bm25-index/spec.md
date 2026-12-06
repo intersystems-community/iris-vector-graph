@@ -298,14 +298,14 @@ to vector-only with no caller-visible error.
 
 ### Session 2026-10-08
 
-Raised by the opsreview cluster (index `isc-obs-logs`: 337,861 documents, 81 tokens average, 507,783 terms; request in `opsreview/docs/ivg-bm25-incremental-df-2026-10-08.md`). The code was checked against the report before anything was decided.
+Raised by the ConsumerA cluster (index `ConsumerA-logs`: 337,861 documents, 81 tokens average, 507,783 terms; request in `ConsumerA/docs/ivg-bm25-incremental-df-2026-10-08.md`). The code was checked against the report before anything was decided.
 
 - Q: Is `Insert` O(document length) as FR-008 says? → A: No. For every token it walks the whole posting list to recount the document frequency (`BM25Index.cls` Insert, the `df` loop), and replacing a document walks the whole vocabulary to find its old postings. FR-015 replaces FR-008's wording.
 - Q: Does `Delete` already exist? → A: Yes, with the same two walks. It gets the same fix (FR-021).
 - Q: How is a document's token record stored? → A: One `$ListBuild` node per document (`doc`), not one node per token. About 1/80th of the nodes, one read to get every token.
 - Q: Stored IDF or computed? → A: Computed at query time from `df` and `N` (FR-017). A stored IDF is correct only for the terms of the last inserted document. Scores on an index that has had incremental inserts will change when it is upgraded; scores on a fresh `Build` are unchanged.
 - Q: How are the counters kept consistent? → A: Not with `$Increment`: IRIS does not roll `$Increment` back, so a failed insert would leave `df` or `N` off with nothing to detect it. An index-level write lock plus a transaction with plain `Set` (FR-019). The cluster has one writer, so the lock costs it nothing.
-- Q: What happens to writes on an index that has not been upgraded? → A: They are refused with an error naming `Upgrade` (FR-022). The old walks are not kept as a fallback. `Search` keeps working. Callers that queue writes (opsreview's drain) wait.
+- Q: What happens to writes on an index that has not been upgraded? → A: They are refused with an error naming `Upgrade` (FR-022). The old walks are not kept as a fallback. `Search` keeps working. Callers that queue writes (ConsumerA's drain) wait.
 - Q: What does a replace with empty text do? → A: Deletes the document (FR-020). Before, it removed the old postings, decremented `N` in a local variable and returned without saving it.
 - Q: Which versions get the fix? → A: `main` only. The cluster may move to the latest IVG first; no 3.2 maintenance branch is created.
 
@@ -313,7 +313,7 @@ Found while checking, fixed by the same change: replace did not fix `vocab_size`
 
 ### Session 2026-10-09 — common-term cutoff
 
-Reported by opsreview: on a 337,861-document log index a term present in 99.9% of documents
+Reported by ConsumerA: on a 337,861-document log index a term present in 99.9% of documents
 (`accessdenied`) costs 0.9 s and a two-term query 1.5 s, linear in the term's document frequency
 (about 2.65 µs per posting), while its IDF is about 0.001 and it barely changes the ranking.
 Rare terms return in 0 to 1 ms.

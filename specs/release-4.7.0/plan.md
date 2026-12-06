@@ -4,7 +4,7 @@
 
 **Date**: 2026-11-10 · **Decided by**: Tom, 2026-11-10 (memory `project_release_460_plan`)
 **Branch**: `release-4.7.0`, from main `bc851871` (4.6.5 and its record); every wave lands there.
-**Source list**: `~/.cache/ivg-bench/rel-470/ranked.md` (55 open defects on 4.6.5, ranked 2026-11-10, with the
+**Source list**: `<bench-dir>/rel-470/ranked.md` (55 open defects on 4.6.5, ranked 2026-11-10, with the
 reproduction scripts beside it). Row numbers below are that table's.
 **Ships when**: every task in `tasks.md` is done, the gates below pass on the final commit, and Tom says "push it".
 
@@ -16,7 +16,7 @@ errors. Tom's cut ("both"): rows 1–29 and rows 33–35, 32 of the 55. Rows 30�
 
 | Group | Rows |
 | --- | --- |
-| Named reporters | 1 (#13, ArnolfJp), 2–5 (python-devx), 6 (opsreview), 7 (Mindwalk) |
+| Named reporters | 1 (#13, ArnolfJp), 2–5 (python-devx), 6 (ConsumerA), 7 (PartnerB) |
 | Silent wrong answers and silent data loss | 8–29 |
 | Loud errors on common queries | 33, 34, 35 |
 
@@ -54,7 +54,7 @@ Row 6: a temporal purge retires the endpoints it leaves bare by default (Tom, 20
 | Gate | Pass |
 | --- | --- |
 | Unit suite | 0 failed |
-| Full E2E (dpgenai1, one run at a time) | no product failure |
+| Full E2E (the Linux test host, one run at a time) | no product failure |
 | `tests/integration` (no gate ran it: 9 tests had been stale since 4.6.0, found 2026-11-10) | 0 failed |
 | `scripts/ci-parity.sh` | exit 0 |
 | TCK, enterprise 2026.3 and Community 2026.1, drivers 5.4.0 and 5.4.1 | 3896 / 3896 each (row 15 removes the one listed failure) |

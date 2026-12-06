@@ -1,6 +1,6 @@
 """Every file a test reads under `specs/` is one CI checks out (DEBT entry 10).
 
-`.gitignore` ignores `specs/`; the spec files the suite needs are force-added one by one.
+`specs/` is tracked, but `.gitignore` holds a few spec folders back; no test may read one.
 A test that reads an ignored file passes on every machine that has the spec checked
 out locally and fails in CI, and the red run says "file not found", not why. Main was
 red for eight pushes that way (`test_230_graphql_contract`), and a ledger test skipped
@@ -70,6 +70,9 @@ def _referenced_spec_dirs() -> dict:
             # A file reference counts against the directory holding it.
             while target.suffix and target.parent != REPO:
                 target = target.parent
+            if target == REPO / "specs":
+                # Names no spec folder: a list of paths ("specs", "CHANGELOG.md", ...).
+                continue
             found.setdefault(target, set()).add(path.relative_to(REPO).as_posix())
     return found
 
@@ -82,6 +85,13 @@ def test_the_scan_finds_the_known_readers():
     names = {p.relative_to(REPO).as_posix() for p in REFERENCED}
     assert "specs/archive/003-add-graphql-endpoint/contracts" in names
     assert "specs/213-graph-revision-ledger/contracts" in names
+
+
+def test_a_list_of_excluded_paths_is_not_a_read_of_specs():
+    """`("specs", "CHANGELOG.md", ...)` in test_docs_layout is a pathspec exclusion list.
+    Read as `os.path.join` it resolves to `specs/` itself, and then every file kept out of
+    git under specs/ (the folders .gitignore holds back) would count as a read CI misses."""
+    assert REPO / "specs" not in REFERENCED, sorted(REFERENCED[REPO / "specs"])
 
 
 def _in_git_worktree() -> bool:
@@ -124,5 +134,5 @@ def test_no_referenced_spec_file_is_present_but_ignored():
 def test_every_referenced_spec_directory_exists(spec_dir):
     assert spec_dir.is_dir(), (
         f"{spec_dir.relative_to(REPO)} is read by {sorted(REFERENCED[spec_dir])} but is not "
-        "in this checkout. specs/ is gitignored: force-add the files the test reads."
+        "in this checkout. Is it held back by .gitignore? Track the files the test reads."
     )

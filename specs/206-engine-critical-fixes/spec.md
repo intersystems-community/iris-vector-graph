@@ -6,7 +6,7 @@
 
 ## Overview
 
-Three fixes to `iris-vector-graph` surfaced by opsreview production adoption.
+Three fixes to `iris-vector-graph` surfaced by ConsumerA production adoption.
 Two are P1: a silent data-loss hazard in `BuildKG` and a 100× delete slowdown.
 One is P2: `PurgeBucketRange` for non-destructive aggregate expiry, which compounds
 in cost with each day of fleet ingest.
@@ -52,7 +52,7 @@ size — ~20 nodes/s. After this fix, each DELETE hits a single indexed column a
 the operation scales with match count, not table size.
 
 **Why this priority**: 100× measured slowdown. A 205k-node cleanup took ~2.5 h
-on the opsreview container. The fix is two lines.
+on the ConsumerA container. The fix is two lines.
 
 **Independent Test**: Mock the SQL layer and assert two DELETE calls are issued
 per batch (one for `s`, one for `o_id`), never a single OR query.
@@ -79,7 +79,7 @@ deletes raw edges, making it unusable for aggregate-only retention. After this
 fix, `PurgeBucketRange(bucketStart, bucketEnd)` removes only `^KG("tagg")` and
 `^KG("bucket")` entries in the given range; raw edges are untouched.
 
-**Why this priority**: Unblocks opsreview T041a (13-month aggregate retention,
+**Why this priority**: Unblocks ConsumerA T041a (13-month aggregate retention,
 ~55 GB of the ~80 GB 100-node budget). Cost compounds with every day of fleet
 ingest — all other items on the list are flat.
 
@@ -171,7 +171,7 @@ ten lines in the delete path is a scope creep signal.
   approach is only a win if both indexes exist. Schema is assumed unchanged.
 - `PurgeBucketRange` range semantics: closed interval `[bucketStart, bucketEnd]`,
   consistent with existing `PurgeBefore` bucket arithmetic.
-- opsreview tripwire tests in `tests/test_028_ms_buckets.py` flip from pass to
+- ConsumerA tripwire tests in `tests/test_028_ms_buckets.py` flip from pass to
   fail when each item ships — this is by design and is the delivery signal.
 
 ---

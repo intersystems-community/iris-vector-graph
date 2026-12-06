@@ -5,8 +5,8 @@ the docs. No doc carries a doc-test marker yet, so every block was run or classi
 docs was changed to make this run. Reproduce:
 
 ```bash
-IVG_DOCTEST_JSON=~/.cache/ivg-bench/doctest/baseline.json pytest tests/docs/test_docs_run.py -s
-python -m tests.docs.harness render ~/.cache/ivg-bench/doctest/baseline.json
+IVG_DOCTEST_JSON=<bench-dir>/doctest/baseline.json pytest tests/docs/test_docs_run.py -s
+python -m tests.docs.harness render <bench-dir>/doctest/baseline.json
 pytest tests/docs/test_docs_consistent.py -rx
 ```
 
@@ -125,7 +125,7 @@ listed is XFAIL, a new failure fails, a listed block that stops failing that way
 - line 345 (python): `line 350: NameError: name 'engine' is not defined`
 - line 364 (python): `line 365: NameError: name 'engine' is not defined`
 - line 373 (python): `line 375: NameError: name 'engine' is not defined`
-- line 391 (python): `line 397: FileNotFoundError: [Errno 2] No such file or directory: '/Users/tdyar/.cache/ivg-bench/doctest/20261103-142123/provenance.ttl'`
+- line 391 (python): `line 397: FileNotFoundError: [Errno 2] No such file or directory: '<bench-dir>/doctest/20261103-142123/provenance.ttl'`
 - line 414 (python): `line 416: NameError: name 'engine' is not defined`
 - line 432 (python): `line 434: NameError: name 'engine' is not defined`
 - line 443 (python): `line 445: NameError: name 'engine' is not defined`

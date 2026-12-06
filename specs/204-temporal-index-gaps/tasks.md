@@ -147,7 +147,7 @@
 - [ ] T053 [P] Add `v2.8.0` entry to `CHANGELOG.md` covering all 4 gaps
 - [ ] T054 [P] Verify `pyproject.toml` version is `2.8.0` (set in T008; confirm no drift)
 - [ ] T055 Run full test suite: `IVG_TEST_CONTAINER=ivg-iris-enterprise IVG_PORT=31972 pytest` — all tests green
-- [ ] T056 [P] Grep opsreview for remaining direct `^KG` references: `grep -rn '\^KG' ~/ws/opsreview/iris/src/OpsReview/Monitor/` — document count for SC-006 tracking (migration of opsreview itself is out of scope for this spec)
+- [ ] T056 [P] Grep ConsumerA for remaining direct `^KG` references: `grep -rn '\^KG' <ConsumerA-repo>/iris/src/ConsumerA/Monitor/` — document count for SC-006 tracking (migration of ConsumerA itself is out of scope for this spec)
 - [ ] T057 Commit all changes on `204-temporal-index-gaps` branch
 
 ---
@@ -205,14 +205,14 @@ IVG_TEST_CONTAINER=ivg-iris-enterprise IVG_PORT=31972 \
 
 1. Phase 1: Setup + baseline
 2. Phase 2: Test skeletons + version bump
-3. Phase 3: PurgeRawBefore (P1 — largest opsreview impact)
-4. **STOP**: US1 e2e gate passes → opsreview `MetricPurge.cls` can migrate
+3. Phase 3: PurgeRawBefore (P1 — largest ConsumerA impact)
+4. **STOP**: US1 e2e gate passes → ConsumerA `MetricPurge.cls` can migrate
 
 ### Incremental Delivery
 
-1. US1 (PurgeRawBefore) → opsreview MetricPurge migrated
-2. US2 (suppressReverseIndex) → opsreview MetricIngest ^KG("tin") kill removed
-3. US3 (InternLabelSet) → opsreview MetricIngest ^KG("labelset") writes moved
+1. US1 (PurgeRawBefore) → ConsumerA MetricPurge migrated
+2. US2 (suppressReverseIndex) → ConsumerA MetricIngest ^KG("tin") kill removed
+3. US3 (InternLabelSet) → ConsumerA MetricIngest ^KG("labelset") writes moved
 4. US4 (TSUNIT fix) → ms-timestamp bucket correctness restored
 5. Polish → release 2.8.0
 

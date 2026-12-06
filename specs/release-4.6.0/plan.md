@@ -17,7 +17,7 @@ workstream F pass on the final commit, and Tom says "push it" / "ship it". Nothi
 | C. Docs restructure | Two audiences; ADMIN_GUIDE the operator doc (OPERATIONS folded in); generated API reference; contributor material to `CONTRIBUTING.md` + `docs/dev/`; scratch deleted; KNOWN_ISSUES split | `tasks.md` workstream C |
 | D. Docs tests, layers 1–2 | Every doc code block runs and its shown answer is checked; every link, name, port and command agrees with the code | `tasks.md` workstream D |
 | E. Docs tests, layer 3 | Two fresh newcomer walkthroughs (IRIS expert, Python developer) on the built wheel; no "blocker" or "wrong" item | `tasks.md` workstream E |
-| F. Release | Version, CHANGELOG, sign-off, gates, publish on Tom's word, reporter reply, opsreview message | `tasks.md` workstream F |
+| F. Release | Version, CHANGELOG, sign-off, gates, publish on Tom's word, reporter reply, ConsumerA message | `tasks.md` workstream F |
 
 ## Order
 
@@ -63,12 +63,12 @@ R001 branch + version ─┬─ A (fixes, small, independent) ──────
   unit tests and TCK"). Replaces the R303 freeze and the round-3 cutoff: every defect found is fixed in 4.6.0; the
   4.6.1 list is back in scope; R306-R309 build the oracles and gate checks that should have caught them.
 - (2026-11-06) The Cypher-literal SQL injection (4.0.0-4.5.1, fixed 5b03b8a8) is disclosed with 4.6.0 (Tom): a private
-  GitHub security advisory and a heads-up to opsreview, both drafted for Tom to send when 4.6.0 publishes, plus the
+  GitHub security advisory and a heads-up to ConsumerA, both drafted for Tom to send when 4.6.0 publishes, plus the
   CHANGELOG Security entry. Nothing is sent without his word.
 - (2026-11-06, evening) Result lists and maps are Python values in 4.6.0 (Tom): execute_cypher, Bolt and REST answer
   real lists and dicts, nested ones included, instead of the documented JSON text. A breaking change: CHANGELOG "Changed
   (breaking)" with the migration (drop `json.loads` on result values), docs and doc tests updated, and a line in the
-  opsreview heads-up (fixes67). Stored property strings that spell a list or map stay KNOWN_ISSUES: data on disk keeps
+  ConsumerA heads-up (fixes67). Stored property strings that spell a list or map stay KNOWN_ISSUES: data on disk keeps
   its stored form, so no storage marker in 4.6.0.
 - (2026-11-06, late) Scope cut (Tom, "this stuff goes really slowly"): the four branches in flight finish
   (460-cmptypes, 460-fixes67, 460-fixes68, 460-sec-translator). After them a new finding goes into 4.6.0 only if it is
@@ -82,7 +82,7 @@ R001 branch + version ─┬─ A (fixes, small, independent) ──────
   against 1.7-1.9 ms; it was 47-59 ms before R313); a cheaper token without a nodes delete hook missed Cypher `DETACH
   DELETE` (a wrong answer) and is parked on 460-speedgate-r313-token. 4.6.1: a delete hook on `nodes` for the token.
 - (2026-11-07) `node_write_bulk` allowed too (Tom: "Allow it, R318 to 4.6.1"): R089's stored `id` property costs about
-  +45-60% (3.0 s against 2.1 s for 10,000 nodes on dpgenai1, +61% on AWS); R318 (no existence SELECT for a node the
+  +45-60% (3.0 s against 2.1 s for 10,000 nodes on the Linux test host, +61% on AWS); R318 (no existence SELECT for a node the
   batch creates, -8%, on 460-bulkperf a05d52e8) waits for 4.6.1 so the write path does not change at freeze.
 - (2026-11-07) Walkthrough gate closed by a targeted round 5 (Tom: "Targeted recheck, fresh agents"): round 4 ran on
   `b5cf1ac4` (expert 0/0, python 0 blocker / 2 wrong, both fixed after it); two fresh agents re-run round 4's wrong and
