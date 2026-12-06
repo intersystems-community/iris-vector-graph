@@ -117,7 +117,8 @@ def _nkg(w):
 
 
 def _walk(w):
-    """The nodes a one-hop variable-length traversal from alice reaches (the default graph)."""
+    """The nodes a one-hop variable-length traversal from alice reaches (the default graph), one row per path: a
+    multigraph's parallel edges are paths of their own."""
     res = w.engine.execute_cypher(
         f"MATCH (a {{id: $a}})-[:{REL}*1..1]->(b) RETURN b.id", {"a": A}, raise_on_error=True
     )
@@ -133,7 +134,7 @@ def test_both_parallel_edges_are_in_the_stores_before_any_delete(mw):
     assert _kg(w, graph) == (2.0, 2.0, ["0", "1", "#"])
     assert _nkg(w) != (None, None)
     if graph == "":
-        assert _walk(w) == [B]
+        assert _walk(w) == [B, B], "one path per parallel edge"
 
 
 @pytest.mark.parametrize("gone, kept", [(1, 0), (0, 1)], ids=["delete-ekey1", "delete-ekey0"])
