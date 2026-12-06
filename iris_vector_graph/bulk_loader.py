@@ -77,9 +77,39 @@ class BulkLoader:
         self.graph = graph or ""
         self._stats: Dict[str, Any] = {}
         self._skipped = 0
+        #: True when this loader's user may write %NOTRIGGER; None until asked (`_may_skip_triggers`)
+        self._notrigger: Optional[bool] = None
 
     def _table(self, name: str) -> str:
         return f"{self.schema}.{name}"
+
+    def _may_skip_triggers(self, cursor) -> bool:
+        """Whether the edge insert may carry ``%NOTRIGGER`` (4.9.0 item 11), asked once per loader.
+
+        ``rdf_edges``' row trigger ``ekey_outside_multigraph`` refuses an ekey other than 0 outside multigraph mode.
+        This loader's rows name no ekey and land at 0, so the trigger refuses none of them, and it costs about a tenth
+        of the ``%NOINDEX %NOCHECK`` insert (~1 us of ~10 us a row). ``%NOTRIGGER`` needs the %NOTRIGGER admin
+        privilege, which a user granted %NOINDEX and %NOCHECK need not hold: the question is an INSERT that writes no
+        row, refused with SQLCODE -99 without the privilege, and the loader then inserts with the trigger firing.
+        """
+        if self._notrigger is None:
+            t = self._table("rdf_edges")
+            try:
+                cursor.execute(
+                    f"INSERT %NOINDEX %NOCHECK %NOTRIGGER INTO {t} (graph_id, s, p, o_id) "
+                    f"SELECT graph_id, s, p, o_id FROM {t} WHERE 1 = 0"
+                )
+                self._notrigger = True
+            except Exception as e:
+                text = str(e)
+                if "-99" not in text:
+                    raise
+                logger.info(
+                    "BulkLoader: this user may not write %%NOTRIGGER (%s); edges are inserted %%NOINDEX %%NOCHECK "
+                    "with rdf_edges' row trigger firing, about a tenth slower", text.splitlines()[0][:200],
+                )
+                self._notrigger = False
+        return self._notrigger
 
     def _executemany_batched(
         self,
@@ -394,10 +424,18 @@ class BulkLoader:
             use_noindex: If True, use %NOINDEX %NOCHECK (faster but needs index rebuild).
                          Default True — 450x faster than plain INSERT at scale.
                          Call rebuild_all_indices() after loading.
-            skip_existing: If True, filter out edges already in DB (avoids UNIQUE violations).
+            skip_existing: Kept for compatibility; it no longer changes what is written (4.9.0). An edge
+                         whose (source, predicate, target) the loader's graph already holds is skipped on
+                         every path, and so is a repeat of one earlier in the same call: outside multigraph
+                         mode a triple has one row, and the ``%NOCHECK`` insert would otherwise write a second
+                         one the unique key cannot tell from the first. The held triples are read once per
+                         call from the table's data (rows of an earlier ``%NOINDEX`` load included), which
+                         costs about a quarter more on a 100,000-edge load into a graph of 200,000.
 
         Returns:
-            Dict with counts: edges, errors, elapsed_s
+            Dict with counts: ``edges`` (rows written), ``skipped`` (edges not written: held by the graph,
+            repeated in the call, or refused by the unique key), ``endpoints_registered``, ``elapsed_s``,
+            ``noindex``.
         """
         self._refuse_in_caller_transaction("BulkLoader.load_edges()")
         _check_rows("load_edges", edges, 4, "(source_id, predicate, target_id, qualifiers_dict)")
@@ -414,7 +452,7 @@ class BulkLoader:
                 check_width("BulkLoader.load_edges", "node id", end, NODE_ID_WIDTH, f"edge {i} ")
         cursor = self.conn.cursor()
         t0 = time.time()
-        n_edges = 0
+        n_edges = n_skipped = 0
         n_endpoints = 0
         _failed = False
         try:
@@ -429,16 +467,17 @@ class BulkLoader:
             if len(deduped) < len(edges):
                 logger.info(f"Deduped {len(edges):,} -> {len(deduped):,} edges ({len(edges)-len(deduped):,} duplicates)")
 
-            if skip_existing:
-                cursor.execute(
-                    f"SELECT s, p, o_id FROM {self._table('rdf_edges')} "
-                    f"WHERE {self._graph_predicate()}",
-                    [self.graph],
-                )
-                existing_edges = set((r[0], r[1], r[2]) for r in cursor.fetchall())
-                new_edges = [(s, p, t, q) for s, p, t, q in deduped if (s, p, t) not in existing_edges]
-                logger.info(f"  {len(existing_edges):,} existing edges, {len(new_edges):,} new")
-                deduped = new_edges
+            # 4.9.0 item 11: on every path, skip_existing or not. With %NOCHECK a held triple got a second row at
+            # ekey 0, and on a tuned table the reads through the unique key reached one of the two.
+            cursor.execute(
+                f"SELECT s, p, o_id FROM {self._table('rdf_edges')} "
+                f"WHERE {self._graph_predicate()}",
+                [self.graph],
+            )
+            existing_edges = set((r[0], r[1], r[2]) for r in cursor.fetchall())
+            new_edges = [(s, p, t, q) for s, p, t, q in deduped if (s, p, t) not in existing_edges]
+            logger.info(f"  {len(existing_edges):,} existing edges, {len(new_edges):,} new")
+            deduped = new_edges
 
             logger.info(f"Loading {len(deduped):,} edges (noindex={use_noindex})...")
 
@@ -455,12 +494,17 @@ class BulkLoader:
                 edge_params.append([self.graph, src, pred, tgt, qual_json])
 
             edge_hint = " %NOINDEX %NOCHECK" if use_noindex else ""
+            # 4.9.0 item 11: these rows land at ekey 0, which rdf_edges' row trigger never refuses
+            if use_noindex and self._may_skip_triggers(cursor):
+                edge_hint += " %NOTRIGGER"
             sql = (
                 f"INSERT{edge_hint} INTO {self._table('rdf_edges')} "
                 "(graph_id, s, p, o_id, qualifiers) VALUES (?, ?, ?, ?, ?)"
             )
 
             n_edges = self._executemany_batched(cursor, sql, edge_params, "Edges")
+            n_skipped = (len(edges) - len(deduped)) + self._skipped
+            self._skipped = n_skipped
         except Exception:
             _failed = True
             raise
@@ -475,6 +519,7 @@ class BulkLoader:
         elapsed = time.time() - t0
         stats = {
             "edges": n_edges,
+            "skipped": n_skipped,
             "endpoints_registered": n_endpoints,
             "elapsed_s": round(elapsed, 1),
             "noindex": use_noindex,

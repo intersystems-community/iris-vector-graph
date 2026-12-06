@@ -60,6 +60,8 @@ def _inserts(cursor, table):
         (sql, params)
         for sql, params in _statements(cursor)
         if sql.lstrip().upper().startswith("INSERT") and f".{table} " in sql
+        # 4.9.0: the loader's %NOTRIGGER privilege question, an INSERT ... SELECT that writes no row
+        and "WHERE 1 = 0" not in sql
     ]
     assert found, f"the loader issued no INSERT into {table}: {[s for s, _ in _statements(cursor)]}"
     return found

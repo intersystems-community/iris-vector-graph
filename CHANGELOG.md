@@ -78,6 +78,16 @@
   the route's HNSW index, as the unfiltered one does; a short `node_ids` is read through the route's unique key and
   scored exactly. Found by a LlamaIndex property graph store built on IVG.
 
+**Changed: `BulkLoader.load_edges` skips a triple its graph holds, whatever `skip_existing` says**
+
+- **`skip_existing=False` no longer writes a second row for a held triple.** It skipped the read of the graph's
+  triples, and with the default `use_noindex=True` its `%NOCHECK` insert then wrote a second row at ekey 0, which the
+  unique key cannot tell from the first: on a tuned table an SQL `DELETE`, `delete_edge` and Cypher `DELETE r` each
+  left one of the two rows behind. Every call now reads the held triples (from the table's data, so an earlier
+  `%NOINDEX` load's rows count before the rebuild) and skips them, as it skips a repeat inside the call. The returned
+  stats gain `skipped`: the edges not written, held, repeated or refused by the unique key. The read costs about a
+  quarter more on a 100,000-edge load into a graph of 200,000 (0.9 s to 1.1–1.2 s). 4.9.0 plan item 11.
+
 **Fixed**
 
 - **The BM25 tokenizer makes no failing call.** `Graph.KG.BM25Index.Tokenize` first called
@@ -100,9 +110,16 @@
   `BulkLoader.load_edges(skip_existing=False)`. A delete of one row through the ledger, Cypher `DELETE r` or SQL
   took the triple out of `^KG` and `^NKG` while the other row still held it, so traversals lost the edge and Cypher
   still found it. A row delete now keeps the triple, with the remaining row's weight, until its last row goes; the
-  ledger does the same without the adjacency index. With the index declared, an INSERT or UPDATE that gives a row an
-  `ekey` other than 0 in a graph that is not a multigraph fails with SQLCODE -400 `ekey_outside_multigraph`; a
-  rebuild of the index takes rows already there. `verify_graph()` reports a graph's pairs as drift of kind
+  ledger does the same without the adjacency index. An INSERT or UPDATE that gives a row an `ekey` other than 0 in
+  a graph that is not a multigraph fails, with or without the adjacency index and with `%NOINDEX` and `%NOCHECK`
+  too: `rdf_edges` has a row trigger, `ekey_outside_multigraph`, that `initialize_schema()` declares. The INSERT
+  fails with SQLCODE -130 and the UPDATE with -132 (a BEFORE trigger failed), and `%msg` starts
+  `ekey_outside_multigraph:`. A namespace without the trigger and with the index refuses the same rows with SQLCODE
+  -400 and the same text. An UPDATE that leaves the triple and the `ekey` alone, such as a qualifier change on a row
+  already there, is not refused; neither is a rebuild of the index. `BulkLoader.load_edges` inserts `%NOTRIGGER`,
+  since its rows are at `ekey` 0, when its user holds the %NOTRIGGER privilege, and with the trigger firing
+  otherwise. The trigger adds about 1 µs to a row written by SQL: about 4% on a plain INSERT, and nothing measurable
+  on `bulk_create_edges`. `verify_graph()` reports a graph's pairs as drift of kind
   `duplicate` on `Graph_KG.rdf_edges`; deleting the extra row repairs it. It no longer counts a multigraph's
   parallel edges, or such a pair, as a missing `^KG` entry. 4.9.0 plan item 11.
 

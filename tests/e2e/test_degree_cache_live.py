@@ -236,6 +236,8 @@ def multigraph_rows(target, reader):
     engine = IRISGraphEngine(target)
     for node in ("m_s", "m_a", "m_b"):
         engine.create_node(node, graph=G)
+    # parallel edges are a multigraph's: outside one, rdf_edges refuses a row whose ekey is not 0 (4.9.0 item 11)
+    engine.set_multigraph(G, True)
     cur = target.cursor()
     try:
         for ekey in (1, 2, 3):
@@ -256,6 +258,7 @@ def multigraph_rows(target, reader):
         cur.execute("DELETE FROM Graph_KG.nodes WHERE graph_id = ?", [G])
     finally:
         cur.close()
+        engine.set_multigraph(G, False)
 
 
 def test_parallel_edges_count_their_multiplicity(reader, multigraph_rows):

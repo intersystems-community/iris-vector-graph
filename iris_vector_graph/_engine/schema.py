@@ -2893,6 +2893,15 @@ class SchemaMixin:
         arno_loaded: Optional[bool] = None
         if self.capabilities.objectscript_deployed:
             adjacency_index = GraphSchema.ensure_adjacency_index(cursor)
+            # 4.9.0 item 11: ensure_indexes (step 3) ran before the deploy compiled Graph.KG.Adjacency.RowRefused too
+            try:
+                GraphSchema.ensure_ekey_trigger(cursor)
+            except Exception as exc:  # noqa: BLE001 - said; the adjacency index still refuses where it is declared
+                logger.warning(
+                    "rdf_edges' row trigger %s not declared: an ekey other than 0 outside multigraph mode is refused "
+                    "only where the adjacency index is declared, and not for %%NOINDEX: %s",
+                    GraphSchema.EKEY_TRIGGER, exc,
+                )
             self._adjacency_indexed_cached = None
             self._native_executor_cached = None  # the deploy may just have brought Exec to PLAN_VERSION
             self._ekey_guard_cached = None  # spec 234's migration may just have added rdf_edges.ekey

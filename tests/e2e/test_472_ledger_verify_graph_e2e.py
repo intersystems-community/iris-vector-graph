@@ -75,6 +75,21 @@ class World:
     def verify(self, **kw):
         return self.engine.ledger.verify(**kw)
 
+    def legacy_edges(self, rows):
+        """Write ``rdf_edges`` rows ``(s, p, o_id, qualifiers, graph_id, ekey)`` as a release before 4.9.0 could: an
+        ekey other than 0 outside multigraph mode, which the row trigger ``ekey_outside_multigraph`` and the adjacency
+        index refuse now (4.9.0 item 11). ``%NOINDEX %NOTRIGGER`` skips both; the rebuild then indexes the rows, and a
+        rebuild refuses nothing."""
+        for row in rows:
+            self.sql(
+                f"INSERT %NOINDEX %NOTRIGGER INTO {self.schema}.rdf_edges (s, p, o_id, qualifiers, graph_id, ekey) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                list(row),
+            )
+        self.conn.commit()
+        rebuilt = BulkLoader(self.conn, schema=self.schema).rebuild_all_indices()
+        assert all(rebuilt.values()), rebuilt
+
     def wipe(self):
         s = self.schema
         for nid, graph in self.sql(f"SELECT node_id, graph_id FROM {s}.nodes WHERE {_like('node_id')}"):

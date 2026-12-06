@@ -36,7 +36,10 @@ def test_the_insert_entry_puts_rows_refusing_an_ekey_outside_multigraph_mode():
     assert re.search(r"RowPut\((\$Get\(pArg\(\d\)\), ){5}\$Get\(pArg\(6\)\)\)", body), body
     put = _method(KG / "Adjacency.cls", "RowPut")
     assert "Do:'pRebuild ..RefuseEkey(" in put
-    assert "ekey_outside_multigraph" in _method(KG / "Adjacency.cls", "RefuseEkey")
+    assert "..EkeyRefusal(" in _method(KG / "Adjacency.cls", "RefuseEkey")
+    assert "ekey_outside_multigraph" in _method(KG / "Adjacency.cls", "EkeyRefusal")
+    # the row trigger (tests/e2e/test_490_ekey_trigger_e2e.py) refuses with the same text
+    assert "..EkeyRefusal(" in _method(KG / "Adjacency.cls", "RowRefused")
 
 
 def test_the_delete_and_update_callbacks_pass_the_rows_id():
