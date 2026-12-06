@@ -188,6 +188,8 @@ scratch/
 !/.specify/
 /.specify/*
 !/.specify/gates/
+# the runtime's lib/, which the Python `lib/` rule above would hide
+!/.specify/gates/lib/
 /.specify/gates/attestations.jsonl
 !/.claude/
 /.claude/*
