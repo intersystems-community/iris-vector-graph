@@ -104,7 +104,9 @@ legacy spelling.
 1. Tests first: the writer x reader x kind matrix (SC-001) and the filter matrix (SC-002) as strict xfails, with
    Neo4j/TCK answers as the oracle; FR-017 tests that run 4.8.0's released wheel against an upgraded namespace.
 2. `TypedStore.cls`, the two globals, the triggers (natural-key kill), `^IVG.Typed` and the fingerprint check.
-3. Live checks from research R4 (IRIS keeps `1.0`? float text inside lists? any 4.8.0 direct global write to
+3. Live checks: the `rdf_edges` triggers fire on every route the `rdf_props` ones did and coexist with the spec 252
+   functional-index callbacks and item 11's BEFORE trigger; a staged marker never outlives a failed or rolled-back
+   statement; natural-key kills (`{col*O}`) match the rowid kills measured in research; and research R4 (IRIS keeps `1.0`? float text inside lists? any 4.8.0 direct global write to
    `rdf_edges`?).
 4. Read-path spike: the ambiguity-guarded `CY_TYPED_T`, the marker read inside `CY_PROPS_MAP_T` and `Props.Get`, the
    typed sort key. Re-run the R2 benchmark with interleaved A/B runs: every shape within 5% (SC-005). Over budget:

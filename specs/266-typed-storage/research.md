@@ -101,6 +101,13 @@ Python (`parse_rel_prop_text`, a breach of AGENTS.md hard rule 1).
    the qualifiers text in the marker) is rejected: like a check column it misses identical-bytes rewrites, which the
    triggers catch.
 
+**Granularity.** A relationship's marker covers the row: an older write to any leaf unmarks every leaf of that row,
+and they fall back to 4.8.0's reading. The UPGRADE notes say so. `create_edge(on_exists="skip")` from an older IVG
+runs no statement, so the row keeps its 4.9.0 types.
+
+**Key.** The code-reading pass proposed keying by `edge_id` and staging by rowid; the natural key is kept for both
+stores (bulk `executemany` returns no rowids, and a restore rebuilds `edge_id`).
+
 **Coexistence.** Item 11 (4.9.0) adds a `BEFORE INSERT/UPDATE` trigger on `rdf_edges` and has `BulkLoader` insert with
 `%NOTRIGGER`. The loader only inserts, and a new row carries no marker, so `%NOTRIGGER` on its insert loses nothing;
 a loader write that needs a marker (an ambiguous string) sets it after the insert.
