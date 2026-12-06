@@ -71,7 +71,7 @@ driver_of() { "$1" -c 'import importlib.metadata as m; print(m.version("intersys
 # runs share nothing, so one after another was 16 of the script's 21 minutes. Each has a copy of the tree of its own
 # ($WORK/src-<tag>), its own venv and its own pytest-xdist workers; every job's output is printed in the order the jobs
 # were started, and a job that fails (or never reports) fails the script.
-# shellcheck source=dev/parallel_jobs.sh
+# shellcheck source=dev/parallel_jobs.sh disable=SC1091 # the gates read the script from stdin and cannot follow it
 source "$REPO/scripts/dev/parallel_jobs.sh"
 pj_init "$WORK/jobs"
 UNIT_TARGET="${IVG_UNIT_TARGET:-tests/unit}" # a developer checking the plumbing narrows it; a gate run never does

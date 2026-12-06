@@ -21,7 +21,7 @@ set -uo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
-# shellcheck source=parallel_jobs.sh
+# shellcheck source=parallel_jobs.sh disable=SC1091 # the gates read the script from stdin and cannot follow it
 source "$here/parallel_jobs.sh"
 
 n=4
