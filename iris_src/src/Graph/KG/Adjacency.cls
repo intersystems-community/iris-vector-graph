@@ -515,7 +515,11 @@ ClassMethod RemoveAll() As %Status
 /// The Adjacency Index entry of one rdf_edges row (spec 252, ADR-0008): called by the functional
 /// index Graph.KG.AdjIndex in the row's transaction. pGraphId is the row's graph_id ("" or $Char(0)
 /// for the default graph), pQuals its qualifiers (the weight), pEkey its multigraph key.
-ClassMethod RowPut(pGraphId As %String, pSrc As %String, pPred As %String, pDst As %String, pQuals As %String = "", pEkey As %String = "") As %Status
+///
+/// A graph that is not a multigraph keeps one row per triple, at ekey 0: a row with another ekey there is refused
+/// (RefuseEkey), and the INSERT or UPDATE that wrote it fails. pRebuild = 1 (Graph.KG.AdjIndex.SegmentInsert, a
+/// %BuildIndices) refuses nothing: those rows are already the namespace's.
+ClassMethod RowPut(pGraphId As %String, pSrc As %String, pPred As %String, pDst As %String, pQuals As %String = "", pEkey As %String = "", pRebuild As %Boolean = 0) As %Status
 {
 	If (pSrc = "") || (pPred = "") || (pDst = "") {
 		Quit $$$OK
@@ -525,11 +529,28 @@ ClassMethod RowPut(pGraphId As %String, pSrc As %String, pPred As %String, pDst 
 	If $Get(^IVG.GraphMode(tG)) = "multi" {
 		Quit ..PutKeyed(tG, pSrc, pPred, pDst, +pEkey, tW)
 	}
+	Do:'pRebuild ..RefuseEkey(tG, pSrc, pPred, pDst, pEkey)
 	Quit ..Put(tG, pSrc, pPred, pDst, tW)
 }
 
-/// The inverse of RowPut, for a deleted row.
-ClassMethod RowRemove(pGraphId As %String, pSrc As %String, pPred As %String, pDst As %String, pEkey As %String = "") As %Status
+/// 4.9.0 item 11: throw for a row of graph key pGraph, not a multigraph, whose ekey is not 0. The unique key is
+/// (s, p, o_id, graph_id, ekey), so such a row would be a second row for a triple that has one ^KG leaf. IRIS does
+/// not read a functional index callback's error status (4.7.0 row 17): the exception is what fails the statement
+/// (SQLCODE -400, with this text in its message). A rebuild of the index does not call this (RowPut's pRebuild):
+/// those rows are already the namespace's. Graph.KG.GraphVerify reports such a row as a duplicate.
+ClassMethod RefuseEkey(pGraph, pSrc As %String, pPred As %String, pDst As %String, pEkey As %String) [ Private ]
+{
+	Quit:(+pEkey=0)
+	Set tName = $Select(pGraph = 0: "(default)", 1: pGraph)
+	$$$ThrowStatus($$$ERROR($$$GeneralError, "ekey_outside_multigraph: graph "_tName_" is not a multigraph, so its edge rows have ekey 0, and the row "_pSrc_" -["_pPred_"]-> "_pDst_" has ekey "_pEkey_". Turn multigraph mode on (set_multigraph) to keep parallel edges"))
+}
+
+/// The inverse of RowPut, for a deleted row. pId is the row's ID (rdf_edges.edge_id) when the caller knows it.
+///
+/// Outside multigraph mode a triple has one leaf whatever rows hold it, and a graph written before 4.9.0 may hold two
+/// rows for one triple (an ekey other than 0, or a %NOCHECK bulk load). While a row other than pId still holds the
+/// triple the leaf stays, with that row's weight (the answer a rebuild gives); the last row's delete removes it.
+ClassMethod RowRemove(pGraphId As %String, pSrc As %String, pPred As %String, pDst As %String, pEkey As %String = "", pId As %String = "") As %Status
 {
 	If (pSrc = "") || (pPred = "") || (pDst = "") {
 		Quit $$$OK
@@ -538,18 +559,57 @@ ClassMethod RowRemove(pGraphId As %String, pSrc As %String, pPred As %String, pD
 	If $Get(^IVG.GraphMode(tG)) = "multi" {
 		Quit ..RemoveKeyed(tG, pSrc, pPred, pDst, +pEkey)
 	}
+	Set tOther = ..OtherRow(tG, pSrc, pPred, pDst, pId)
+	If tOther '= "" {
+		Quit ..Reweight(tG, pSrc, pPred, pDst, ..RowWeight(tOther))
+	}
 	Quit ..Remove(tG, pSrc, pPred, pDst)
 }
 
+/// The ID of the newest rdf_edges row of graph key pGraph for the triple, other than row pId; "" for none. Embedded
+/// SQL, a probe of the unique key u_spo_graph_ekey, which s, p and o_id lead: every row delete outside multigraph
+/// mode runs it. $Char(0) is SQL's '' for the default graph (an empty host variable binds as NULL).
+ClassMethod OtherRow(pGraph, pSrc As %String, pPred As %String, pDst As %String, pId As %String = "") As %String [ Private ]
+{
+	Set tG = $Select(pGraph = 0: $Char(0), 1: pGraph)
+	Set tS = pSrc, tP = pPred, tO = pDst, tId = +pId
+	&sql(SELECT TOP 1 %ID INTO :tOther FROM Graph_KG.rdf_edges
+		WHERE s = :tS AND p = :tP AND o_id = :tO AND COALESCE(graph_id, '') = COALESCE(:tG, '') AND %ID <> :tId
+		ORDER BY %ID DESC)
+	If SQLCODE < 0 {
+		$$$ThrowStatus($$$ERROR($$$GeneralError, "Adjacency.OtherRow: SQLCODE "_SQLCODE_" "_$Get(%msg)))
+	}
+	Quit $Select(SQLCODE = 0: tOther, 1: "")
+}
+
+/// The adjacency weight of rdf_edges row pId (WeightOf its qualifiers). Dynamic SQL, which reads the qualifiers
+/// column as the text WeightOf parses, as OtherEdgeKeys does.
+ClassMethod RowWeight(pId As %String) As %String [ Private ]
+{
+	Set tRS = ##class(%SQL.Statement).%ExecDirect(, "SELECT qualifiers FROM Graph_KG.rdf_edges WHERE %ID = ?", pId)
+	If tRS.%SQLCODE < 0 {
+		$$$ThrowStatus($$$ERROR($$$GeneralError, "Adjacency.RowWeight SQLCODE "_tRS.%SQLCODE_": "_tRS.%Message))
+	}
+	If tRS.%Next() {
+		Quit ..WeightOf(tRS.%GetData(1))
+	}
+	Quit ""
+}
+
 /// An updated row: new values first, old values after, as %Library.FunctionalIndex passes them.
-/// The same edge with new qualifiers is a weight change; anything else is a delete and an insert.
-ClassMethod RowUpdate(pGraphId As %String, pSrc As %String, pPred As %String, pDst As %String, pQuals As %String, pEkey As %String, pOldGraphId As %String, pOldSrc As %String, pOldPred As %String, pOldDst As %String, pOldQuals As %String, pOldEkey As %String) As %Status
+/// The same edge with new qualifiers is a weight change; anything else is a delete and an insert. pId is the row's
+/// ID: the old triple's leaf stays while another row holds it (RowRemove). A new ekey other than 0 outside
+/// multigraph mode is refused before anything changes (RefuseEkey).
+ClassMethod RowUpdate(pGraphId As %String, pSrc As %String, pPred As %String, pDst As %String, pQuals As %String, pEkey As %String, pOldGraphId As %String, pOldSrc As %String, pOldPred As %String, pOldDst As %String, pOldQuals As %String, pOldEkey As %String, pId As %String = "") As %Status
 {
 	Set tG = ##class(Graph.KG.GraphKey).ForIndex(pGraphId)
 	Set tEkey = +pEkey
 	Set tSame = (tG = ##class(Graph.KG.GraphKey).ForIndex(pOldGraphId)) && (pSrc = pOldSrc) && (pPred = pOldPred) && (pDst = pOldDst) && (tEkey = +pOldEkey)
 	If 'tSame {
-		Set tSC = ..RowRemove(pOldGraphId, pOldSrc, pOldPred, pOldDst, pOldEkey)
+		If (pSrc '= "") && (pPred '= "") && (pDst '= "") && ($Get(^IVG.GraphMode(tG)) '= "multi") {
+			Do ..RefuseEkey(tG, pSrc, pPred, pDst, pEkey)
+		}
+		Set tSC = ..RowRemove(pOldGraphId, pOldSrc, pOldPred, pOldDst, pOldEkey, pId)
 		If $$$ISERR(tSC) {
 			Quit tSC
 		}
