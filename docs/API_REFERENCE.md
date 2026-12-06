@@ -978,6 +978,8 @@ def kg_KNN_VEC(
     *,
     graph: Optional[str] = None,
     model_key: Optional[str] = None,
+    property_filters: Optional[Dict[str, Any]] = None,
+    node_ids: Optional[Sequence[str]] = None,
 ) -> List[Tuple[str, float]]
 ```
 
@@ -1150,6 +1152,8 @@ def search_nodes_by_vector(
     *,
     graph: Optional[str] = None,
     model_key: Optional[str] = None,
+    property_filters: Optional[Dict[str, Any]] = None,
+    node_ids: Optional[Sequence[str]] = None,
 ) -> List[Tuple[str, float]]
 ```
 
@@ -2887,10 +2891,19 @@ Same as `IRISGraphEngine.kg_GRAPH_WALK_TVF`, the older name of `kg_GRAPH_WALK`.
 #### `IRISGraphOperators.kg_KNN_VEC`
 
 ```python
-def kg_KNN_VEC(query_vector, k=50, label_filter=None, graph=None, model_key=None)
+def kg_KNN_VEC(
+    query_vector,
+    k=50,
+    label_filter=None,
+    graph=None,
+    model_key=None,
+    *,
+    property_filters=None,
+    node_ids=None,
+)
 ```
 
-Same as `IRISGraphEngine.kg_KNN_VEC`: up to `k` `(node_id, cosine)` pairs nearest `query_vector` in one graph's routed embedding table. `dtype` cannot be passed here; the engine's vector type is used.
+Same as `IRISGraphEngine.kg_KNN_VEC`: up to `k` `(node_id, cosine)` pairs nearest `query_vector` in one graph's routed embedding table, kept to the nodes `property_filters` and `node_ids` admit. `dtype` cannot be passed here; the engine's vector type is used.
 
 #### `IRISGraphOperators.kg_MENTIONS`
 
