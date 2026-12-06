@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 import uuid
 import warnings
 from pathlib import Path
@@ -36,6 +37,13 @@ ENABLE_VAR = "IVG_XDIST_NAMESPACES"
 PREFIX_VAR = "IVG_XDIST_NS_PREFIX"
 RUN_ID_VAR = "IVG_GATE_RUN_ID"
 KEEP_VAR = "IVG_GATE_KEEP_NAMESPACES"
+#: Set by the controller: how many workers, so the gate makes one RAG namespace per worker (tests/e2e/gate.py).
+WORKERS_VAR = "IVG_XDIST_WORKERS"
+#: A file the controller creates once every namespace of the parallel phase is made, before the first test runs:
+#: scripts/dev/e2e_parallel.sh starts the crosstype slices only then, so no namespace is made while they run.
+READY_VAR = "IVG_XDIST_READY_FILE"
+#: Suffix of a worker's RAG namespace: IVG470W<k>R beside IVG470W<k> (the rag gate group, ns460alt).
+RAG_SUFFIX = "R"
 DEFAULT_PREFIX = "IVG470W"
 _ALLOWED = ("IVG262", "IVG460", "IVG463", "IVG470")
 
@@ -143,6 +151,7 @@ class XdistController:
                 "gate group, the FHIR namespace); another mode splits a file across namespaces")
         self.active = True
         self.env.setdefault(RUN_ID_VAR, uuid.uuid4().hex[:4].upper())
+        self.env[WORKERS_VAR] = str(n)
         if self.env.get("SKIP_IRIS_TESTS", "false").lower() == "true":
             return  # every IRIS test skips: no container to make them on (the gate's own rule, tests/e2e/gate.py)
         for ns in namespaces_for(n, self.env):
@@ -358,12 +367,127 @@ class XdistPlugin:
         if self._on_collected is not None:
             cb, self._on_collected = self._on_collected, None  # once: the first worker's list is every worker's
             cb(ids)
+            ready = self.controller.env.get(READY_VAR)
+            if ready:  # every namespace of this phase is made: the worker namespaces at start, the gate's just now
+                Path(ready).write_text("ready\n")
+
+    def pytest_collection_modifyitems(self, session, config, items):
+        """A worker with a namespace of its own refuses a file that makes or drops namespaces: creating or deleting
+        one closes other processes' connections to the instance (the Studio run, 2026-12-06), so those files run
+        serially after the parallel phase (scripts/dev/e2e_parallel.sh)."""
+        if worker_namespace(self.controller.env) is None:
+            return
+        found = sorted({str(Path(str(it.path)).relative_to(self._base)) for it in items
+                        if self._makes_namespaces(Path(str(it.path)))})
+        if found:
+            raise pytest.UsageError(
+                "these files make or drop namespaces, which closes the other workers' connections; run them "
+                "serially (scripts/dev/e2e_parallel.sh does, after the workers): " + " ".join(found))
+
+    def _makes_namespaces(self, path: Path) -> bool:
+        if path.suffix != ".py" or not path.name.startswith("test_"):
+            return False
+        from tests.e2e import gate
+
+        src = path.read_text(errors="replace")
+        return makes_namespaces(src, gate.needs(src))  # every group it needs, the caller's too: it still makes them
 
     def pytest_sessionfinish(self, session):
         if not hasattr(session.config, "workerinput"):
             failed = self.controller.finish()
             if failed:
                 warnings.warn(f"could not drop the worker namespaces {failed}", stacklevel=1)
+
+
+# --------------------------------------------------------------------------- files that must run alone
+
+#: Calls that create or delete a namespace. A docstring that names scripts/dev/make_scratch_namespace.py is not one,
+#: and neither is ns460alt.make_namespace(), which makes its namespace only when it is missing (the gate made it).
+_MAKES_NS = re.compile(
+    r"build_release_namespace|\brecreate\(|\bmake_scratch_namespace\.(?:make|drop|recreate)\(|"
+    r"\b_msn\(\)\.(?:make|drop|recreate)\(|Config\.Namespaces\)?\.(?:Create|Delete)\(|\b(?:make|drop)_namespace\((?!\))")
+
+
+def makes_namespaces(source: str, groups: Iterable[str]) -> bool:
+    """True for a file that creates or deletes a namespace while it runs: it calls one of _MAKES_NS, or it needs a
+    name-only gate group (the gate hands it a name; the file makes and drops that namespace itself)."""
+    from tests.e2e import gate
+
+    return any(gate.GROUPS[g].kind == "name" for g in groups if g in gate.GROUPS) or bool(_MAKES_NS.search(source))
+
+
+def serial_files(repo: Path, paths: Iterable) -> List[str]:
+    """The test files under `paths` (files, directories or node ids) that make or drop namespaces, relative to `repo`,
+    sorted: the ones scripts/dev/e2e_parallel.sh runs serially after the workers."""
+    from tests.e2e import gate
+
+    repo = Path(repo)
+    files: Set[Path] = set()
+    for p in paths:
+        path = Path(str(p).split("::", 1)[0])
+        path = path if path.is_absolute() else repo / path
+        if path.is_dir():
+            files.update(path.rglob("test_*.py"))
+        elif path.is_file():
+            files.add(path)
+    out = []
+    for f in files:
+        if not f.name.startswith("test_"):
+            continue
+        src = f.read_text(errors="replace")
+        if makes_namespaces(src, gate.needs(src)):
+            out.append(str(f.resolve().relative_to(repo.resolve())))
+    return sorted(out)
+
+
+def run_namespaces(run_id: str, workers: int, environ) -> List[str]:
+    """Every namespace a parallel phase with this run id and worker count may have made: the worker namespaces, their
+    RAG namespaces and the gate's names for the run."""
+    from tests.e2e import gate
+
+    own = namespaces_for(workers, environ)
+    names = own + [ns + RAG_SUFFIX for ns in own]
+    plan = gate.GateNamespaces(Path(__file__).resolve().parents[1], run_id=run_id, env={}, available=lambda: True)
+    for ns in plan.names().values():
+        if ns not in names:
+            names.append(ns)
+    return names
+
+
+def drop_run(run_id: str, workers: int, environ, drop: Callable[[str], bool] = _default_drop) -> List[str]:
+    """Drop every namespace of `run_namespaces` that exists (drop answers False for one that does not); the names it
+    could not drop."""
+    failed = []
+    for ns in run_namespaces(run_id, workers, environ):
+        try:
+            drop(ns)
+        except Exception:  # noqa: BLE001 - named in the list returned and printed by main
+            failed.append(ns)
+    return failed
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    import argparse
+
+    parser = argparse.ArgumentParser(prog="python -m tests.xdist_ivg")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    sf = sub.add_parser("serial-files", help="the test files under the paths that make or drop namespaces")
+    sf.add_argument("paths", nargs="*", default=["tests/e2e"])
+    dr = sub.add_parser("drop-run", help="drop the namespaces of a parallel phase")
+    dr.add_argument("--run-id", default=os.environ.get(RUN_ID_VAR))
+    dr.add_argument("--workers", type=int, required=True)
+    args = parser.parse_args(argv)
+    repo = Path(__file__).resolve().parents[1]
+    if args.cmd == "serial-files":
+        for f in serial_files(repo, args.paths):
+            print(f)
+        return 0
+    if not args.run_id:
+        parser.error(f"--run-id (or {RUN_ID_VAR}) names the run whose namespaces are dropped")
+    failed = drop_run(args.run_id, args.workers, os.environ)
+    for ns in failed:
+        print(f"could not drop {ns}", file=sys.stderr)
+    return 1 if failed else 0
 
 
 def register(config, groups_of: Callable[[Path], Set[str]], make=_default_make, drop=_default_drop,
@@ -380,3 +504,7 @@ def register(config, groups_of: Callable[[Path], Set[str]], make=_default_make, 
                          active=controller.active, base=root)
     config.pluginmanager.register(plugin, "ivg-xdist")
     return plugin
+
+
+if __name__ == "__main__":
+    sys.exit(main())

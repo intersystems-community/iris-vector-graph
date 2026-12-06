@@ -406,11 +406,42 @@ class GateNamespaces:
         #: The groups whose variable the caller set. Read once, before this plugin sets anything: its own overrides
         #: are not the caller's.
         self._caller: set = {g for g, grp in GROUPS.items() if self._caller_named(grp)}
+        if role != "solo":
+            # under pytest-xdist IVG_NAMESPACE is the worker's own Graph_KG namespace, which stands for primary; the
+            # rag files need a RAG one, and each worker has its own beside it (IVG470W<k>R, made by the controller)
+            self._caller.discard("rag")
+        #: The names behind each made group, for `finish` (a per-worker group stands for several).
+        self._made_names: Dict[str, List[str]] = {}
 
     # -- the plan
 
     def names(self) -> Dict[str, str]:
-        return {g: f"{NAME_PREFIX}{self.run_id}{grp.suffix}" for g, grp in GROUPS.items()}
+        out = {g: f"{NAME_PREFIX}{self.run_id}{grp.suffix}" for g, grp in GROUPS.items()}
+        if self.role == "worker":
+            from tests import xdist_ivg
+
+            own = xdist_ivg.worker_namespace(self._environ)
+            if own:
+                out["rag"] = own + xdist_ivg.RAG_SUFFIX
+        return out
+
+    def _names_to_make(self, g: str) -> List[str]:
+        """The namespaces behind group `g` this process makes: one, or under xdist one RAG namespace per worker."""
+        if g == "rag" and self.role == "controller":
+            from tests import xdist_ivg
+
+            raw = self._environ.get(xdist_ivg.WORKERS_VAR, "")
+            if not raw.isdigit() or int(raw) < 1:
+                raise RuntimeError(f"R309 gate: {xdist_ivg.WORKERS_VAR} is {raw!r}: the controller makes one RAG "
+                                   "namespace per worker and was not told how many workers there are")
+            return [ns + xdist_ivg.RAG_SUFFIX for ns in xdist_ivg.namespaces_for(int(raw), self._environ)]
+        return [self.names()[g]]
+
+    def scheduling_groups(self, path) -> set:
+        """The gate groups that tie `path`'s file to the other files of the group, on one worker: its groups but the
+        ones the caller named and, under xdist, rag (each worker has a RAG namespace of its own)."""
+        out = self._groups(path) - self._caller
+        return out - {"rag"} if self.role != "solo" else out
 
     def _caller_named(self, group: Group) -> bool:
         value = self._environ.get(group.var, "")
@@ -448,7 +479,6 @@ class GateNamespaces:
         groups = set(groups)
         if not groups or not self.on():
             return
-        names = self.names()
         jobs = self._make_jobs()
         todo = []
         for g in _in_order(groups - self._caller):
@@ -457,13 +487,20 @@ class GateNamespaces:
             self._made[g] = None
             if self.role == "worker":
                 continue  # the controller made it (prepare_for_ids): this process only uses it
-            self._used.add(g)
-            if GROUPS[g].kind != "name":  # a name-only group's files make it: the name is all this run provides
-                todo.append(g)
-
-        def make(g: str) -> None:
             try:
-                self._setup(GROUPS[g].kind, names[g])
+                targets = self._names_to_make(g)
+            except Exception as exc:  # recorded and raised for each test that needs it
+                self._made[g] = exc
+                continue
+            self._used.add(g)
+            self._made_names[g] = targets
+            if GROUPS[g].kind != "name":  # a name-only group's files make it: the name is all this run provides
+                todo.extend((g, ns) for ns in targets)
+
+        def make(job) -> None:
+            g, ns = job
+            try:
+                self._setup(GROUPS[g].kind, ns)
             except Exception as exc:  # recorded and raised for each test that needs it
                 self._made[g] = exc
 
@@ -491,7 +528,9 @@ class GateNamespaces:
 
     def _in_effect(self, g: str) -> Optional[str]:
         """The namespace group `g`'s variable names for this run: the caller's, else the one this run made."""
-        if g in self._caller or (GROUPS[g].var == "IVG_NAMESPACE" and self._environ.get("IVG_NAMESPACE")):
+        per_worker_rag = g == "rag" and self.role != "solo"
+        if g in self._caller or (GROUPS[g].var == "IVG_NAMESPACE" and self._environ.get("IVG_NAMESPACE")
+                                 and not per_worker_rag):
             return self._environ.get(GROUPS[g].var) or None
         return self.names()[g] if g in self._made else None
 
@@ -527,15 +566,15 @@ class GateNamespaces:
     def finish(self) -> None:
         if not self._used:
             return
-        names = self.names()
+        made = [ns for g in _in_order(self._used) for ns in self._made_names.get(g, [self.names()[g]])]
         if self._environ.get("IVG_GATE_KEEP_NAMESPACES") == "1":
-            self.messages.append(f"R309 gate: kept {sorted(names[g] for g in self._used)} (IVG_GATE_KEEP_NAMESPACES=1)")
+            self.messages.append(f"R309 gate: kept {sorted(made)} (IVG_GATE_KEEP_NAMESPACES=1)")
             return
-        for g in _in_order(self._used):
+        for ns in made:
             try:
-                self._drop(names[g])
+                self._drop(ns)
             except Exception as exc:  # reported in the terminal summary, never silent
-                self.messages.append(f"R309 gate: could not drop {names[g]}: {type(exc).__name__}: {exc}")
+                self.messages.append(f"R309 gate: could not drop {ns}: {type(exc).__name__}: {exc}")
 
     # -- per module
 

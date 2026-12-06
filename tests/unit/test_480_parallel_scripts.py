@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -16,9 +17,9 @@ REPO = Path(__file__).resolve().parents[2]
 SCRIPT = REPO / "scripts" / "dev" / "e2e_parallel.sh"
 
 
-def _run(*args, env=None):
+def _run(*args, env=None):  # PYTHON: the script lists the serial files with it
     e = {k: v for k, v in os.environ.items() if not k.startswith(("IVG_", "PYTEST_"))}
-    e.update({"IVG_E2E_DRY_RUN": "1", **(env or {})})
+    e.update({"IVG_E2E_DRY_RUN": "1", "PYTHON": sys.executable, **(env or {})})
     return subprocess.run(["bash", str(SCRIPT), *args], capture_output=True, text=True, env=e, cwd=REPO, timeout=60)
 
 
@@ -134,7 +135,7 @@ def test_crosstype_shards_sets_the_slice_count_and_zero_leaves_the_file_to_the_w
     out = _run("-n", "2", "--crosstype-shards", "3").stdout
     assert "crosstype_sharded.sh -n 3" in out
     off = _run("-n", "2", "--crosstype-shards", "0").stdout
-    assert "crosstype_sharded.sh" not in off and "--ignore" not in off
+    assert "crosstype_sharded.sh" not in off and f"--ignore={CT}" not in off
 
 
 def test_named_files_that_leave_the_crosstype_file_out_run_no_slices():
@@ -157,3 +158,67 @@ def test_a_slice_count_that_is_not_a_whole_number_is_refused(bad):
 
 def test_the_environment_sets_the_default_slice_count():
     assert "crosstype_sharded.sh -n 2" in _run("-n", "2", env={"IVG_E2E_CROSSTYPE_SHARDS": "2"}).stdout
+
+
+# --------------------------------------------------------------------------- 4.9.0: no namespace made mid-run
+
+SERIAL = "tests/e2e/test_262_alt_schema_paths.py"  # recreates IVG262ALT: the Studio run's first killer
+
+
+def _phases(out):
+    lines = out.splitlines()
+    return lines, (lambda tag: [ln for ln in lines if ln.startswith(tag)])
+
+
+def test_the_files_that_make_namespaces_run_serially_after_the_workers_and_the_drop():
+    lines, pick = _phases(_run("-n", "6").stdout)
+    (a,), (b,), drops = pick("phase A:"), pick("phase B:"), pick("drop:")
+    assert f"--ignore={SERIAL}" in a and " -n 6 " in a
+    assert SERIAL in b and " -n " not in b and "--dist" not in b
+    assert "IVG_XDIST_NAMESPACES" not in b and "IVG_GATE_PARALLEL=1" not in b  # alone: the floors are measured
+    assert "IVG_GATE=1" in b
+    assert lines.index(a) < min(lines.index(d) for d in drops) and max(lines.index(d) for d in drops) < lines.index(b)
+
+
+def test_the_parallel_phase_keeps_its_namespaces_until_the_slices_are_done_and_then_drops_them_by_run_id():
+    _, pick = _phases(_run("-n", "3", env={"IVG_GATE_RUN_ID": "AB12"}).stdout)
+    (a,) = pick("phase A:")
+    assert "IVG_GATE_RUN_ID=AB12" in a and "IVG_GATE_KEEP_NAMESPACES=1" in a and "IVG_XDIST_READY_FILE=" in a
+    drops = pick("drop:")
+    assert any("drop-run --run-id AB12 --workers 3" in d for d in drops)
+    assert any("--drop IVG470X1" in d for d in drops)
+
+
+def test_the_slice_namespaces_are_made_before_the_workers_start_and_the_slices_wait_for_the_workers_namespaces():
+    lines, pick = _phases(_run("-n", "2").stdout)
+    (made,), (a,), (sl,) = pick("make:"), pick("phase A:"), pick("slices:")
+    assert "IVG470X1" in made and "IVG470X4" in made
+    assert lines.index(made) < lines.index(a) < lines.index(sl)
+    assert "--no-make" in sl and "--keep" in sl and "after the ready file" in sl
+
+
+def test_a_named_file_that_makes_namespaces_goes_to_the_serial_phase_with_its_node_id():
+    _, pick = _phases(_run("-n", "2", f"{SERIAL}::test_merge", "tests/e2e/test_edge_weights.py").stdout)
+    (a,), (b,) = pick("phase A:"), pick("phase B:")
+    assert SERIAL not in a and "tests/e2e/test_edge_weights.py" in a
+    assert f"{SERIAL}::test_merge" in b and "test_edge_weights" not in b
+
+
+def test_only_serial_files_named_runs_no_parallel_phase():
+    _, pick = _phases(_run("-n", "2", SERIAL).stdout)
+    assert pick("phase A:") == [] and len(pick("phase B:")) == 1
+
+
+def test_the_caller_can_keep_the_floors_off_in_the_serial_phase_too():
+    _, pick = _phases(_run("-n", "2", SERIAL, env={"IVG_GATE_PARALLEL": "1"}).stdout)
+    assert "IVG_GATE_PARALLEL=1" in pick("phase B:")[0]
+
+
+def test_crosstype_sharded_no_make_assumes_the_namespaces_exist():
+    script = REPO / "scripts" / "dev" / "crosstype_sharded.sh"
+    e = {k: v for k, v in os.environ.items() if not k.startswith(("IVG_", "PYTEST_"))}
+    e["IVG_CT_DRY_RUN"] = "1"
+    out = subprocess.run(["bash", str(script), "-n", "2", "--no-make", "--keep"], capture_output=True, text=True,
+                         env=e, cwd=REPO, timeout=60).stdout
+    assert "make_scratch_namespace.py IVG470X" not in out and "--drop" not in out
+    assert out.count("IVG_R308_CT_SHARD=") == 2

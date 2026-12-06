@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Run tests/e2e/test_460_r308_crosstype_e2e.py in N slices at the same time, one namespace each (4.9.0).
 #
-# usage: scripts/dev/crosstype_sharded.sh [-n N] [--keep] [pytest args ...]      (default N = 4)
+# usage: scripts/dev/crosstype_sharded.sh [-n N] [--keep] [--no-make] [pytest args ...]      (default N = 4)
+#
+# --no-make: IVG470X1..XN exist already (scripts/dev/e2e_parallel.sh makes them before its workers start, since a
+# namespace made while other processes run closes their connections); with --keep they are left for the caller to drop.
 #
 # The file is one pytest id per (graph mode, family), each looping its family's cases (47 to 962) with a %SYSTEM.SQL.Purge before each, so
 # pytest-xdist cannot split it. Its own IVG_R308_CT_SHARD=k/N answers every N-th case from the k-th. This makes the
@@ -23,11 +26,13 @@ source "$here/parallel_jobs.sh"
 
 n=4
 keep=0
+make=1
 extra=()
 while [ $# -gt 0 ]; do
   case "$1" in
     -n) n=${2:-}; shift 2 || { echo "crosstype_sharded.sh: -n takes a positive integer" >&2; exit 2; } ;;
     --keep) keep=1; shift ;;
+    --no-make) make=0; shift ;;
     *) extra+=("$1"); shift ;;
   esac
 done
@@ -55,7 +60,7 @@ run_cmd() { # k
 }
 
 if [ "$dry" = 1 ]; then
-  for ns in "${namespaces[@]}"; do echo "$py $msn $ns"; done
+  [ "$make" = 1 ] && for ns in "${namespaces[@]}"; do echo "$py $msn $ns"; done
   for ((k = 0; k < n; k++)); do run_cmd "$k"; done
   [ "$keep" = 1 ] || for ns in "${namespaces[@]}"; do echo "$py $msn --drop $ns"; done
   exit 0
@@ -64,9 +69,11 @@ fi
 cd "$repo"
 rc=0
 made=()
-for ns in "${namespaces[@]}"; do
-  if "$py" "$msn" "$ns"; then made+=("$ns"); else echo "crosstype_sharded.sh: could not make $ns" >&2; rc=1; break; fi
-done
+if [ "$make" = 1 ]; then
+  for ns in "${namespaces[@]}"; do
+    if "$py" "$msn" "$ns"; then made+=("$ns"); else echo "crosstype_sharded.sh: could not make $ns" >&2; rc=1; break; fi
+  done
+fi
 if [ $rc -eq 0 ]; then
   pj_init "$out/.jobs"
   for ((k = 0; k < n; k++)); do

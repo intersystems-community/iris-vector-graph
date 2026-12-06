@@ -11,6 +11,16 @@
 #   IVG_GATE=1              a skip that gate_skips.txt does not allow fails, as in a release run
 #   IVG_GATE_PARALLEL=1     the throughput floors skip (gate_skips.txt allows it): the workers share one instance
 #
+# The order (creating or deleting a namespace closes other processes' connections to the instance):
+#   make      the crosstype slice namespaces IVG470X1..XK
+#   phase A   the workers; their controller makes IVG470W1..N, one RAG namespace IVG470W<k>R each when a rag file is
+#             collected, and the gate's namespaces, all before the first test, then writes IVG_XDIST_READY_FILE;
+#             the slices start after that file. Namespaces are kept (IVG_GATE_KEEP_NAMESPACES=1) until both end.
+#   drop      every namespace of phase A (python -m tests.xdist_ivg drop-run) and the slice namespaces
+#   phase B   the files that make or drop namespaces themselves (python -m tests.xdist_ivg serial-files), serially,
+#             with nothing else running, as the serial gate runs them (throughput floors measured)
+# IVG_E2E_OUT: where the slice log goes (default a new directory under $TMPDIR). IVG_GATE_RUN_ID may be given.
+#
 #   --crosstype-shards K    (default $IVG_E2E_CROSSTYPE_SHARDS or 4; 0 = off) test_460_r308_crosstype_e2e.py is six
 #                           tests that each loop a family of 47 to 962 cases with a plan purge before every one, and xdist cannot
 #                           split a test: it is run as K slices beside the workers (scripts/dev/crosstype_sharded.sh,
@@ -48,63 +58,147 @@ if [ -z "$py" ]; then
   if [ -x "$repo/.venv/bin/python" ]; then py="$repo/.venv/bin/python"; else py=python3; fi
 fi
 
-export IVG_XDIST_NAMESPACES=1
+caller_parallel=${IVG_GATE_PARALLEL-}
+caller_keep=${IVG_GATE_KEEP_NAMESPACES-}
 export IVG_GATE=${IVG_GATE:-1}
-# The workers share one instance: the throughput floors (test_stress_ingest, test_480_bulk_ingest_endpoint_id_cost)
-# skip, as tests/e2e/gate_skips.txt allows for a parallel gate; their loads still run and must succeed.
-export IVG_GATE_PARALLEL=${IVG_GATE_PARALLEL:-1}
-# a path given (tests/e2e/test_x.py ...) narrows the run; none: the whole tests/e2e tree
-target=(tests/e2e)
+dry=${IVG_E2E_DRY_RUN:-0}
+run_id=${IVG_GATE_RUN_ID:-$(printf '%04X' $(( (RANDOM << 1 ^ RANDOM) & 0xFFFF )))}
+if [ -n "${IVG_E2E_OUT:-}" ]; then
+  out=$IVG_E2E_OUT
+  [ "$dry" = 1 ] || mkdir -p "$out"
+elif [ "$dry" = 1 ]; then
+  out="${TMPDIR:-/tmp}/ivg-e2e-parallel.DRY"
+else
+  out=$(mktemp -d "${TMPDIR:-/tmp}/ivg-e2e-parallel.XXXXXX")
+fi
+ready="$out/xdist-ready"
+msn="$here/make_scratch_namespace.py"
+cd "$repo"
+
+# A path given (tests/e2e/test_x.py ...) narrows the run; none: the whole tests/e2e tree.
 named=0
-kept=()
+paths=()
 for a in ${extra[@]+"${extra[@]}"}; do
-  case "$a" in
-    tests/*) target=(); named=1 ;;
-  esac
-  kept+=("$a")
+  case "$a" in tests/*) named=1; [ "${a%%::*}" = "$CT" ] || paths+=("${a%%::*}") ;; esac
 done
+[ $named -eq 1 ] || paths=(tests/e2e)
+
+# Creating or deleting a namespace closes other processes' connections to the instance (the first parallel gate on the
+# Studio, 2026-12-06: every worker's first "Connection closed" fell inside another worker's namespace change). So the
+# files that make or drop namespaces (tests/xdist_ivg.py `serial_files`) run alone, after the workers and the slices,
+# and every namespace the parallel phase uses is made before its first test and dropped after its last.
+serial=()
+if [ ${#paths[@]} -gt 0 ]; then
+  listed=$("$py" -m tests.xdist_ivg serial-files "${paths[@]}")
+  while IFS= read -r f; do [ -n "$f" ] && serial+=("$f"); done <<<"$listed"
+fi
+is_serial() { local f=${1%%::*} s; for s in ${serial[@]+"${serial[@]}"}; do [ "$s" = "$f" ] && return 0; done; return 1; }
+
 # The crosstype file is one id per (graph mode, family), each looping its cases with a plan purge before every one: the
 # longest single piece of the suite, and xdist cannot split it. It runs as slices beside the workers
 # (crosstype_sharded.sh, namespaces IVG470X1..), not in them; --crosstype-shards 0 leaves it to the workers.
 slices=0
-xdist_needed=1
-extra=()
-if [ "$shards" -gt 0 ]; then
-  if [ $named -eq 0 ]; then
-    slices=1
-    extra=(${kept[@]+"${kept[@]}"} "--ignore=$CT")
-  else
-    paths_left=0
-    for a in ${kept[@]+"${kept[@]}"}; do
-      if [ "$a" = "$CT" ]; then slices=1; continue; fi
-      case "$a" in tests/*) paths_left=1 ;; esac
-      extra+=("$a")
-    done
-    [ $paths_left -eq 0 ] && [ $slices -eq 1 ] && xdist_needed=0
-  fi
-else
-  extra=(${kept[@]+"${kept[@]}"})
+a_rest=()
+b_rest=()
+a_paths=0
+for a in ${extra[@]+"${extra[@]}"}; do
+  case "$a" in
+    tests/*)
+      if [ "${a%%::*}" = "$CT" ] && [ "$shards" -gt 0 ]; then slices=1
+      elif is_serial "$a"; then b_rest+=("$a")
+      else
+        a_rest+=("$a"); a_paths=1
+        if [ -d "$a" ]; then
+          for s in ${serial[@]+"${serial[@]}"}; do
+            case "$s" in "${a%/}"/*) a_rest+=("--ignore=$s"); b_rest+=("$s") ;; esac
+          done
+        fi
+      fi ;;
+    *) a_rest+=("$a"); b_rest+=("$a") ;;
+  esac
+done
+target=()
+if [ $named -eq 0 ]; then
+  target=(tests/e2e)
+  a_paths=1
+  [ "$shards" -gt 0 ] && { slices=1; a_rest+=("--ignore=$CT"); }
+  for s in ${serial[@]+"${serial[@]}"}; do a_rest+=("--ignore=$s"); b_rest+=("$s"); done
 fi
-cmd=("$py" -m pytest ${target[@]+"${target[@]}"} -n "$n" --dist loadgroup ${extra[@]+"${extra[@]}"})
-sharded=("$here/crosstype_sharded.sh" -n "$shards")
+b_paths=0
+for a in ${b_rest[@]+"${b_rest[@]}"}; do case "$a" in tests/*) b_paths=1 ;; esac; done
 
-if [ "${IVG_E2E_DRY_RUN:-0}" = 1 ]; then
-  [ $xdist_needed -eq 1 ] && echo "IVG_XDIST_NAMESPACES=1 IVG_GATE=$IVG_GATE IVG_GATE_PARALLEL=$IVG_GATE_PARALLEL ${cmd[*]}"
-  [ $slices -eq 1 ] && echo "${sharded[*]}"
+slice_ns=()
+for ((k = 1; k <= shards; k++)); do slice_ns+=("IVG470X$k"); done
+# The workers share one instance: the throughput floors (test_stress_ingest, test_480_bulk_ingest_endpoint_id_cost)
+# skip there, as tests/e2e/gate_skips.txt allows for a parallel gate; the serial phase runs alone and measures them.
+a_env=(IVG_XDIST_NAMESPACES=1 "IVG_GATE=$IVG_GATE" "IVG_GATE_PARALLEL=${caller_parallel:-1}" "IVG_GATE_RUN_ID=$run_id"
+       IVG_GATE_KEEP_NAMESPACES=1 "IVG_XDIST_READY_FILE=$ready")
+a_cmd=("$py" -m pytest ${target[@]+"${target[@]}"} -n "$n" --dist loadgroup ${a_rest[@]+"${a_rest[@]}"})
+b_env=("IVG_GATE=$IVG_GATE")
+[ -n "$caller_parallel" ] && b_env+=("IVG_GATE_PARALLEL=$caller_parallel")
+[ -n "$caller_keep" ] && b_env+=("IVG_GATE_KEEP_NAMESPACES=$caller_keep")
+b_cmd=("$py" -m pytest ${b_rest[@]+"${b_rest[@]}"})
+sharded=("$here/crosstype_sharded.sh" -n "$shards" --no-make --keep)
+drop_run=("$py" -m tests.xdist_ivg drop-run --run-id "$run_id" --workers "$n")
+
+if [ "$dry" = 1 ]; then
+  [ $slices -eq 1 ] && echo "make: $py $msn ${slice_ns[*]}"
+  [ $a_paths -eq 1 ] && echo "phase A: ${a_env[*]} ${a_cmd[*]}"
+  [ $slices -eq 1 ] && echo "slices: ${sharded[*]} (after the ready file $ready)"
+  if [ "$caller_keep" != 1 ]; then
+    [ $a_paths -eq 1 ] && echo "drop: ${drop_run[*]}"
+    [ $slices -eq 1 ] && for ns in "${slice_ns[@]}"; do echo "drop: $py $msn --drop $ns"; done
+  fi
+  [ $b_paths -eq 1 ] && echo "phase B: ${b_env[*]} ${b_cmd[*]}"
   exit 0
 fi
-cd "$repo"
-if [ $slices -eq 0 ]; then
-  exec "${cmd[@]}"
+
+ok() { [ "$1" -eq 0 ] || [ "$1" -eq 5 ]; }  # 5: nothing collected (a -k that selects nothing in one phase)
+rc=0
+if [ $slices -eq 1 ]; then
+  for ns in "${slice_ns[@]}"; do
+    "$py" "$msn" "$ns" || { echo "e2e_parallel.sh: could not make $ns" >&2; exit 1; }
+  done
 fi
 export PYTHON="$py"
-slice_log=$(mktemp "${TMPDIR:-/tmp}/ivg-crosstype-slices.XXXXXX")
-"${sharded[@]}" >"$slice_log" 2>&1 &
-slice_pid=$!
-rc=0
-if [ $xdist_needed -eq 1 ]; then "${cmd[@]}" || rc=1; fi
-wait "$slice_pid" || rc=1
-echo "=== crosstype slices (-n $shards) ==="
-cat "$slice_log"
-rm -f "$slice_log"
+slice_pid=""
+slice_log="$out/crosstype-slices.log"
+if [ $a_paths -eq 1 ]; then
+  rm -f "$ready"
+  env -u IVG_NAMESPACE "${a_env[@]}" "${a_cmd[@]}" &
+  a_pid=$!
+  if [ $slices -eq 1 ]; then
+    while [ ! -e "$ready" ] && kill -0 "$a_pid" 2>/dev/null; do sleep 2; done
+    if [ -e "$ready" ]; then
+      "${sharded[@]}" >"$slice_log" 2>&1 &
+      slice_pid=$!
+    else
+      echo "e2e_parallel.sh: the workers ended before their namespaces were ready; the crosstype slices did not run" >&2
+      rc=1
+    fi
+  fi
+  a_rc=0
+  wait "$a_pid" || a_rc=$?
+  ok "$a_rc" || rc=1
+elif [ $slices -eq 1 ]; then
+  "${sharded[@]}" >"$slice_log" 2>&1 &
+  slice_pid=$!
+fi
+if [ -n "$slice_pid" ]; then
+  wait "$slice_pid" || rc=1
+  echo "=== crosstype slices (-n $shards) ==="
+  cat "$slice_log"
+fi
+if [ "$caller_keep" != 1 ]; then
+  [ $a_paths -eq 1 ] && { "${drop_run[@]}" || rc=1; }
+  [ $slices -eq 1 ] && for ns in "${slice_ns[@]}"; do "$py" "$msn" --drop "$ns" || rc=1; done
+fi
+if [ $b_paths -eq 1 ]; then
+  echo "=== serial phase: the files that make or drop namespaces ==="
+  b_rc=0
+  env -u IVG_XDIST_NAMESPACES -u IVG_GATE_RUN_ID -u IVG_GATE_KEEP_NAMESPACES -u IVG_XDIST_READY_FILE \
+    -u IVG_GATE_PARALLEL -u IVG_NAMESPACE "${b_env[@]}" "${b_cmd[@]}" || b_rc=$?
+  ok "$b_rc" || rc=1
+fi
+echo "e2e_parallel.sh: run $run_id, logs in $out"
 exit $rc

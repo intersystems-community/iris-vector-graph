@@ -1274,7 +1274,7 @@ def pytest_configure(config):
     # 4.9.0: pytest-xdist. First: it sets the run id the gate's namespace names are built from.
     def _gate_groups(path):
         plan = config.pluginmanager.get_plugin("ivg-gate-namespaces")
-        return plan._groups(path) - plan._caller  # a group the caller (or this worker's own namespace) names is not made
+        return plan.scheduling_groups(path)  # not a group the caller (or this worker's own namespaces) names
 
     xdist_ivg.register(config, groups_of=_gate_groups,
                        on_collected=lambda ids: config.pluginmanager.get_plugin("ivg-gate-namespaces").prepare_for_ids(ids))

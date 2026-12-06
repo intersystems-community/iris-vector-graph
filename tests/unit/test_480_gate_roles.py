@@ -64,6 +64,57 @@ def test_the_controller_does_not_make_the_session_namespace_groups_the_workers_o
     assert made == []
 
 
+#: A file of the rag group (ns460alt.requires_namespace): IVG_NAMESPACE must name a namespace whose IVG Schema is RAG.
+RAG_FILE = f"{E2E}/test_460_degree_centrality_call_e2e.py"
+
+
+def _worker_env(k, **extra):
+    return {x.RUN_ID_VAR: "AB12", x.ENABLE_VAR: "1", "PYTEST_XDIST_WORKER": f"gw{k - 1}",
+            "IVG_NAMESPACE": f"IVG470W{k}", **extra}
+
+
+def test_a_rag_file_on_a_worker_reads_that_workers_own_rag_namespace_not_its_graph_kg_one():
+    """4.9.0 gate run on the Studio: 113 `IVGSchemaError: Namespace IVG470W<n> records Graph_KG as its IVG Schema, and
+    this engine asks for RAG`. The worker's own namespace is Graph_KG; a rag file needs one whose schema is RAG."""
+    assert gate.needs((REPO / RAG_FILE).read_text()) == {"rag"}
+    plan, made, _ = _plan(role="worker", env=_worker_env(2))
+    assert plan.env_for({"rag"}) == {"IVG_NAMESPACE": "IVG470W2R"}
+    assert plan.env_for({"primary"}) == {}  # the worker's own IVG470W2, which conftest already set
+    plan.prepare({"rag"})
+    plan.check({"rag"})  # made by the controller, not here
+    assert made == []
+
+
+def test_the_controller_makes_one_rag_namespace_per_worker_when_a_rag_file_is_collected_and_drops_them():
+    env = {x.RUN_ID_VAR: "AB12", "IVG_NAMESPACE": "IVG470W1", x.WORKERS_VAR: "3"}
+    plan, made, dropped = _plan(role="controller", env=env)
+    plan.prepare_for_ids([f"{RAG_FILE}::test_a", f"{E2E}/test_460_r050_centrality_ranking_e2e.py::test_b"])
+    assert sorted(made) == [("rag", "IVG470W1R"), ("rag", "IVG470W2R"), ("rag", "IVG470W3R")]
+    plan.finish()
+    assert sorted(dropped) == ["IVG470W1R", "IVG470W2R", "IVG470W3R"]
+
+
+def test_a_controller_with_no_worker_count_refuses_to_guess_how_many_rag_namespaces_to_make():
+    plan, made, _ = _plan(role="controller", env={x.RUN_ID_VAR: "AB12", "IVG_NAMESPACE": "IVG470W1"})
+    plan.prepare_for_ids([f"{RAG_FILE}::test_a"])
+    assert made == []
+    with pytest.raises(RuntimeError, match=x.WORKERS_VAR):
+        plan.check({"rag"})
+
+
+def test_the_rag_group_does_not_tie_its_files_to_one_worker_since_each_worker_has_its_own():
+    plan, _, _ = _plan(role="controller", env={x.RUN_ID_VAR: "AB12", "IVG_NAMESPACE": "IVG470W1", x.WORKERS_VAR: "2"})
+    assert plan.scheduling_groups(REPO / RAG_FILE) == set()
+    solo, _, _ = _plan(role="solo")
+    assert solo.scheduling_groups(REPO / RAG_FILE) == {"rag"}
+
+
+def test_solo_still_makes_one_rag_namespace_of_its_own():
+    plan, made, _ = _plan(role="solo")
+    plan.prepare({"rag"})
+    assert made == [("rag", plan.names()["rag"])]
+
+
 def test_ids_outside_the_e2e_directory_need_no_namespace():
     plan, made, _ = _plan(role="controller", env={x.RUN_ID_VAR: "AB12", "IVG_NAMESPACE": "IVG470W1"})
     plan.prepare_for_ids(["tests/unit/test_whatever.py::test_a"])
