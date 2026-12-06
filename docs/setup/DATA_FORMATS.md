@@ -103,6 +103,12 @@ whole node all answer the list `['ERBB1', 'HER1']`. A string that spells a JSON 
 For millions of rows, `engine.bulk_load_session()` disables and rebuilds the indexes once for the whole load instead
 of once per batch (see its entry in the API Reference).
 
+`iris_vector_graph.bulk_loader.BulkLoader(conn, graph=...).load_edges(edges)` writes `(source, predicate, target,
+qualifiers)` tuples with `INSERT %NOINDEX %NOCHECK`; call `rebuild_all_indices()` after the load. An edge whose
+triple the loader's graph already holds is skipped, and so is a repeat of one earlier in the same call, whatever
+`skip_existing` says (4.9.0; `skip_existing=False` used to write a second row for a held triple). The returned
+`skipped` counts them.
+
 ---
 
 ## 3. NDJSON

@@ -394,10 +394,18 @@ class BulkLoader:
             use_noindex: If True, use %NOINDEX %NOCHECK (faster but needs index rebuild).
                          Default True — 450x faster than plain INSERT at scale.
                          Call rebuild_all_indices() after loading.
-            skip_existing: If True, filter out edges already in DB (avoids UNIQUE violations).
+            skip_existing: Kept for compatibility; it no longer changes what is written (4.9.0). An edge
+                         whose (source, predicate, target) the loader's graph already holds is skipped on
+                         every path, and so is a repeat of one earlier in the same call: outside multigraph
+                         mode a triple has one row, and the ``%NOCHECK`` insert would otherwise write a second
+                         one the unique key cannot tell from the first. The held triples are read once per
+                         call from the table's data (rows of an earlier ``%NOINDEX`` load included), which
+                         costs about a quarter more on a 100,000-edge load into a graph of 200,000.
 
         Returns:
-            Dict with counts: edges, errors, elapsed_s
+            Dict with counts: ``edges`` (rows written), ``skipped`` (edges not written: held by the graph,
+            repeated in the call, or refused by the unique key), ``endpoints_registered``, ``elapsed_s``,
+            ``noindex``.
         """
         self._refuse_in_caller_transaction("BulkLoader.load_edges()")
         _check_rows("load_edges", edges, 4, "(source_id, predicate, target_id, qualifiers_dict)")
@@ -414,7 +422,7 @@ class BulkLoader:
                 check_width("BulkLoader.load_edges", "node id", end, NODE_ID_WIDTH, f"edge {i} ")
         cursor = self.conn.cursor()
         t0 = time.time()
-        n_edges = 0
+        n_edges = n_skipped = 0
         n_endpoints = 0
         _failed = False
         try:
@@ -429,16 +437,17 @@ class BulkLoader:
             if len(deduped) < len(edges):
                 logger.info(f"Deduped {len(edges):,} -> {len(deduped):,} edges ({len(edges)-len(deduped):,} duplicates)")
 
-            if skip_existing:
-                cursor.execute(
-                    f"SELECT s, p, o_id FROM {self._table('rdf_edges')} "
-                    f"WHERE {self._graph_predicate()}",
-                    [self.graph],
-                )
-                existing_edges = set((r[0], r[1], r[2]) for r in cursor.fetchall())
-                new_edges = [(s, p, t, q) for s, p, t, q in deduped if (s, p, t) not in existing_edges]
-                logger.info(f"  {len(existing_edges):,} existing edges, {len(new_edges):,} new")
-                deduped = new_edges
+            # 4.9.0 item 11: on every path, skip_existing or not. With %NOCHECK a held triple got a second row at
+            # ekey 0, and on a tuned table the reads through the unique key reached one of the two.
+            cursor.execute(
+                f"SELECT s, p, o_id FROM {self._table('rdf_edges')} "
+                f"WHERE {self._graph_predicate()}",
+                [self.graph],
+            )
+            existing_edges = set((r[0], r[1], r[2]) for r in cursor.fetchall())
+            new_edges = [(s, p, t, q) for s, p, t, q in deduped if (s, p, t) not in existing_edges]
+            logger.info(f"  {len(existing_edges):,} existing edges, {len(new_edges):,} new")
+            deduped = new_edges
 
             logger.info(f"Loading {len(deduped):,} edges (noindex={use_noindex})...")
 
@@ -461,6 +470,8 @@ class BulkLoader:
             )
 
             n_edges = self._executemany_batched(cursor, sql, edge_params, "Edges")
+            n_skipped = (len(edges) - len(deduped)) + self._skipped
+            self._skipped = n_skipped
         except Exception:
             _failed = True
             raise
@@ -475,6 +486,7 @@ class BulkLoader:
         elapsed = time.time() - t0
         stats = {
             "edges": n_edges,
+            "skipped": n_skipped,
             "endpoints_registered": n_endpoints,
             "elapsed_s": round(elapsed, 1),
             "noindex": use_noindex,

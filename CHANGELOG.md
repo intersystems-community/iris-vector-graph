@@ -78,6 +78,16 @@
   the route's HNSW index, as the unfiltered one does; a short `node_ids` is read through the route's unique key and
   scored exactly. Found by a LlamaIndex property graph store built on IVG.
 
+**Changed: `BulkLoader.load_edges` skips a triple its graph holds, whatever `skip_existing` says**
+
+- **`skip_existing=False` no longer writes a second row for a held triple.** It skipped the read of the graph's
+  triples, and with the default `use_noindex=True` its `%NOCHECK` insert then wrote a second row at ekey 0, which the
+  unique key cannot tell from the first: on a tuned table an SQL `DELETE`, `delete_edge` and Cypher `DELETE r` each
+  left one of the two rows behind. Every call now reads the held triples (from the table's data, so an earlier
+  `%NOINDEX` load's rows count before the rebuild) and skips them, as it skips a repeat inside the call. The returned
+  stats gain `skipped`: the edges not written, held, repeated or refused by the unique key. The read costs about a
+  quarter more on a 100,000-edge load into a graph of 200,000 (0.9 s to 1.1–1.2 s). 4.9.0 plan item 11.
+
 **Fixed**
 
 - **The BM25 tokenizer makes no failing call.** `Graph.KG.BM25Index.Tokenize` first called

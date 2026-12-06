@@ -159,7 +159,8 @@ class TestEdgeEndpointsAreRegistered:
         loader, conn, cursor = _make_loader(batch_size=100)
         statements = []
         cursor.executemany = lambda sql, batch: statements.append(sql)
-        cursor.fetchall.return_value = [("A",), ("B",)]
+        # the held-triple read first (none held), then the endpoints already present (4.9.0: every path reads both)
+        cursor.fetchall.side_effect = [[], [("A",), ("B",)]]
 
         loader.load_edges(
             [("A", "KNOWS", "B", None)], use_noindex=False, skip_existing=False
@@ -196,7 +197,8 @@ class TestLoadEdgesPropagates:
 
     def test_a_rejected_edge_batch_raises_and_rolls_back(self):
         loader, conn, cursor = _make_loader(batch_size=100)
-        cursor.fetchall.return_value = [("A",), ("B",)]
+        # the held-triple read first (none held), then the endpoints already present (4.9.0: every path reads both)
+        cursor.fetchall.side_effect = [[], [("A",), ("B",)]]
         cursor.executemany = MagicMock(
             side_effect=Exception("[SQLCODE: <-121>:<FOREIGN KEY>]")
         )
