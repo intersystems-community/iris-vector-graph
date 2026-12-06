@@ -11,6 +11,7 @@ from iris_vector_graph._engine.temporal_only_warning import warn_empty_bfs
 from iris_vector_graph import algo_cache, arno_readers
 # Where an id falls among IRIS subscripts; the ObjectScript tiers break a tie in ``^||rank(-score, id)`` this way.
 from iris_vector_graph._collation import rank_key as _rank_key
+from iris_vector_graph._iris_json import loads_iris_json
 from iris_vector_graph._collation import collation_key
 from iris_vector_graph._write_txn import is_duplicate, write_txn
 from iris_vector_graph.errors import GraphWriteError, PowerIterationFailedConvergence
@@ -84,10 +85,6 @@ def _log_cache_store_failure(exc: BaseException) -> None:
                         "the answers are unaffected", exc)
         return
     logger.warning("Algorithm cache store failed (%s); the answer is unaffected", exc)
-
-
-def _fix_iris_json(raw3: str) -> str:
-    return _re_global.sub(r"(?<=[:\[,])(\.\d)", r"0\1", raw3)
 
 
 #: Sources the server's Brandes takes when the caller names no sample size
@@ -2987,8 +2984,9 @@ class IRISGraphStore:
         graph: Optional[str] = None,
     ) -> IVGResult:
         # A failed call raises (4.6.0; it answered 0.0, logged at WARNING). GetAggregate answers "" for an empty
-        # window's min, max or avg and for an unknown metric: that is 0.0, as get_temporal_aggregate documents.
-        val = str(self._call_classmethod(
+        # window's min, max or avg and for an unknown metric: that is 0.0, as get_temporal_aggregate documents. The
+        # Native API can hand that "" back as None, which str() made "None" and float() refused (4.9.0).
+        val = self._call_classmethod(
             "Graph.KG.TemporalIndex",
             "GetAggregate",
             validate_graph_name(graph),
@@ -2997,8 +2995,9 @@ class IRISGraphStore:
             metric,
             str(ts_start),
             str(ts_end),
-        ))
-        return IVGResult(columns=["value"], rows=[[float(val) if val else 0.0]])
+        )
+        text = "" if val is None else str(val)
+        return IVGResult(columns=["value"], rows=[[float(text) if text else 0.0]])
 
     # ── Lifecycle ─────────────────────────────────────────────────────────────
 
@@ -3241,8 +3240,6 @@ class IRISGraphStore:
         top_k: int,
     ) -> IVGResult:
         try:
-            import json as _json
-
             import iris as _iris
 
             if self._named_graph_with_edges() is not None:
@@ -3262,7 +3259,7 @@ class IRISGraphStore:
             )
             if raw.startswith("OK:"):
                 rows = _ranked(
-                    [(r.get("id", ""), float(r.get("score", 0.0))) for r in _json.loads(_fix_iris_json(raw[3:]))],
+                    [(r.get("id", ""), float(r.get("score", 0.0))) for r in loads_iris_json(raw[3:])],
                     top_k,
                 )
                 return IVGResult(columns=["id", "score"], rows=rows)

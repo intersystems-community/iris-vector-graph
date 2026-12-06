@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional, Sequence, Tuple, Union
 
 from iris_vector_graph.constants import DEFAULT_GRAPH, ROUTE_TABLE_PREFIX
+from iris_vector_graph._iris_json import loads_iris_json
 from iris_vector_graph.index_protocol import Index
 from iris_vector_graph.result import IVGResult
 from iris_vector_graph.routing import graph_scope_predicate
@@ -1918,12 +1919,7 @@ class VectorMixin:
             or not 0.0 <= float(max_df_fraction) <= 1.0
         ):
             raise ValueError(f"max_df_fraction must be a number from 0 to 1, got {max_df_fraction!r}")
-        import re as _re
-
-        def _parse(raw):
-            raw = _re.sub(r'(?<=[:\[,])(\.\d)', r'0\1', str(raw))
-            return json.loads(raw)
-
+        _parse = loads_iris_json
         iris_obj = self._iris_obj()
         if report:
             answer = _parse(
