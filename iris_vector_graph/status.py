@@ -71,6 +71,9 @@ class IndexInventory:
     # 4.7.2: the optional indexes (GraphSchema.OPTIONAL_INDEXES, none of them read by IVG's own queries) this namespace
     # does not hold, e.g. idx_edges_confidence on IRIS 2026.3, which refuses it; setup says so at INFO
     optional_not_built: List[str] = field(default_factory=list)
+    # 4.9.0: whether the namespace holds the iFind index on property values (idx_props_val_ifind), which setup builds
+    # only when asked (initialize_schema(property_text_index=True)) and never drops; None when the catalog read failed
+    property_text_index: Optional[bool] = None
 
 
 @dataclass
@@ -301,7 +304,15 @@ class EngineStatus:
             lines.append(f"  BM25:  {bm25_names}")
 
         for name in self.indexes.optional_not_built:
+            if name == "idx_props_val_ifind" and self.indexes.property_text_index is False:
+                continue  # said on its own line below
             lines.append(f"Optional index:  {name} (optional, not built)")
+        if self.indexes.property_text_index is True:
+            lines.append("Property text:   idx_props_val_ifind on")
+        elif self.indexes.property_text_index is False:
+            lines.append(
+                "Property text:   idx_props_val_ifind off (initialize_schema(property_text_index=True) builds it)"
+            )
 
         if not self.adjacency.kg_predicates_consistent and self.adjacency.kg_populated:
             lines.append(

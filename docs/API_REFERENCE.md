@@ -259,6 +259,9 @@ def initialize_schema(
     auto_deploy_objectscript: bool = True,
     dry_run: bool = False,
     rewidth: bool = False,
+    graph: Optional[str] = None,
+    *,
+    property_text_index: bool = False,
 ) -> dict
 ```
 
@@ -820,7 +823,7 @@ def bm25_build(
 ) -> dict
 ```
 
-Build a BM25 index over one graph's nodes (FR-009). Each node's document is the text of its `text_props` properties, lower-cased and split into terms by IRIS's English analyzer (`%iFind.Utils.Analyze`: it breaks at punctuation, so `don't` is `don` and `t`, and keeps accents), with 77 English stopwords ("a", "and", "at", "for", "the" ...; `Graph.KG.BM25Index.InitStopwords`) left out of documents and queries alike, so they count in neither `avgdl` nor a score (4.6.0 R225). A document scores, for each query term (counted each time the query repeats it), `idf * tf * (k1 + 1) / (tf + k1 * (1 - b + b * len / avgdl))` with `idf = ln(1 + (N - n + 0.5) / (n + 0.5))` (`N` documents, `n` holding the term); `k1` (1.5) and `b` (0.75) are the BM25 parameters. Writes the index (replacing one of the same name), records it in this engine as type `bm25` for `graph`, and returns `{"indexed", "avgdl", "vocab_size", "graph"}`.
+Build a BM25 index over one graph's nodes (FR-009). Each node's document is the text of its `text_props` properties, lower-cased and split into terms at every character that is not a letter or a digit (`Graph.KG.BM25Index.Tokenize`: it breaks at punctuation, so `don't` is `don` and `t`, and keeps accents), with 77 English stopwords ("a", "and", "at", "for", "the" ...; `Graph.KG.BM25Index.InitStopwords`) left out of documents and queries alike, so they count in neither `avgdl` nor a score (4.6.0 R225). A document scores, for each query term (counted each time the query repeats it), `idf * tf * (k1 + 1) / (tf + k1 * (1 - b + b * len / avgdl))` with `idf = ln(1 + (N - n + 0.5) / (n + 0.5))` (`N` documents, `n` holding the term); `k1` (1.5) and `b` (0.75) are the BM25 parameters. Writes the index (replacing one of the same name), records it in this engine as type `bm25` for `graph`, and returns `{"indexed", "avgdl", "vocab_size", "graph"}`.
 
 #### `bm25_delete`
 
@@ -2749,7 +2752,7 @@ Turn multigraph mode on or off for one graph (spec 234).
 def status(internals: bool = False) -> 'EngineStatus'
 ```
 
-What the namespace holds and what answers this engine's calls. Its row counts (`tables`, the report's `Graph:` line) are every graph's together; `node_count()` and `edge_count()` count one graph. Never refused by the first-access check (spec 262): on a namespace that refuses this engine it reports the namespace's IVG Schema (`None` with no record), the legacy-object count and the refusal, and probes nothing else. `indexes.optional_not_built` (4.7.2) lists the optional indexes this namespace does not hold, such as `idx_edges_confidence` on IRIS 2026.3, which refuses it; IVG's own queries do not read them, and setup logs each at INFO.
+What the namespace holds and what answers this engine's calls. Its row counts (`tables`, the report's `Graph:` line) are every graph's together; `node_count()` and `edge_count()` count one graph. Never refused by the first-access check (spec 262): on a namespace that refuses this engine it reports the namespace's IVG Schema (`None` with no record), the legacy-object count and the refusal, and probes nothing else. `indexes.optional_not_built` (4.7.2) lists the optional indexes this namespace does not hold, such as `idx_edges_confidence` on IRIS 2026.3, which refuses it; IVG's own queries do not read them, and setup logs each at INFO. `indexes.property_text_index` (4.9.0) says whether it holds the iFind index on property values (`idx_props_val_ifind`), which setup builds only when asked (`initialize_schema(property_text_index=True)`); None when the catalog could not be read.
 
 #### `verify_graph`
 

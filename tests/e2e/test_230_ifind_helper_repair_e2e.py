@@ -183,6 +183,9 @@ def searchable_rows(iris_connection):
     """
     _require_iris(iris_connection)
     _wipe(iris_connection)
+    # 4.9.0: setup builds idx_props_val_ifind only when asked (property_text_index=True); built here when the
+    # namespace lacks it, and dropped again at the end
+    built_props_index = _ensure_props_index(iris_connection)
 
     _exec(
         iris_connection,
@@ -207,7 +210,29 @@ def searchable_rows(iris_connection):
     yield iris_connection
 
     _wipe(iris_connection)
+    if built_props_index:
+        _exec(iris_connection, f"DROP INDEX {PROPS_OWNER_INDEX} ON Graph_KG.rdf_props")
     _reinstall_procedures(iris_connection)
+
+
+def _ensure_props_index(conn) -> bool:
+    """Create idx_props_val_ifind when the namespace has none; True when it was created here."""
+    from iris_vector_graph.schema import GraphSchema
+
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            "SELECT COUNT(*) FROM INFORMATION_SCHEMA.INDEXES WHERE TABLE_SCHEMA = 'Graph_KG' "
+            "AND TABLE_NAME = 'rdf_props' AND INDEX_NAME = ?",
+            [PROPS_OWNER_INDEX],
+        )
+        present = int(cursor.fetchone()[0]) > 0
+    finally:
+        cursor.close()
+    if present:
+        return False
+    _exec(conn, GraphSchema.PROPERTY_TEXT_INDEX_DDL)
+    return True
 
 
 def _reinstall_procedures(conn):

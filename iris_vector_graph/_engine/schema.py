@@ -2183,6 +2183,7 @@ class SchemaMixin:
     def initialize_schema(
         self, auto_deploy_objectscript: bool = True, dry_run: bool = False, rewidth: bool = False,
         graph: Optional[str] = None,
+        *, property_text_index: bool = False,
     ) -> dict:
         """Create IVG's tables, functions and classes in the IVG Schema and return a status dict.
 
@@ -2250,6 +2251,13 @@ class SchemaMixin:
         is never re-declared: with ``rewidth=True`` it raises too, and without it setup leaves it and lists it in
         ``needs_manual_migration``, as before. The dry run lists an empty column at another width in
         ``embedding_dimension["needs_rewidth"]`` (in ``alter`` with ``rewidth=True``).
+
+        4.9.0: ``property_text_index=True`` builds the iFind index on property values (``idx_props_val_ifind`` on
+        ``rdf_props.val``), which a caller's own ``%FIND search_index(idx_props_val_ifind, ...)`` reads; no IVG query
+        does. Without it setup creates no such index, so a new namespace has none and one where it was dropped stays
+        without it, and a namespace that has it keeps it: setup never drops it. The index files every property row a
+        write adds, and costs ``bulk_ingest_edges`` about 60 us an edge (each new endpoint's ``id`` row).
+        ``status().indexes.property_text_index`` says whether the namespace has it.
         """
         from iris_vector_graph._write_txn import refuse_in_caller_transaction
 
@@ -2262,7 +2270,8 @@ class SchemaMixin:
                 "setup commits as it goes (which would commit the caller's work) and compiles classes, which no "
                 "rollback takes back",
             )
-            status = self._record_and_initialize(auto_deploy_objectscript, dry_run, rewidth, graph=graph)
+            status = self._record_and_initialize(auto_deploy_objectscript, dry_run, rewidth, graph=graph,
+                                                 property_text_index=property_text_index)
         if not dry_run:
             self._schema_check_passed()
         return status
@@ -2303,7 +2312,8 @@ class SchemaMixin:
             cur.close()
 
     def _record_and_initialize(self, auto_deploy_objectscript: bool, dry_run: bool, rewidth: bool = False,
-                               graph: Optional[str] = None) -> dict:
+                               graph: Optional[str] = None, *,
+                               property_text_index: bool = False) -> dict:
         """The record transitions of data-model.md, then setup (``_initialize_schema``) unless ``dry_run``. ``graph``:
         the named graph whose tables the engine's width is checked against (4.9.0)."""
         # A named graph's width is its routes' (4.9.0); the default graph's is the default vector tables'
@@ -2401,7 +2411,8 @@ class SchemaMixin:
         conn = self.conn
         self.conn = in_schema(conn, schema)
         try:
-            status = self._initialize_schema(auto_deploy_objectscript, rewidth=rewidth, kept_width=kept, graph=graph)
+            status = self._initialize_schema(auto_deploy_objectscript, rewidth=rewidth, kept_width=kept, graph=graph,
+                                             property_text_index=property_text_index)
         finally:
             self.conn = conn
         status["graph_width"] = None
@@ -2621,6 +2632,7 @@ class SchemaMixin:
     def _initialize_schema(
         self, auto_deploy_objectscript: bool = True, rewidth: bool = False, kept_width: Optional[int] = None,
         graph: Optional[str] = None,
+        *, property_text_index: bool = False,
     ) -> dict:
         """
         Create the base schema tables in IRIS.
@@ -2731,7 +2743,7 @@ class SchemaMixin:
         # 4.7.2: every index it could not create comes back named, with the server's reason; each is reported once per
         # run (ensure_indexes lists an index once, though the base DDL above and it both asked for it)
         skipped_indexes: List[Dict[str, str]] = []
-        GraphSchema.ensure_indexes(cursor, skipped=skipped_indexes)
+        GraphSchema.ensure_indexes(cursor, skipped=skipped_indexes, property_text_index=property_text_index)
         skipped_indexes = self._skipped_indexes_in_schema(skipped_indexes)
         for entry in skipped_indexes:
             # an optional index no IVG query reads is INFO; one IVG's queries rely on is a WARNING

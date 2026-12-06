@@ -166,9 +166,10 @@ class TestBulkIngestEdges:
             500 ... 8255    2000 ... 8675   10000 ... 9246
             the same without the iFind index: 13983, 14163, 12584, 14195, 15439, 16119
 
-        The floor is 5K since 4.8.0: the iFind index is what costs, and setup builds it. Whether new namespaces
-        skip it is in the 4.9.0 plan. tests/e2e/test_480_bulk_ingest_endpoint_id_cost_e2e.py checks that a row of a
-        second load costs no more than one of the first.
+        4.9.0: setup builds the iFind index only for `initialize_schema(property_text_index=True)`, so the floor is
+        10K again in a namespace without it, and 5K (4.8.0's) in one that has it (a namespace 4.8.0 set up, or one
+        that asked for it). tests/e2e/test_480_bulk_ingest_endpoint_id_cost_e2e.py checks that a row of a second load
+        costs no more than one of the first.
         """
         from iris_vector_graph.schema import _call_classmethod_large
         import iris as iris_mod
@@ -184,7 +185,19 @@ class TestBulkIngestEdges:
             # the ingest above ran and must not fail; a wall-clock bound means nothing on a host shared with the other
             # shards' containers (5375 e/s in the 2026-11-07 sharded gate); the speed gate measures performance
             pytest.skip(f"throughput bound not checked under the parallel gate (IVG_GATE_PARALLEL=1; {rate:.0f} e/s)")
-        assert rate > 5000, f"BulkIngestEdges throughput {rate:.0f} e/s — expected >5K e/s"
+        cur = engine.conn.cursor()
+        cur.execute(
+            "SELECT COUNT(*) FROM INFORMATION_SCHEMA.INDEXES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'rdf_props' "
+            "AND INDEX_NAME = 'idx_props_val_ifind'", [engine._ivg_schema],
+        )
+        indexed = int(cur.fetchone()[0]) > 0
+        cur.close()
+        floor = 5000 if indexed else 10000
+        print(f"BulkIngestEdgesSQL: {rate:.0f} e/s, {'with' if indexed else 'without'} idx_props_val_ifind")
+        assert rate > floor, (
+            f"BulkIngestEdges throughput {rate:.0f} e/s — expected >{floor} e/s "
+            f"({'with' if indexed else 'without'} idx_props_val_ifind)"
+        )
 
 
 class TestTemporalIngest:

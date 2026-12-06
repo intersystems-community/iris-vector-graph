@@ -53,37 +53,28 @@ ClassMethod InitStopwords() [ Private ]
 // Tokenize — private helper used by Build, Search, Insert, Delete
 // ================================================================
 
-ClassMethod Tokenize(text As %String) As %List [ Private ]
+/// pText lower-cased and split into terms: each run of letters and digits (?1AN) is a term, and every
+/// other character ends one, so "state-of-the-art" is state, of, the, art and "3.14" is 3 and 14. The
+/// stopwords of InitStopwords are left out. Build, Search, Insert and Delete all tokenize here, so an
+/// index and its queries split text the same way; a change of tokens changes the scores of an index
+/// rebuilt afterwards. 4.9.0: no %iFind call comes first (it called %iFind.Utils.Analyze, which IRIS
+/// does not have, so every call threw inside a Try and fell back to this loop).
+ClassMethod Tokenize(pText As %String) As %List [ Private ]
 {
     Do ..InitStopwords()
-    Set lower = $ZCONVERT(text, "L")
-    // Try iFind tokenizer first (better punctuation handling, base IRIS)
-    Set raw = ""
-    Try {
-        Set raw = ##class(%iFind.Utils).Analyze(lower, "en", 1)
-    } Catch {}
-    If raw = "" {
-        // Fallback: iterate chars, accumulate alphanumeric runs
-        Set tok = ""
-        For i = 1:1:$LENGTH(lower) {
-            Set c = $EXTRACT(lower, i)
-            If c?1AN {
-                Set tok = tok_c
-            } ElseIf tok '= "" {
-                Set raw = raw_$LISTBUILD(tok)
-                Set tok = ""
-            }
+    Set tLower = $ZCONVERT(pText, "L")
+    Set tResult = "", tTok = ""
+    For tI = 1:1:$LENGTH(tLower) {
+        Set tChar = $EXTRACT(tLower, tI)
+        If tChar?1AN {
+            Set tTok = tTok _ tChar
+        } ElseIf tTok '= "" {
+            If '$Data(^BM25Idx("__stop__", tTok)) Set tResult = tResult _ $LISTBUILD(tTok)
+            Set tTok = ""
         }
-        If tok '= "" Set raw = raw_$LISTBUILD(tok)
     }
-    // Filter stopwords
-    Set result = "", tIdx = 0
-    While $LISTNEXT(raw, tIdx, tok) {
-        If tok = "" Continue
-        If $Data(^BM25Idx("__stop__", tok)) Continue
-        Set result = result_$LISTBUILD(tok)
-    }
-    Return result
+    If (tTok '= "") && '$Data(^BM25Idx("__stop__", tTok)) Set tResult = tResult _ $LISTBUILD(tTok)
+    Return tResult
 }
 
 // ================================================================

@@ -91,7 +91,8 @@ def _quietly_indexes(cursor) -> None:
     with contextlib.suppress(Exception), mock.patch.object(
         GraphSchema, "_spo_constraint_status", staticmethod(lambda cursor: {})
     ):
-        GraphSchema.ensure_indexes(cursor)
+        # property_text_index: 3.2.0's setup built idx_props_val_ifind in every namespace (4.9.0 asks for it)
+        GraphSchema.ensure_indexes(cursor, property_text_index=True)
 
 
 def _step(cursor, sql, log, params=None) -> None:

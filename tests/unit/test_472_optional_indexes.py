@@ -76,7 +76,8 @@ def test_an_optional_index_that_cannot_be_created_logs_info_not_warning(caplog):
 @pytest.mark.parametrize("name", ["idx_props_val_ifind", "idx_docs_text_ifind"])
 def test_the_ifind_indexes_are_optional_too(caplog, name):
     with caplog.at_level(logging.INFO, logger="iris_vector_graph"):
-        _, status = _run_setup(_Refusing({name: IFIND_ERROR}))
+        # 4.9.0: idx_props_val_ifind is built only when asked
+        _, status = _run_setup(_Refusing({name: IFIND_ERROR}), property_text_index=True)
     mine = _records(caplog, name)
     assert [r.levelname for r in mine] == ["INFO"]
     assert "iFind.Index.Basic not available" in mine[0].getMessage()

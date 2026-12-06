@@ -198,7 +198,7 @@ class TestEnsureIndexes:
                 raise Exception("JSON indexing not supported")
         cur = MagicMock()
         cur.execute.side_effect = side_effect
-        status = GraphSchema.ensure_indexes(cur)
+        status = GraphSchema.ensure_indexes(cur, property_text_index=True)  # 4.9.0: only when asked
         assert status.get("idx_props_val_ifind") is False
 
 
