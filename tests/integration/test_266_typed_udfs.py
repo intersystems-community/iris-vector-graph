@@ -19,7 +19,7 @@ from iris_vector_graph.schema import GraphSchema
 
 pytestmark = pytest.mark.requires_database
 
-NEW_FUNCTIONS = ("Prop_SetT", "CY_TYPED_T", "CY_PKIND_T", "CY_PROPS_MAP_T", "CY_RPROP_T", "CY_RPROPS_MAP_T", "CY_SORT_T",
+NEW_FUNCTIONS = ("Prop_SetT", "CY_TYPED_ID", "CY_SORT_ID", "CY_TYPED_T", "CY_PKIND_T", "CY_PROPS_MAP_T", "CY_RPROP_T", "CY_RPROPS_MAP_T", "CY_SORT_T",
                  "CY_JCMP_T", "CY_QSET_T")
 NUL = "\x00"
 MARK = "\x01"
@@ -412,3 +412,32 @@ def test_prop_set_t_without_a_marker_writes_as_prop_set(world):
     cur.execute('UPDATE Graph_KG.rdf_props SET val = Graph_KG.Prop_SetT(%ID, val, ?, ?) WHERE graph_id = ? AND s = ? '
                 'AND "key" = ?', [31, "", "", a, "i_30"])
     assert _typed_t(world, "", "i_30") == MARK + "N31"
+
+
+# ------------------------------------------------------------------------------------------- CY_TYPED_ID, CY_SORT_ID
+
+
+@pytest.mark.parametrize("graph", ["", "named"])
+def test_typed_id_reads_the_row_as_typed_t_reads_its_columns(world, graph):
+    g = world["named"] if graph == "named" else ""
+    world["cur"].execute('SELECT "key", Graph_KG.CY_TYPED_ID(%ID), Graph_KG.CY_TYPED_T(%EXACT(val), graph_id, s, "key"), '
+                         'Graph_KG.CY_SORT_ID(%ID), Graph_KG.CY_SORT_T(val, Graph_KG.CY_PKIND_T(graph_id, s, "key")) '
+                         "FROM Graph_KG.rdf_props WHERE graph_id = ? AND s = ?", [g, world["a"]])
+    rows = world["cur"].fetchall()
+    assert len(rows) == len([p for p in world["props"] if p[0] == g])
+    for key, by_id, by_cols, sort_id, sort_cols in rows:
+        assert (by_id, sort_id) == (by_cols, sort_cols), key
+
+
+def test_typed_id_answers(world):
+    cur = world["cur"]
+    cur.execute('SELECT "key", Graph_KG.CY_TYPED_ID(%ID) FROM Graph_KG.rdf_props WHERE graph_id = ? AND s = ?',
+                ["", world["a"]])
+    got = dict(cur.fetchall())
+    assert got["s_true"] == MARK + "Strue" and got["b_true"] == "true"
+    assert got["s_nul"] == MARK + "S" + NUL and got["i_30"] == MARK + "N30" and got["f_2_5"] == MARK + "D2.5"
+    assert got["s_empty"] == _typed_old(world, "", "s_empty")
+
+
+def test_typed_id_of_no_row_is_null(world):
+    assert _one(world["cur"], "SELECT Graph_KG.CY_TYPED_ID(NULL)") in (None, "")

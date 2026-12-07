@@ -21,8 +21,10 @@ SHAPES = {
 }
 
 
-def _sql(cypher, on, monkeypatch):
+def _sql(cypher, on, monkeypatch, mode="guard", keys=None):
     monkeypatch.setattr(translator, "TYPED_READS", on)
+    monkeypatch.setattr(translator, "TYPED_READS_MODE", mode)
+    monkeypatch.setattr(translator, "TYPED_KEYS", keys)
     r = translator.translate_to_sql(parse_query(cypher), {})
     return r.sql if isinstance(r.sql, str) else "\n".join(r.sql)
 
@@ -77,3 +79,22 @@ def test_rel_filter_keeps_json_value(monkeypatch):
     on = _sql("MATCH (a:L)-[r:R]->(b) WHERE r.p = 1 RETURN a.id", True, monkeypatch)
     off = _sql("MATCH (a:L)-[r:R]->(b) WHERE r.p = 1 RETURN a.id", False, monkeypatch)
     assert on[on.index("WHERE"):] == off[off.index("WHERE"):]
+
+
+def test_rowid_mode_reads_the_row(monkeypatch):
+    sql = _sql(SHAPES["return"], True, monkeypatch, mode="rowid")
+    for p in ("p2", "p3", "p4"):
+        assert f"Graph_KG.CY_TYPED_ID({p}.%ID) AS" in sql
+    assert "CY_TYPED(" not in sql and "CASE WHEN" not in sql
+    order = _sql(SHAPES["order"], True, monkeypatch, mode="rowid")
+    assert order.endswith("ORDER BY %EXACT(Graph_KG.CY_SORT_ID(p3.%ID)) ASC")
+
+
+def test_rowid_mode_leaves_a_rel_read_guarded(monkeypatch):
+    assert _sql(SHAPES["rel"], True, monkeypatch, mode="rowid") == _sql(SHAPES["rel"], True, monkeypatch)
+
+
+def test_per_key_flag_reads_an_unflagged_key_as_before(monkeypatch):
+    sql = _sql(SHAPES["return"], True, monkeypatch, mode="rowid", keys={"a"})
+    assert "Graph_KG.CY_TYPED_ID(p2.%ID) AS n_a" in sql
+    assert "Graph_KG.CY_TYPED(%EXACT(p3.val)) AS n_b" in sql and "Graph_KG.CY_TYPED(%EXACT(p4.val)) AS n_c" in sql

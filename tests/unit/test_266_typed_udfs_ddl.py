@@ -9,7 +9,7 @@ import pytest
 from iris_vector_graph.schema import GraphSchema
 
 NEW = ("CY_TYPED_T", "CY_PKIND_T", "CY_PROPS_MAP_T", "CY_RPROP_T", "CY_RPROPS_MAP_T", "CY_SORT_T", "CY_JCMP_T", "Prop_SetT",
-       "CY_QSET_T")
+       "CY_QSET_T", "CY_TYPED_ID", "CY_SORT_ID")
 
 
 def _functions():
