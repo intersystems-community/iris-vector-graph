@@ -18,6 +18,9 @@ Parameter TABLE = "Graph_KG.rdf_props";
 /// arguments are %RawString, as SetVal's: the type of the value is what the write is about.
 ClassMethod SetValT(pId As %RawString = "", pOld As %RawString = "", pNew As %RawString = "", pMarker As %RawString = "") As %RawString
 {
+	// a typed write refuses when 4.9.0's classes are not the deployed ones (a 4.8.0 redeploy): SQLCODE -400,
+	// ivg_typed_classes_not_deployed
+	Do ##class(Graph.KG.TypedStore).CheckDeployed()
 	Set tNew = ##class(Graph.KG.PropWrite).SetVal(pId, pOld, pNew)
 	// SQL's '' reaches a function as $Char(0): no marker either way
 	Quit:(pMarker="")||(pMarker=$Char(0))||(pId="") tNew

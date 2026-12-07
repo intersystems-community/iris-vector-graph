@@ -2391,18 +2391,19 @@ CREATE OR REPLACE FUNCTION Graph_KG.Prop_SetT(pid VARCHAR(32), po VARCHAR(64000)
             # failed statement or a rollback takes it back, ^||IVG.Stage at $TLevel 0): each answers its last argument, so it composes inside
             # a SET or a VALUES list. CY_STAGE_PROP_T / CY_STAGE_QUAL_T stage a marker with the row's new bytes for
             # the AFTER UPDATE trigger; CY_SET_PROP_T / CY_SET_QUAL_T set one beside a typed INSERT. A marker or kind
-            # argument of SQL '' ($Char(0)) is none.
+            # argument of SQL '' ($Char(0)) is none. Each refuses first when the typed classes are not deployed
+            # (TypedStore.CheckDeployed).
             """
-CREATE OR REPLACE FUNCTION Graph_KG.CY_STAGE_PROP_T(g VARCHAR(256), s VARCHAR(256), k VARCHAR(128), kd VARCHAR(1), v VARCHAR(64000)) RETURNS VARCHAR(64000) LANGUAGE OBJECTSCRIPT { Do ##class(Graph.KG.TypedStore).StageProp(g, s, k, $Select(kd = $Char(0): "", 1: kd), v) Quit v }
+CREATE OR REPLACE FUNCTION Graph_KG.CY_STAGE_PROP_T(g VARCHAR(256), s VARCHAR(256), k VARCHAR(128), kd VARCHAR(1), v VARCHAR(64000)) RETURNS VARCHAR(64000) LANGUAGE OBJECTSCRIPT { Do ##class(Graph.KG.TypedStore).CheckDeployed() Do ##class(Graph.KG.TypedStore).StageProp(g, s, k, $Select(kd = $Char(0): "", 1: kd), v) Quit v }
 """,
             """
-CREATE OR REPLACE FUNCTION Graph_KG.CY_STAGE_QUAL_T(g VARCHAR(256), s VARCHAR(256), p VARCHAR(128), o VARCHAR(256), ek VARCHAR(32), ov VARCHAR(4000), q VARCHAR(32000)) RETURNS VARCHAR(32000) LANGUAGE OBJECTSCRIPT { Do ##class(Graph.KG.TypedStore).StageQual(g, s, p, o, ek, $Select(ov = $Char(0): "", 1: ov), q) Quit q }
+CREATE OR REPLACE FUNCTION Graph_KG.CY_STAGE_QUAL_T(g VARCHAR(256), s VARCHAR(256), p VARCHAR(128), o VARCHAR(256), ek VARCHAR(32), ov VARCHAR(4000), q VARCHAR(32000)) RETURNS VARCHAR(32000) LANGUAGE OBJECTSCRIPT { Do ##class(Graph.KG.TypedStore).CheckDeployed() Do ##class(Graph.KG.TypedStore).StageQual(g, s, p, o, ek, $Select(ov = $Char(0): "", 1: ov), q) Quit q }
 """,
             """
-CREATE OR REPLACE FUNCTION Graph_KG.CY_SET_PROP_T(g VARCHAR(256), s VARCHAR(256), k VARCHAR(128), kd VARCHAR(1)) RETURNS VARCHAR(1) LANGUAGE OBJECTSCRIPT { Do ##class(Graph.KG.TypedStore).SetProp(g, s, k, $Select(kd = $Char(0): "", 1: kd)) Quit kd }
+CREATE OR REPLACE FUNCTION Graph_KG.CY_SET_PROP_T(g VARCHAR(256), s VARCHAR(256), k VARCHAR(128), kd VARCHAR(1)) RETURNS VARCHAR(1) LANGUAGE OBJECTSCRIPT { Do ##class(Graph.KG.TypedStore).CheckDeployed() Do ##class(Graph.KG.TypedStore).SetProp(g, s, k, $Select(kd = $Char(0): "", 1: kd)) Quit kd }
 """,
             """
-CREATE OR REPLACE FUNCTION Graph_KG.CY_SET_QUAL_T(g VARCHAR(256), s VARCHAR(256), p VARCHAR(128), o VARCHAR(256), ek VARCHAR(32), ov VARCHAR(4000)) RETURNS VARCHAR(4000) LANGUAGE OBJECTSCRIPT { Do ##class(Graph.KG.TypedStore).SetQualJson(g, s, p, o, ek, $Select(ov = $Char(0): "", 1: ov)) Quit ov }
+CREATE OR REPLACE FUNCTION Graph_KG.CY_SET_QUAL_T(g VARCHAR(256), s VARCHAR(256), p VARCHAR(128), o VARCHAR(256), ek VARCHAR(32), ov VARCHAR(4000)) RETURNS VARCHAR(4000) LANGUAGE OBJECTSCRIPT { Do ##class(Graph.KG.TypedStore).CheckDeployed() Do ##class(Graph.KG.TypedStore).SetQualJson(g, s, p, o, ek, $Select(ov = $Char(0): "", 1: ov)) Quit ov }
 """,
             # CY_PROPS_MAP with each value's kind: a value whose text could carry a marker (typed_kinds.node_guard) is
             # looked up, by its own row's graph, and a marked string is its JSON string; '' is "" (CY_PROPS_MAP spells
