@@ -1,7 +1,7 @@
 """Spec 266 SC-005 gate (T018): the read cost of typed storage's guarded reads, spike on against spike off.
 
     IVG_NAMESPACE=IVG470R1 IVG_PORT=31972 python scripts/bench/typed_read_spike.py \
-        [--nodes 100000] [--runs 10] [--warm 2] [--setup] [--shape NAME ...] [--out FILE]
+        [--nodes 100000] [--runs 10] [--warm 2] [--setup] [--shape NAME ...] [--mode guard|rowid] [--key-flag] [--out FILE]
 
 Scratch namespace only (scripts/dev/make_scratch_namespace.py, with this checkout installed). `--setup` empties the
 graph tables and the marker globals, then loads `--nodes` nodes of label L (properties id, a, b, c, p) and as many R
@@ -15,7 +15,9 @@ statements are run alternately (off-on, then on-off) `--runs` times after `--war
 DB-API with every row fetched. The answer is the median of each arm, its spread (min, max, and the interquartile
 range), and on/off - 1; a shape passes when its on median is within 5% of its off median. Prints one JSON document
 and writes it to `--out` when given; the first run of each shape also counts the cells the two arms answer
-differently (the marked values, and no other).
+differently (the marked values, and no other). `--mode` picks the on arm's spelling (translator.TYPED_READS_MODE:
+"guard", a SQL CASE in front of CY_TYPED_T / CY_SORT_T; "rowid", CY_TYPED_ID / CY_SORT_ID of the row's %ID);
+`--key-flag` adds research R2's per-key flag (only keys holding a marker are read typed).
 """
 
 from __future__ import annotations
@@ -148,15 +150,41 @@ def setup(conn, native, nodes: int, seed: int) -> dict:
     return marked
 
 
+#: Set by main: the translator's TYPED_READS_MODE for the "on" arm, and the per-key flag's keys (None: not used).
+ON_MODE = "guard"
+ON_KEYS = None
+
+
+def marked_keys(native) -> set:
+    """The keys that hold any node marker (the per-key flag of research R2, read from ^IVG.PropType itself)."""
+    keys, g = set(), ""
+    while True:
+        g = native.nextSubscript(False, "^IVG.PropType", g)
+        if g is None:
+            break
+        s = ""
+        while True:
+            s = native.nextSubscript(False, "^IVG.PropType", g, s)
+            if s is None:
+                break
+            k = ""
+            while True:
+                k = native.nextSubscript(False, "^IVG.PropType", g, s, k)
+                if k is None:
+                    break
+                keys.add(k)
+    return keys
+
+
 def _translate(cypher: str, on: bool):
     from iris_vector_graph.cypher import translator
     from iris_vector_graph.cypher.parser import parse_query
 
-    translator.TYPED_READS = on
+    translator.TYPED_READS, translator.TYPED_READS_MODE, translator.TYPED_KEYS = on, ON_MODE, ON_KEYS
     try:
         r = translator.translate_to_sql(parse_query(cypher), {})
     finally:
-        translator.TYPED_READS = False
+        translator.TYPED_READS, translator.TYPED_KEYS = False, None
     sql = r.sql if isinstance(r.sql, str) else r.sql[-1]
     params = r.parameters[0] if r.parameters and isinstance(r.parameters[0], list) else list(r.parameters or [])
     return sql, params
@@ -218,18 +246,25 @@ def main(argv=None) -> int:
     ap.add_argument("--seed", type=int, default=266)
     ap.add_argument("--setup", action="store_true")
     ap.add_argument("--shape", action="append", choices=sorted(SHAPES))
+    ap.add_argument("--mode", choices=("guard", "rowid"), default="guard", help="the on arm's TYPED_READS_MODE")
+    ap.add_argument("--key-flag", action="store_true", help="the on arm reads typed only the keys holding a marker")
     ap.add_argument("--out")
     args = ap.parse_args(argv)
+    global ON_MODE, ON_KEYS
     ns = os.environ.get("IVG_NAMESPACE", "")
     if not ns.startswith("IVG470"):
         raise SystemExit("IVG_NAMESPACE must name an IVG470* scratch namespace")
     conn, native = _connect(ns, int(os.environ.get("IVG_PORT", "31972")))
-    doc = {"namespace": ns, "nodes": args.nodes, "runs": args.runs, "warm": args.warm}
+    ON_MODE = args.mode
+    doc = {"namespace": ns, "nodes": args.nodes, "runs": args.runs, "warm": args.warm, "mode": args.mode}
     if args.setup:
         t0 = time.perf_counter()
         doc["marked"] = setup(conn, native, args.nodes, args.seed)
         doc["setup_s"] = round(time.perf_counter() - t0, 1)
         print(f"setup {doc['setup_s']}s marked {doc['marked']}", file=sys.stderr, flush=True)
+    if args.key_flag:
+        ON_KEYS = marked_keys(native)
+        doc["key_flag"] = sorted(ON_KEYS)
     doc["shapes"] = measure(conn, args.runs, args.warm, args.shape or list(SHAPES))
     doc["pass"] = all(v["pass"] for v in doc["shapes"].values())
     text = json.dumps(doc, indent=1, default=str)
