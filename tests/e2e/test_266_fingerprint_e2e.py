@@ -9,12 +9,14 @@ typed write (contracts/storage.md "Error"; data-model.md "State"):
 1. the namespace is built by the released 4.8.0 wheel (tests/e2e/helpers/legacy_480.py) and holds the fixture;
 2. 4.9.0's ``initialize_schema()`` turns typed storage on and records its fingerprint;
 3. the 4.8.0 wheel's ``initialize_schema()`` runs again and swaps the classes;
-4. ``TypedStore.CheckDeployed()`` and a typed ``SetProp`` raise ``ivg_typed_classes_not_deployed``, a 4.9.0 typed write
-   from Python raises ``IVGSchemaError`` with that text, and no marker is written;
-5. 4.9.0's ``initialize_schema()`` redeploys, and the same typed write then sets its marker.
+4. ``TypedStore.Deployed()`` answers 0 and ``CheckDeployed()`` raises ``ivg_typed_classes_not_deployed``; a 4.9.0 typed
+   write, from Python or from Cypher, raises ``IVGSchemaError`` with that text and writes no marker;
+5. 4.9.0's ``initialize_schema()`` redeploys: ``Deployed()`` answers 1, and ``SetProp`` (the marker primitive, which
+   leaves the check to the writer calling it) sets its marker.
 
 Until the typed classes land (T013, T014) the file is a strict xfail that only :class:`TypedStorageMissing` satisfies,
-so a setup error still fails it.
+so a setup error still fails it. With t266-store's classes and setup step (checked against that tree), all six pass:
+the engine refuses a typed write after the swap.
 
     IVG_NS_IVG470TFP=IVG470T2 pytest tests/e2e/test_266_fingerprint_e2e.py
 """
@@ -124,30 +126,16 @@ def test_the_4_8_0_setup_swaps_the_classes_and_leaves_typed_state(swapped):
 def test_check_deployed_refuses_after_the_swap(swapped):
     conn, _ = swapped
     _require_typed(conn)
+    nat = _native(conn)
+    assert str(nat.classMethodValue("Graph.KG.TypedStore", "Deployed")) == "0"
     try:
-        _native(conn).classMethodValue("Graph.KG.TypedStore", "CheckDeployed")
+        nat.classMethodVoid("Graph.KG.TypedStore", "CheckDeployed")
     except Exception as ex:  # the Native API raises the server's exception as RuntimeError
         assert ERROR in str(ex), str(ex)
         return
     raise SwapNotRefused("CheckDeployed() passed with 4.8.0's classes deployed")
 
 
-def test_a_typed_set_prop_writes_no_marker_after_the_swap(swapped):
-    conn, _ = swapped
-    _require_typed(conn)
-    nat = _native(conn)
-    try:
-        nat.classMethodValue("Graph.KG.TypedStore", "SetProp", "", "t266fp_swap", "p", "S")
-    except Exception as ex:
-        assert ERROR in str(ex), str(ex)
-    else:
-        raise SwapNotRefused("SetProp wrote with 4.8.0's classes deployed")
-    assert not nat.isDefined("^IVG.PropType", DEFAULT_GRAPH, "t266fp_swap", "p")
-
-
-# with the typed classes in, this case still waits for the Python writers (T024); without them the module's mark applies
-@pytest.mark.xfail(TYPED_CLASS.is_file(), strict=True, raises=SwapNotRefused,
-                   reason="the Python writers check the fingerprint once they write markers (T024)")
 def test_a_python_typed_write_raises_ivg_schema_error_after_the_swap(swapped):
     from iris_vector_graph import IVGSchemaError
 
@@ -162,6 +150,21 @@ def test_a_python_typed_write_raises_ivg_schema_error_after_the_swap(swapped):
     assert not _native(conn).isDefined("^IVG.PropType", DEFAULT_GRAPH, "t266fp_py", "p")
 
 
+def test_a_cypher_typed_write_raises_after_the_swap(swapped):
+    from iris_vector_graph import IVGSchemaError
+
+    conn, _ = swapped
+    _require_typed(conn)
+    try:  # the engine may refuse at connect (T012c) or at the write
+        res = _engine(conn).execute_cypher("CREATE (:T266FP {id: 't266fp_cy', p: 'true'})")
+    except IVGSchemaError as ex:
+        assert ERROR in str(ex), str(ex)
+        return
+    if not res.error:
+        raise SwapNotRefused("CREATE of the string 'true' ran with 4.8.0's classes deployed")
+    assert ERROR in str(res.error), res.error
+
+
 def test_4_9_0_setup_redeploys_and_the_typed_write_lands(swapped):
     # runs last in the file: it undoes the swap the tests above read
     conn, _ = swapped
@@ -170,6 +173,7 @@ def test_4_9_0_setup_redeploys_and_the_typed_write_lands(swapped):
     state = _typed_state(conn)
     assert state["typed"] == state["deployed"]
     nat = _native(conn)
-    nat.classMethodValue("Graph.KG.TypedStore", "CheckDeployed")
+    assert str(nat.classMethodValue("Graph.KG.TypedStore", "Deployed")) == "1"
+    nat.classMethodVoid("Graph.KG.TypedStore", "CheckDeployed")  # does not raise
     nat.classMethodValue("Graph.KG.TypedStore", "SetProp", "", "t266fp_swap", "p", "S")
     assert nat.get("^IVG.PropType", DEFAULT_GRAPH, "t266fp_swap", "p") == "S"
