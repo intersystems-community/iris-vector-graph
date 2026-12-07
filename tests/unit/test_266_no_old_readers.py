@@ -4,7 +4,9 @@ reader reads a stored property or qualifier leaf except behind the read guard, a
 The translator reads a stored value through a typed twin behind the guard of ``iris_vector_graph.typed_kinds`` and
 through the 4.8.0 function otherwise (data-model.md "The read guard")::
 
-    CASE WHEN <typed_kinds.node_guard_sql("p2.val")> THEN CY_TYPED_T(...) ELSE CY_TYPED(%EXACT(p2.val)) END
+    CASE WHEN <typed_kinds.rel_guard_sql("e2.qualifiers", "p")> THEN CY_RPROP_T(...) ELSE CY_REL_PROP(...) END
+
+or through a twin alone (``CY_TYPED_ID(p2.%ID)``, ``CY_SORT_ID(p2.%ID)``, ``CY_PROPS_MAP_T``), with no guard.
 
 Any other call of a 4.8.0 reader (the contract's "twin" column) over a stored leaf is a typed read that a 4.8.0 body
 answers. The queries translated are every openCypher TCK query (when vendor/opencypher is checked out), the Cypher
@@ -134,7 +136,9 @@ def _guards(column: str, key: Optional[str]) -> List[str]:
     if column.endswith("qualifiers"):
         g = tk.rel_guard_sql(column, key) if key else None
         return [g] if g else []
-    return [tk.node_guard_sql(column)]
+    # a node leaf has no guard when the translator reads every row through its twin (CY_TYPED_ID, CY_SORT_ID)
+    node_guard = getattr(tk, "node_guard_sql", None)
+    return [node_guard(column)] if node_guard else []
 
 
 def _guarded(sql: str, start: int, column: str, key: Optional[str]) -> bool:
@@ -393,6 +397,8 @@ def _fake_guards(monkeypatch):
     ("SELECT Graph_KG.CY_PROPS_MAP(n0.node_id, 'Graph_KG.rdf_props', n0.graph_id)", ["CY_PROPS_MAP"]),
     ("SELECT Graph_KG.CY_PROPS_MAP_T(n0.node_id, 'Graph_KG.rdf_props', n0.graph_id)", []),
     ("SELECT Graph_KG.CY_JSON_TYPED(p2.val), Graph_KG.CY_JSON_NUM(p2.val), JSON_VALUE(p2.val, '$.a')", []),
+    # the rowid twins of CY_TYPED and CY_SORT_KEY read the row, not its value
+    ("SELECT Graph_KG.CY_TYPED_ID(p2.%ID), %EXACT(Graph_KG.CY_SORT_ID(p2.%ID))", []),
 ])
 def test_the_scan_finds_exactly_the_unguarded_reads(sql, want, monkeypatch):
     _fake_guards(monkeypatch)
