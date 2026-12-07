@@ -123,6 +123,25 @@ def test_the_4_8_0_setup_swaps_the_classes_and_leaves_typed_state(swapped):
     cur.close()
 
 
+def test_the_4_8_0_setup_leaves_the_marker_triggers(swapped):
+    # 4.8.0's setup may alter or recreate rdf_props / rdf_edges; the four DDL triggers must survive it
+    from iris_vector_graph.schema import GraphSchema
+
+    conn, _ = swapped
+    _require_typed(conn)
+    triggers = getattr(GraphSchema, "TYPED_TRIGGERS", None)
+    if not triggers:
+        raise TypedStorageMissing("GraphSchema.TYPED_TRIGGERS is not in this checkout (T014)")
+    cur = conn.cursor()
+    missing = []
+    for name, parent, _ddl in triggers:
+        cur.execute("SELECT COUNT(*) FROM %Dictionary.CompiledTrigger WHERE parent = ? AND SqlName = ?", [parent, name])
+        if cur.fetchone()[0] != 1:
+            missing.append(f"{parent}.{name}")
+    cur.close()
+    assert not missing, f"4.8.0's setup dropped {missing}"
+
+
 def test_check_deployed_refuses_after_the_swap(swapped):
     conn, _ = swapped
     _require_typed(conn)
