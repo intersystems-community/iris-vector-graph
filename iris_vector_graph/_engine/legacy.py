@@ -276,8 +276,11 @@ READ_PATH_EXCLUDED_PREFIXES: tuple = ("Txn_",)
 
 #: IVG classes that read a global, which a body may name once it has checked SELECT on the table the global stands
 #: for (Graph.KG.SqlPrivilege.RequireSelect, before the first call): Graph.KG.VarLength walks ^KG("out"/"in"), the
-#: rows of the edge table CY_VLP_ENDS checks. Not the algorithm classes: they are not the read path.
-_CHECKED_READERS = frozenset({"Graph.KG.VarLength"})
+#: rows of the edge table CY_VLP_ENDS checks. Spec 266: Graph.KG.Cypher.TypedProps reads rdf_props' data global and
+#: the type markers (^IVG.PropType for rdf_props rows, ^IVG.QualType for rdf_edges rows), which each typed reader
+#: checks SELECT on first; Graph.KG.TypedStore writes the markers, which each typed writer checks SELECT and the write
+#: privilege on (RequireWrite) first. Not the algorithm classes: they are not the read path.
+_CHECKED_READERS = frozenset({"Graph.KG.VarLength", "Graph.KG.Cypher.TypedProps", "Graph.KG.TypedStore"})
 _SELECT_CHECK = "##class(Graph.KG.SqlPrivilege).RequireSelect("
 #: Calls that read the class dictionary only.
 _DICTIONARY_PROBES = ("##class(Graph.KG.Adjacency).Indexed()",)

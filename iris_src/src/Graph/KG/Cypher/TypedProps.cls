@@ -35,9 +35,12 @@ ClassMethod GetT(pGraph As %String, pS As %String, pKey As %String, Output pFoun
 ClassMethod RowLayout(pTable As %String) As %List
 {
 	Quit:$Data(^||IVG.TypedRead("L", $Namespace, pTable), tCached) tCached
-	Set tLayout = $ListBuild("", 1, 2, 3, 4)
-	Set tRS = ##class(%SQL.Statement).%ExecDirect(, "SELECT Name FROM %Dictionary.CompiledClass WHERE SqlSchemaName = ? AND SqlTableName = ?", $Piece(pTable, ".", 1), $Piece(pTable, ".", 2))
-	Set tClass = $Select(tRS.%Next(): tRS.%Get("Name"), 1: "")
+	Set tLayout = $ListBuild("", 1, 2, 3, 4), tClass = ""
+	// the projecting class from the SQL catalog, which a caller without %All may read (its SQL projection,
+	// %Dictionary.CompiledClass, it may not: SQLCODE -99)
+	If ##class(%SYSTEM.SQL.Schema).TableExists(pTable, .tMeta) {
+		Set tClass = $ListGet(tMeta, 3)
+	}
 	Set tStorage = $Select(tClass = "": "", 1: ##class(%Dictionary.CompiledStorage).%OpenId(tClass_"||Default"))
 	If $IsObject(tStorage) && (tStorage.Type = "%Storage.Persistent") && (tStorage.DataLocation '= "") && (tStorage.Data.Count() = 1) {
 		Set tData = tStorage.Data.GetAt(1)
@@ -53,6 +56,89 @@ ClassMethod RowLayout(pTable As %String) As %List
 	}
 	Set ^||IVG.TypedRead("L", $Namespace, pTable) = tLayout
 	Quit tLayout
+}
+
+/// RowLayout as text, data global|graph slot|s slot|key slot|val slot (tests, over the Native API).
+ClassMethod RowLayoutText(pTable As %String) As %String [ CodeMode = expression ]
+{
+$ListToString(..RowLayout(pTable), "|")
+}
+
+/// $ListBuild(graph_id, s, key, val) of row pId of rdf_props table pTable, read from its data global at the slots
+/// RowLayout finds, or by SQL for a layout it does not know (a refusal raised); "" when no row has that id. The
+/// caller (CY_TYPED_ID, CY_SORT_ID) has checked SELECT on pTable (4.6.0 R280).
+ClassMethod Row(pId As %RawString, pTable As %String) As %RawString
+{
+	Set tL = $Get(^||IVG.TypedRead("L", $Namespace, pTable))
+	Set:tL="" tL = ..RowLayout(pTable)
+	If $ListGet(tL, 1) '= "" {
+		Set tR = $Get(@$ListGet(tL, 1)@(pId))
+		Quit:tR="" ""
+		Quit $ListBuild($ListGet(tR, $ListGet(tL, 2)), $ListGet(tR, $ListGet(tL, 3)), $ListGet(tR, $ListGet(tL, 4)), $ListGet(tR, $ListGet(tL, 5)))
+	}
+	Set tRS = ##class(%SQL.Statement).%ExecDirect(, "SELECT graph_id, s, ""key"", val FROM "_pTable_" WHERE %ID = ?", pId)
+	If tRS.%Next() {
+		Quit $ListBuild(tRS.%GetData(1), tRS.%GetData(2), tRS.%GetData(3), tRS.%GetData(4))
+	}
+	Do ##class(Graph.KG.SqlPrivilege).RaiseIfRefused(tRS.%SQLCODE, tRS.%Message, pTable)
+	Quit ""
+}
+
+/// The marker letter of row pRow ($ListBuild(graph_id, s, key, val), Row's answer) when its value's text can carry
+/// one (iris_vector_graph.typed_kinds.node_guard), else "".
+ClassMethod RowKind(pRow As %RawString) As %String
+{
+	Set tV = $ListGet(pRow, 4)
+	If (tV = $Char(0)) || (tV = "true") || (tV = "false") || ($Extract(tV) = "[") || ($Extract(tV) = "{") || ($Extract(tV) = $Char(1)) {
+		Quit ..PropKind($ListGet(pRow, 1), $ListGet(pRow, 2), $ListGet(pRow, 3))
+	}
+	Quit ""
+}
+
+/// CY_TYPED_ID: CY_TYPED_T's answer for row pId of pTable (its value, marked as CY_TYPED marks it, "S" for a string a
+/// marker says is one).
+ClassMethod RowTyped(pId As %RawString, pTable As %String) As %RawString
+{
+	Quit:pId="" ""
+	Set tRow = ..Row(pId, pTable), tV = $ListGet(tRow, 4)
+	Quit:tV="" tV
+	Set tM = ..RowKind(tRow)
+	Quit:tM="S" $Char(1)_"S"_tV
+	Quit:(tM="B")||(tM="L")||(tM="M") $Char(1)_"J"_tV
+	Quit:tM="I" $Char(1)_"N"_tV
+	Quit:tM="F" $Char(1)_"D"_tV
+	Quit:tM="Z" ""
+	If $Length(tV) < 40 {
+		Set tT = $ASCII($ListBuild(tV), 2)
+		Quit:(tT=8)||(tT=9) $Char(1)_"D"_tV
+		Quit:(tT>3)&&(tT<8) $Char(1)_"N"_tV
+	}
+	Quit:$Extract(tV)=$Char(1) $Char(1)_"S"_tV
+	Quit tV
+}
+
+/// CY_SORT_ID: CY_SORT_T's key for row pId of pTable's value and marker; an unmarked value gets CY_SORT_KEY's key.
+ClassMethod RowSort(pId As %RawString, pTable As %String) As %RawString
+{
+	Quit:pId="" ""
+	Set tRow = ..Row(pId, pTable), tV = $ListGet(tRow, 4), tM = ..RowKind(tRow)
+	If tM = "" {
+		Quit:tV="" "z"
+		Quit ##class(Graph.KG.funcCYSORTKEY).CYSORTKEY(tV, "x")
+	}
+	Quit ##class(Graph.KG.funcCYSORTT).CYSORTT(tV, tM)
+}
+
+/// The marker letter of node value (pGraph, pS, pKey), "" when it has none (or pS or pKey is empty: no row).
+ClassMethod PropKind(pGraph As %RawString = "", pS As %RawString = "", pKey As %RawString = "") As %String [ CodeMode = expression ]
+{
+$Select((pS = "") || (pKey = ""): "", 1: $Get(^IVG.PropType($Select(pGraph = "": $Char(0), 1: pGraph), pS, pKey)))
+}
+
+/// The marker of relationship row (pGraph, pS, pP, pO, pEkey): $ListBuild(leaf, kind, ...), "" when it has none.
+ClassMethod QualMarks(pGraph As %RawString = "", pS As %RawString = "", pP As %RawString = "", pO As %RawString = "", pEkey As %RawString = "") As %RawString [ CodeMode = expression ]
+{
+$Get(^IVG.QualType($Select(pGraph = "": $Char(0), 1: pGraph), pS, pP, pO, $Select(pEkey = "": $Char(0), 1: pEkey)))
 }
 
 /// GetT as JSON {"found": bool, "val": value, "kind": letter} (tests and callers over the Native API).

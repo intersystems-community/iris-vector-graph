@@ -3367,6 +3367,12 @@ Default: unset. Read in `iris_vector_graph/stores/iris_sql_store.py`.
 
 `1` also issues the namespace-mismatch message as a `NamespaceMismatchWarning`, so a run with warnings as errors fails on it.
 
+### `IVG_TYPED_READS`
+
+Default: unset. Read in `iris_vector_graph/cypher/translator.py`.
+
+`1` makes the Cypher translator read node and relationship values through the typed functions (`CY_TYPED_ID`, `CY_SORT_ID`, `CY_PROPS_MAP_T`, `CY_RPROP_T`), which answer each value with the kind its marker records. Read when the translator is imported; for a namespace set up by this release.
+
 ### `IVG_URL`
 
 Default: `http://localhost:8200`. Read in `iris_vector_graph/cli.py`.

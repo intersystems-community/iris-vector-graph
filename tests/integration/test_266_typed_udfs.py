@@ -401,7 +401,6 @@ def _store_deployed(native) -> bool:
     return bool(native.classMethodValue("%Dictionary.CompiledMethod", "%ExistsId", "Graph.KG.TypedStore||StageProp"))
 
 
-@pytest.mark.xfail(strict=True, reason="needs Graph.KG.TypedStore.StageProp and the AFTER UPDATE trigger (T013, T014)")
 def test_prop_set_t_stages_the_marker_for_the_trigger(world):
     cur, native, a = world["cur"], world["native"], world["a"]
     assert _store_deployed(native)
@@ -413,7 +412,6 @@ def test_prop_set_t_stages_the_marker_for_the_trigger(world):
     assert native.get("^IVG.PropType", NUL, a, "s_alice") is None
 
 
-@pytest.mark.xfail(strict=True, reason="needs Graph.KG.TypedStore.CheckDeployed (T013): Prop_SetT refuses without it")
 def test_prop_set_t_without_a_marker_writes_as_prop_set(world):
     """No marker: Prop_SetT is Prop_Set (the 4.7.0 row 35 retype of identical text included)."""
     cur, a = world["cur"], world["a"]

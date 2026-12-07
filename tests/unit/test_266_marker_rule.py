@@ -147,28 +147,22 @@ def test_rel_guard_sql_none_for_a_key_it_cannot_spell():
     assert tk.rel_guard_sql("e2.qualifiers", "w_1") is not None
 
 
-def _udf_body(name):
-    from iris_vector_graph.schema import GraphSchema
-
-    for sql in GraphSchema.get_procedures_sql_list():
-        if f"FUNCTION Graph_KG.{name}(" in sql:
-            return sql[sql.index("{"):]
-    raise AssertionError(f"{name} is not defined")
-
-
 def _os_literal(text):
     return {"\x00": "$Char(0)", "\x01": "$Char(1)"}.get(text, f'"{text}"')
 
 
-@pytest.mark.parametrize("name", ["CY_TYPED_ID", "CY_SORT_ID"])
-def test_the_row_readers_guard_is_the_tables(name):
-    """CY_TYPED_ID and CY_SORT_ID look the marker up only behind node_guard's test, spelled in their ObjectScript."""
-    body = _udf_body(name)
-    guard = body[body.index("If (v = "):body.index("^IVG.PropType")]
+def test_the_row_readers_guard_is_the_tables():
+    """CY_TYPED_ID and CY_SORT_ID (Graph.KG.Cypher.TypedProps.RowKind) look the marker up only behind node_guard's
+    test, spelled in their ObjectScript."""
+    from iris_vector_graph._engine.class_deploy import packaged_class_dir, read_class_sources
+
+    src = read_class_sources(packaged_class_dir())["Graph.KG.Cypher.TypedProps"]
+    body = src[src.index("ClassMethod RowKind("):]
+    guard = body[body.index("If (tV = "):body.index("..PropKind(")]
     for text in tk.NODE_MARKED_TEXTS:
-        assert f"(v = {_os_literal(text)})" in guard, text
+        assert f"(tV = {_os_literal(text)})" in guard, text
     for prefix in tk.NODE_MARKED_PREFIXES:
-        assert f"($Extract(v) = {_os_literal(prefix)})" in guard, prefix
+        assert f"($Extract(tV) = {_os_literal(prefix)})" in guard, prefix
     assert guard.count(" || ") == len(tk.NODE_MARKED_TEXTS) + len(tk.NODE_MARKED_PREFIXES) - 1
 
 

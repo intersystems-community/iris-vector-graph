@@ -119,12 +119,25 @@ def _around() -> dict:
     return {n: ws for n, ws in _data_writes().items() if any(not w.startswith("DYNAMIC ") for _m, w in ws)}
 
 
-def test_the_writers_found_are_the_two_named():
+def test_the_writers_found_are_the_ones_named():
+    """Spec 266 adds two: the typed writers set and kill the type markers of the rows (^IVG.PropType for rdf_props,
+    ^IVG.QualType for rdf_edges), globals the tables' privileges do not cover."""
     writers = _data_writes()
-    assert set(writers) == {"backfill_temporal_rows", "rebuild_edge_indices"}, writers
+    assert set(writers) == {"backfill_temporal_rows", "rebuild_edge_indices", "CY_SET_PROP_T", "CY_SET_QUAL_T"}, writers
     assert writers["backfill_temporal_rows"] == [(("Graph.KG.Adjacency", "AssertTemporalRow"), "&SQL")]
     assert writers["rebuild_edge_indices"] == [(("Graph.KG.Ledger", "RebuildEdgeIndices"), "DYNAMIC BUILD INDEX")]
-    assert set(_around()) == {"backfill_temporal_rows"}
+    assert writers["CY_SET_PROP_T"] == [(("Graph.KG.TypedStore", "KillProp"), "^IVG.PropType"),
+                                        (("Graph.KG.TypedStore", "SetProp"), "^IVG.PropType")]
+    assert writers["CY_SET_QUAL_T"] == [(("Graph.KG.TypedStore", "KillQual"), "^IVG.QualType"),
+                                        (("Graph.KG.TypedStore", "SetQual"), "^IVG.QualType")]
+    assert set(_around()) == {"backfill_temporal_rows", "CY_SET_PROP_T", "CY_SET_QUAL_T"}
+
+
+@pytest.mark.parametrize("name, table, actions", [("CY_SET_PROP_T", "rdf_props", "iu"),
+                                                  ("CY_SET_QUAL_T", "rdf_edges", "iu")])
+def test_the_typed_writers_check_insert_and_update_on_the_rows_table(name, table, actions):
+    """A marker is part of its row's value: setting one is inserting or updating the row, so both are needed."""
+    assert CHECK + f'"Graph_KG.{table}", "{actions}")' in _routines()[name][1]
 
 
 def test_every_derived_global_is_still_written_somewhere():

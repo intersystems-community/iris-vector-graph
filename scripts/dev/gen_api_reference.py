@@ -192,6 +192,12 @@ ENV_VARS = {
         "`1` also issues the namespace-mismatch message as a `NamespaceMismatchWarning`, so a run with warnings as "
         "errors fails on it.",
     ),
+    "IVG_TYPED_READS": (
+        "unset",
+        "`1` makes the Cypher translator read node and relationship values through the typed functions "
+        "(`CY_TYPED_ID`, `CY_SORT_ID`, `CY_PROPS_MAP_T`, `CY_RPROP_T`), which answer each value with the kind its "
+        "marker records. Read when the translator is imported; for a namespace set up by this release.",
+    ),
     "IVG_URL": (
         "`http://localhost:8200`",
         "The server the `ivg` command-line client talks to (`--url`).",

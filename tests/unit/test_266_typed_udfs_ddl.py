@@ -43,17 +43,71 @@ def test_generated_class_name_is_new(name):
 
 
 def test_new_schema_moves_the_typed_functions():
+    """The function and the table it checks move to the IVG Schema; the code class it reads through does not."""
     ddl = [d for d in GraphSchema.get_procedures_sql_list("IVGALT") if "CY_TYPED_T(" in d and "FUNCTION" in d]
-    assert ddl and "IVGALT.CY_TYPED_T(" in ddl[0] and "^IVG.PropType" in ddl[0]
+    assert ddl and "IVGALT.CY_TYPED_T(" in ddl[0]
+    assert 'RequireSelect("IVGALT.rdf_props")' in ddl[0]
+    assert "##class(Graph.KG.Cypher.TypedProps).PropKind(g, s, k)" in ddl[0]
+
+
+TYPED_READERS = {"CY_TYPED_ID": ("RowTyped", "rdf_props"), "CY_SORT_ID": ("RowSort", "rdf_props"),
+                 "CY_TYPED_T": ("PropKind", "rdf_props"), "CY_PKIND_T": ("PropKind", "rdf_props"),
+                 "CY_PROPS_MAP_T": ("PropKind", "rdf_props"), "CY_RPROP_T": ("QualMarks", "rdf_edges"),
+                 "CY_RPROPS_MAP_T": ("QualMarks", "rdf_edges")}
+TYPED_WRITERS = {"CY_STAGE_PROP_T": ("rdf_props", "u"), "CY_STAGE_QUAL_T": ("rdf_edges", "u"),
+                 "CY_SET_PROP_T": ("rdf_props", "iu"), "CY_SET_QUAL_T": ("rdf_edges", "iu")}
+
+
+def _ddl(schema, name):
+    ddl = [d for d in GraphSchema.get_procedures_sql_list(schema) if f"FUNCTION {schema}.{name}(" in d]
+    assert len(ddl) == 1, name
+    return ddl[0][ddl[0].index("{"):]
+
+
+@pytest.mark.parametrize("name", sorted(TYPED_READERS))
+def test_a_typed_reader_checks_select_on_its_table_first_and_reads_no_global_itself(name):
+    """4.6.0 R280: the marker globals and the data global are read in Graph.KG.Cypher.TypedProps, after the body has
+    checked SELECT on the table they stand for; the body names no global."""
+    method, table = TYPED_READERS[name]
+    for schema in ("Graph_KG", "IVGALT"):
+        body = _ddl(schema, name)
+        check = body.index(f'##class(Graph.KG.SqlPrivilege).RequireSelect("{schema}.{table}")')
+        assert check < body.index(f"##class(Graph.KG.Cypher.TypedProps).{method}(")
+        assert "^" not in body.replace("^||", ""), body
+
+
+@pytest.mark.parametrize("name", sorted(TYPED_WRITERS))
+def test_a_typed_writer_checks_select_and_the_write_before_it_calls_anything(name):
+    """4.6.0 R280, R289: SELECT and the write privileges on the table whose rows the marker describes, before
+    TypedStore."""
+    table, actions = TYPED_WRITERS[name]
+    body = _ddl("IVGALT", name)
+    assert body.startswith(f'{{ Do ##class(Graph.KG.SqlPrivilege).RequireSelect("IVGALT.{table}") '
+                           f'Do ##class(Graph.KG.SqlPrivilege).RequireWrite("IVGALT.{table}", "{actions}") '
+                           "Do ##class(Graph.KG.TypedStore).CheckDeployed() "), body
+
+
+def test_prop_set_t_checks_select_then_update_before_it_reads_the_row():
+    assert _ddl("IVGALT", "Prop_SetT").startswith('{ Do ##class(Graph.KG.SqlPrivilege).RequireSelect("IVGALT.rdf_props") ')
+    from iris_vector_graph._engine.class_deploy import packaged_class_dir, read_class_sources
+
+    src = read_class_sources(packaged_class_dir())["Graph.KG.TypedPropWrite"]
+    body = src[src.index("ClassMethod SetValT("):]
+    assert body.index('RequireWrite(..#TABLE, "u")') < body.index("TypedProps).Row(")
 
 
 @pytest.mark.parametrize("name", ["CY_TYPED_ID", "CY_SORT_ID"])
 def test_row_readers_key_their_layout_by_the_schemas_table(name):
-    """The deploy's rewrite names the IVG Schema's table in the layout cache key and in RowLayout's argument, so a
-    process reading Graph_KG.rdf_props and IVGALT.rdf_props of one namespace keeps one layout for each."""
+    """The deploy's rewrite names the IVG Schema's table in the reader's argument, and TypedProps keys the layout by
+    ($Namespace, that table), so a process reading Graph_KG.rdf_props and IVGALT.rdf_props of one namespace keeps one
+    layout for each."""
+    method = TYPED_READERS[name][0]
     for schema in ("Graph_KG", "IVGALT"):
-        ddl = [d for d in GraphSchema.get_procedures_sql_list(schema) if f"FUNCTION {schema}.{name}(" in d]
-        assert len(ddl) == 1
-        assert f'^||IVG.TypedRead("L", $Namespace, "{schema}.rdf_props")' in ddl[0]
-        assert f'##class(Graph.KG.Cypher.TypedProps).RowLayout("{schema}.rdf_props")' in ddl[0]
-        assert "PropWrite).Layout" not in ddl[0]
+        assert f'##class(Graph.KG.Cypher.TypedProps).{method}(id, "{schema}.rdf_props")' in _ddl(schema, name)
+    from iris_vector_graph._engine.class_deploy import packaged_class_dir, read_class_sources
+
+    from iris_vector_graph._engine import legacy
+
+    src = legacy._code(read_class_sources(packaged_class_dir())["Graph.KG.Cypher.TypedProps"])
+    assert src.count('^||IVG.TypedRead("L", $Namespace, pTable)') == 3  # RowLayout's $Data and Set, Row's $Get
+    assert "PropWrite).Layout" not in src and "%Dictionary.CompiledClass" not in src
