@@ -72,7 +72,7 @@ function in the "twin" column is applied to a stored property or qualifier leaf.
 | --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
 | `CY_TYPED`                                                                  | `CY_TYPED_ID` over a row, `CY_TYPED_T` where only the columns are at hand                     |
 | `CY_PROPS_MAP`                                                              | `CY_PROPS_MAP_T`                                                                              |
-| `CY_REL_PROP`, `CY_JSON_TYPE`, `IVGJSONVALUE` on qualifiers                 | `CY_RPROP_T`                                                                                  |
+| `CY_REL_PROP`, `CY_JSON_TYPE`, `JSON_VALUE` on qualifiers                   | `CY_RPROP_T`                                                                                  |
 | `CY_RETYPE_MAP`                                                             | `CY_RPROPS_MAP_T`                                                                             |
 | `CY_SORT_KEY`                                                               | `CY_SORT_ID` over a row, `CY_SORT_T` otherwise                                                |
 | `CY_JCMP`, `CY_CMP`, `number_spellings` filters                             | `CY_JCMP_T`, `CY_CMP_T`                                                                       |
