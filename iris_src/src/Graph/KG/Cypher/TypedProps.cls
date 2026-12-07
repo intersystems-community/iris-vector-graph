@@ -15,6 +15,8 @@ ClassMethod GetT(pGraph As %String, pS As %String, pKey As %String, Output pFoun
 	Set pKind = ""
 	Set tVal = ##class(Graph.KG.Cypher.Props).Get(pGraph, pS, pKey, .pFound, pForceSQL)
 	Quit:'pFound tVal
+	// a row always has a non-empty s and key; an empty one has no marker (and is no subscript)
+	Quit:(pS="")||(pKey="") tVal
 	If (tVal = "") || (tVal = "true") || (tVal = "false") || ($Extract(tVal) = "[") || ($Extract(tVal) = "{") || ($Extract(tVal) = $Char(1)) {
 		Set pKind = $Get(^IVG.PropType($Select(pGraph = "": $Char(0), 1: pGraph), pS, pKey))
 	}

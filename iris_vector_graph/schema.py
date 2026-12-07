@@ -2387,7 +2387,8 @@ CREATE OR REPLACE FUNCTION Graph_KG.CY_PKIND_T(g VARCHAR(256), s VARCHAR(256), k
 CREATE OR REPLACE FUNCTION Graph_KG.Prop_SetT(pid VARCHAR(32), po VARCHAR(64000), pn VARCHAR(64000), pm VARCHAR(1)) RETURNS VARCHAR(64000) LANGUAGE OBJECTSCRIPT { Quit ##class(Graph.KG.TypedPropWrite).SetValT(pid, po, pn, pm) }
 """,
             # Thin writer functions over Graph.KG.TypedStore for typed INSERTs and UPDATEs, called on the writer's own
-            # connection (^||IVG.Stage is the writer process's): each answers its last argument, so it composes inside
+            # connection (a stage is the writer's: ^IVG.TypedStage($Job, ...) inside a transaction, journaled so a
+            # failed statement or a rollback takes it back, ^||IVG.Stage at $TLevel 0): each answers its last argument, so it composes inside
             # a SET or a VALUES list. CY_STAGE_PROP_T / CY_STAGE_QUAL_T stage a marker with the row's new bytes for
             # the AFTER UPDATE trigger; CY_SET_PROP_T / CY_SET_QUAL_T set one beside a typed INSERT. A marker or kind
             # argument of SQL '' ($Char(0)) is none.
