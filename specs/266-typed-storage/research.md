@@ -112,10 +112,55 @@ stores (bulk `executemany` returns no rowids, and a restore rebuilds `edge_id`).
 `%NOTRIGGER`. The loader only inserts, and a new row carries no marker, so `%NOTRIGGER` on its insert loses nothing;
 a loader write that needs a marker (an ambiguous string) sets it after the insert.
 
-**Live checks before Phase 3** (unverified in research): whether `%Set(key, text, "number")` keeps `1.0` and `1e+20`
-as written; whether `%FromJSON`/`%ToJSON` keeps a float's text inside a list (`[1.0, 2]`); whether any 4.8.0
-relationship write sets the data global directly. The answers decide how many relationship markers exist (if IRIS
-keeps `1.0`, a float needs no marker).
+**Live checks (T016).** Measured 2026-12-06 on `ivg-iris-enterprise` (IRIS 2026.3.0AI build 113U), in scratch
+namespaces set up from this branch and, for the 4.8.0 reads, from the v4.8.0 source archive.
+
+1. `%DynamicObject.%Set(key, text, "number")` does not keep the text: `"1.0"` is stored as `1`, `"1e+20"` as
+   `100000000000000000000`, `"-0.0"` as `0` and `"3.50"` as `3.5`. A `$DOUBLE` value behaves the same, and
+   `%Set(key, text, "json")` raises `<ILLEGAL VALUE>`. A writer cannot build a float leaf with `%Set`.
+2. `%FromJSON` then `%ToJSON` keeps every number token byte for byte: `[1.0,2,1e+20,1E20,-0.0,3.50,0.1,1.5e-7]` comes
+   back as written, at top level, nested in a list or map, and after a `%Set` or `%Remove` of another key of the same
+   object. `%Get(key,, "json")` and `%GetNext(.k, .v, .t)` answer `1.0`. A writer that splices the leaf's JSON text into
+   the qualifiers text, or parses and reserializes it, keeps a float's spelling.
+3. No 4.8.0 code writes the `rdf_edges` data global directly, and only `Graph.KG.PropWrite.SetVal` writes the `val` slot
+   of `rdf_props`, from inside an `UPDATE`. Every older relationship write goes through the SQL filer, so the triggers
+   see it.
+4. How 4.8.0 reads a relationship leaf (`RETURN r.k` and `properties(r)` agree unless said): a JSON `1.0`, `1e+20` or
+   `2.5` reads as a float, a JSON `1` as an integer, `true` as a boolean, a list or map as itself. Of the strings,
+   `"0.95"` reads as a float, `"1"` as an integer, `"true"`/`"false"` as booleans, `"[1, 2]"` as a list and
+   `'{"a": 1}'` as a map, while `".95"`, `"1e20"`, `"inf"`, `"P1D"` and `"True"` read as strings, and so do `"NAN"`,
+   `"INF"` and `"-INF"`. `""` and `"\u0000"` read as `''`. A JSON `-0.0` reads as `0.0` in `RETURN r.k` and as `-0.0`
+   in `properties(r)`.
+
+What follows for the markers: a float written with a point or an exponent needs no marker (4.8.0 already reads it as a
+float), NaN and the infinities need marker `F` (4.8.0 reads their strings as strings), and a string needs marker `S`
+exactly when 4.8.0 would read its text as another kind. data-model.md's note that `"NAN"`/`"INF"` read as floats is
+wrong on 4.8.0.
+
+**Trigger checks (T007, T008, T012c).** On the same container, with the four triggers declared by `initialize_schema()`:
+
+- A marker is killed by every statement on its row: an `UPDATE` of identical bytes, of other text, of the same text as
+  another kind, with `%NOCHECK`, `%NOINDEX`, `%NOLOCK` or `%NOJOURN`, through `Prop_Set`, an `UPDATE` of the key alone,
+  an object `%Save`, and a `DELETE`; a re-key kills the old key's marker and any stale one at the new key. Only
+  `%NOTRIGGER` keeps it. Another row's write leaves it.
+- An object `%Save` that sets a property to the value it holds leaves the object unmodified (`%IsModified()` 0), files
+  nothing and fires no trigger; the marker stays, and so do the bytes it describes.
+- On `rdf_edges` the triggers run beside item 11's `BEFORE` trigger and the spec 252 functional index, declared and not:
+  item 11's refusal (SQLCODE -132) leaves the row and its marker, and `^KG("out", ...)` still follows the row.
+- A NULL `graph_id` or `ekey` reaches the trigger bodies as `""` and is keyed at `$Char(0)`, with no `<SUBSCRIPT>`.
+  Measured on a scratch table with nullable columns: the graph tables' key columns are `NOT NULL` with indexes on them,
+  and a row inserted there with `%NOINDEX` is in no index (the bitmap extent included), so every `UPDATE` and `DELETE`
+  answers SQLCODE 100 for it and it cannot be reached by SQL at all.
+- A staged marker lands with its row and never outlives a statement that fails (SQLCODE -120: no marker, no stage) or a
+  rolled-back transaction. In the default commit mode the statement runs at `$TLevel` 1 or more, so the stage is the
+  journaled `^IVG.TypedStage($Job, ...)` and the statement's rollback takes it back; a failed statement inside a
+  caller's transaction keeps the earlier statements' markers. In commit mode NONE (`$TLevel` 0) nothing is rolled back,
+  so the stage is the process-private `^||IVG.Stage`, and the trigger moves a stage only when its bytes are the row's
+  new bytes, so a stage left there never marks another write.
+- `TRUNCATE TABLE` fires no `AFTER DELETE` trigger. IVG has no `TRUNCATE` path; `Graph.KG.TypedStore.KillGraph` and
+  `KillAll` are the cleanup for whoever truncates a graph table.
+- The `val_key` backfill (`UPDATE %NOTRIGGER ... SET val = val`) keeps every marker; a graph erase and a test reset
+  take the markers of the rows they delete; a `BulkLoader` insert at a key holding a stale marker kills it.
 
 ## R5. Ledger records
 

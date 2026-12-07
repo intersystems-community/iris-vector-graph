@@ -9,7 +9,10 @@
   "allow_zero": {
     "Graph.KG.MCPService.1": "MCP gateway service; needs the iris-mcp-server process",
     "Graph.KG.MCPToolSet.1": "MCP tool registration; needs the iris-mcp-server process",
-    "Graph.KG.PageRankEmbedded.1": "legacy embedded-Python PageRank, superseded by Graph.KG.PageRank"
+    "Graph.KG.PageRankEmbedded.1": "legacy embedded-Python PageRank, superseded by Graph.KG.PageRank",
+    "Graph.KG.TypedPropWrite.1": "spec 266 T015: the typed writers' SQL functions call it; their tests run against a live namespace",
+    "Graph.KG.Cypher.TypedProps.1": "spec 266 T015: the typed readers' SQL functions call it; their tests run against a live namespace",
+    "Graph.KG.TypedLedgerApply.1": "spec 266 skeleton: each method answers not implemented until T054"
   },
   "expected_routines": [
     "Graph.KG.Adj.1",
@@ -27,6 +30,7 @@
     "Graph.KG.Cypher.Gen.1",
     "Graph.KG.Cypher.Props.1",
     "Graph.KG.Cypher.SortKey.1",
+    "Graph.KG.Cypher.TypedProps.1",
     "Graph.KG.CypherFn.1",
     "Graph.KG.EdgeScan.1",
     "Graph.KG.Edgeless.1",
@@ -83,6 +87,9 @@
     "Graph.KG.TraversalKHop.1",
     "Graph.KG.TraversalPaths.1",
     "Graph.KG.Txn.1",
+    "Graph.KG.TypedLedgerApply.1",
+    "Graph.KG.TypedPropWrite.1",
+    "Graph.KG.TypedStore.1",
     "Graph.KG.VarLength.1",
     "Graph.KG.VecIndex.1",
     "IVG.CypherEngine.1",

@@ -111,6 +111,34 @@ class BulkLoader:
                 self._notrigger = False
         return self._notrigger
 
+    #: Rows per Graph.KG.TypedStore.Kill*Keys call (each a JSON array well under IRIS's longest string).
+    MARKER_KILL_CHUNK = 2000
+
+    def _kill_stale_markers(self, store: str, keys: List[List]) -> int:
+        """Kill spec 266's type markers at the natural keys this load inserted, answering how many there were.
+
+        An INSERT runs no trigger (and ``%NOTRIGGER`` no trigger at all), so a marker that outlived its row (a
+        ``TRUNCATE``, a ``%NOTRIGGER`` delete) would otherwise type the value loaded at its key, which this loader
+        writes untyped (data-model.md, "Lifecycle"). One ``$Data`` of the graph's markers when there are none, which is
+        every namespace without typed values in that graph. ``store`` is ``props`` (keys ``[s, key]``) or ``edges``
+        (keys ``[s, p, o_id, ekey]``)."""
+        if not keys:
+            return 0
+        from iris_vector_graph.host import host_for
+
+        native = host_for(self.conn).native
+        gname, method = (("^IVG.PropType", "KillPropKeys") if store == "props"
+                         else ("^IVG.QualType", "KillQualKeys"))
+        if not int(native.isDefined(gname, self.graph or "\x00") or 0):
+            return 0
+        killed = 0
+        for i in range(0, len(keys), self.MARKER_KILL_CHUNK):
+            chunk = json.dumps(keys[i : i + self.MARKER_KILL_CHUNK])
+            killed += int(native.classMethodValue("Graph.KG.TypedStore", method, self.graph, chunk) or 0)
+        if killed:
+            logger.info("BulkLoader: %d type marker(s) at keys this load inserted were stale and are removed", killed)
+        return killed
+
     def _executemany_batched(
         self,
         cursor,
@@ -382,6 +410,7 @@ class BulkLoader:
                     "(graph_id, s, \"key\", val) VALUES (?, ?, ?, ?)"
                 )
                 n_props = self._executemany_batched(cursor, prop_sql, prop_params, "Props")
+                self._kill_stale_markers("props", [[nid, k] for _, nid, k, _ in prop_params])
             else:
                 logger.info(f"Phase 3: No new properties to load")
         except Exception:
@@ -503,6 +532,7 @@ class BulkLoader:
             )
 
             n_edges = self._executemany_batched(cursor, sql, edge_params, "Edges")
+            self._kill_stale_markers("edges", [[src, pred, tgt, 0] for _, src, pred, tgt, _ in edge_params])
             n_skipped = (len(edges) - len(deduped)) + self._skipped
             self._skipped = n_skipped
         except Exception:

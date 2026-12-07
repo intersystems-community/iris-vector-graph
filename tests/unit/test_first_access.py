@@ -147,15 +147,18 @@ def test_the_objects_probe_follows_the_engines_schema(native_patch):
     assert ("isDefined", "^oddDEF", "IVGALT.funcCYCMP") in native.calls
 
 
-def test_a_matching_record_costs_one_round_trip_then_none(native_patch):
+def test_a_matching_record_costs_two_round_trips_then_none(native_patch):
+    """The record, then spec 266's typed-storage flag (contracts/storage.md, "Error": the engine checks a typed
+    namespace's classes when it connects); a namespace with typed storage off answers it with no further read."""
     conn = _conn()
     native = native_patch(FakeNative(record="ivgalt"))  # recorded in another case: one schema all the same
     eng = _engine(conn, native, schema="IVGALT", refused=False)
     assert eng.get_node_count() == 5
-    assert native.calls == [("get", "^IVG.Deploy", "schema")]
+    expected = [("get", "^IVG.Deploy", "schema"), ("get", "^IVG.Typed", "on")]
+    assert native.calls == expected
     assert eng.get_node_count() == 5
     eng._store.conn  # the store shares the engine's check
-    assert native.calls == [("get", "^IVG.Deploy", "schema")]
+    assert native.calls == expected
     assert conn.cursor.call_count == 2
 
 

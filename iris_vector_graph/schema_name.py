@@ -218,6 +218,28 @@ def native_namespace(native) -> str:
         return "this namespace"
 
 
+#: Spec 266: ``^IVG.Typed("on")`` and the class fingerprint typed storage was turned on with (Graph.KG.TypedStore).
+TYPED_STATE = "^IVG.Typed"
+#: The text Graph.KG.TypedStore.CheckDeployed raises, and the engine's own refusal starts with.
+TYPED_NOT_DEPLOYED = "ivg_typed_classes_not_deployed: run initialize_schema()"
+
+
+def check_typed_classes(native) -> None:
+    """Raise :class:`IVGSchemaError` when the namespace has typed storage on (spec 266) and the classes deployed now are
+    not the ones it was turned on with: a 4.8.0 ``initialize_schema()`` reinstalled its own, whose readers and writers
+    know no markers (contracts/storage.md, "Error"). Three ``get`` s on a typed namespace, one on any other."""
+    if str(native.get(TYPED_STATE, "on") or "") != "1":
+        return
+    typed = str(native.get(TYPED_STATE, "fingerprint") or "")
+    deployed = str(native.get("^IVG.Deploy", "fingerprint") or "")
+    if typed != deployed:
+        raise IVGSchemaError(
+            f"{TYPED_NOT_DEPLOYED}: namespace {native_namespace(native)} stores typed values (spec 266), and the IVG "
+            "classes deployed there now are another release's, which would read and write them untyped. "
+            "initialize_schema() deploys this release's classes again, which writes. Nothing was run."
+        )
+
+
 def check_first_access(native, schema: str) -> None:
     """Raise :class:`IVGSchemaError` when an engine on ``schema`` must not touch this namespace: it records another
     IVG Schema (FR-006), or it has no record and lacks this release's objects in ``schema`` (FR-006a). Native API
@@ -228,6 +250,7 @@ def check_first_access(native, schema: str) -> None:
     if recorded is not None:
         if not same_schema(recorded, schema):
             raise IVGSchemaError.mismatch(recorded, schema, native_namespace(native))
+        check_typed_classes(native)
         return
     # Class names are case-sensitive and schema names are not: the package is the schema as first created, which
     # for a name given in another case is most often its upper-case form.

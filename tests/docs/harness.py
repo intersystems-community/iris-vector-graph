@@ -762,6 +762,8 @@ _BASELINE_DIR = "ivg-doctest"  # under the instance's mgr directory
 #:          (a baseline taken after a test or a doc left one on would otherwise restore it before every doc)
 #: derived  a cache or log built from the graph; cleared for the same reason
 #: install  written by initialize_schema; kept from the baseline
+#: data     a value's type marker (spec 266), keyed by its row; the reload puts back the baseline's rows and their
+#:          markers together
 #: lock     only ever a Lock name; holds no data
 IVG_GLOBALS = {
     "IVG.Ledger": ("setting", "set sc=##class(Graph.KG.Ledger).PurgeAll()"),  # state, strict, limits, revisions
@@ -782,7 +784,13 @@ IVG_GLOBALS = {
     # 4.8.0: each graph table's size at its last TUNE TABLE and when it is due again (Graph.KG.TableTune), and the
     # thresholds a test set; a table found again starts from the default threshold
     "IVG.TableTune": ("derived", "kill ^IVG.TableTune"),
+    # spec 266: a typed UPDATE's staged marker, per process; the trigger moves or drops it within the statement
+    "IVG.TypedStage": ("derived", "kill ^IVG.TypedStage"),
     "IVG.Deploy": ("install", ""),
+    "IVG.Typed": ("install", ""),  # spec 266: typed storage on, and the fingerprint of the classes it was turned on for
+    "IVG.PropType": ("data", ""),
+    "IVG.QualType": ("data", ""),
+    "IVG.EdgePropType": ("data", ""),
     "IVG.AdjW": ("lock", ""),
     "IVG.NKGBuild": ("lock", ""),
     "IVG.FHIRGraph": ("lock", ""),
