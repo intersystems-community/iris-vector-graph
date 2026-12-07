@@ -28,6 +28,7 @@ VALUES = [
     ("str_0_95", "0.95", "string"),
     ("str_dot_95", ".95", "string"),
     ("str_inf", "inf", "string"),
+    ("str_1e20", "1e20", "string"),
     ("str_INF", "INF", "string"),
     ("str_NAN", "NAN", "string"),
     ("str_duration", "P1D", "string"),
@@ -63,7 +64,9 @@ NODE_VALUES = [v for v in VALUES if not (v[2] == "float" and not math.isfinite(v
 
 # data-model.md, "Strings that get the marker S": the expected answers, written out rather than derived.
 NODE_MARKED = {"str_true", "str_false", "str_list", "str_map", "str_nul", "str_mark"}
-REL_MARKED = NODE_MARKED | {"str_0_95", "str_1", "str_0", "str_INF", "str_NAN"}
+REL_MARKED = NODE_MARKED | {"str_0_95", "str_1", "str_0"}
+#: Relationship floats 4.8.0 reads as strings (stored "NAN", "INF", "-INF"): marker F.
+REL_FLOAT_MARKED = {"float_nan", "float_inf", "float_ninf"}
 
 
 def _same(a, b) -> bool:
@@ -88,7 +91,7 @@ def test_node_marker_rule(name, value, kind):
 @pytest.mark.parametrize("name,value,kind", VALUES, ids=[v[0] for v in VALUES])
 def test_rel_marker_rule(name, value, kind):
     marker = tk.rel_marker(kind, value)
-    assert marker == ("S" if name in REL_MARKED else None)
+    assert marker == ("S" if name in REL_MARKED else "F" if name in REL_FLOAT_MARKED else None)
     if marker is None:
         leaf = tk.rel_stored(kind, value)
         got_kind, got_value = tk.rel_reading_480(leaf)
@@ -121,7 +124,7 @@ def test_rel_guard(name, value, kind, spaced):
     sep = (", ", ": ") if spaced else (",", ":")
     qualifiers = "{" + f'"other"{sep[1]}1{sep[0]}"k"{sep[1]}' + leaf + "}"
     guard = tk.rel_guard(qualifiers, "k")
-    if name in REL_MARKED:
+    if name in REL_MARKED or name in REL_FLOAT_MARKED:
         assert guard
     if not leaf.startswith('"'):
         assert not guard  # a JSON number, boolean, list, map or null leaf says its kind: no marker

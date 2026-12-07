@@ -7,9 +7,11 @@ tests hold them to the table; the integration tests hold the SQL to the twins).
 
 A value gets a marker only when 4.8.0's reading of its stored bytes answers another kind or value than was written.
 Bytes carry the kind where they can (a node float is a `$DOUBLE`, a relationship float a JSON number spelled with a
-point or an exponent), so only a string is ever marked: a node string whose text 4.8.0 reads as a boolean, a list, a
-map, or the empty string, or that begins with `$Char(1)`; a relationship string with any of those texts, or one that
-spells a number, `NAN`, `INF` or `-INF`.
+point or an exponent), so a node marker is only ever a string's: a string whose text 4.8.0 reads as a boolean, a list, a
+map, or the empty string, or that begins with `$Char(1)`. On a relationship, a string with any of those texts or one
+that spells a number (`0.95`, `1`; not `.95` or `1e20`) is marked "S", and a float NaN or infinity, stored as the JSON
+string `"NAN"`, `"INF"` or `"-INF"` (which 4.8.0 reads as that string; t266-store's live check of v4.8.0), is marked
+"F".
 """
 
 from __future__ import annotations
@@ -38,7 +40,8 @@ NODE_MARKED_PREFIXES = ("[", "{", "\x01")
 
 #: Relationship string leaves 4.8.0 reads as numbers: the spelling CY_RETYPE_MAP and CY_JSON_TYPE accept.
 REL_NUMBER_RE = re.compile(r"^-?(0|[1-9][0-9]*)(\.[0-9]+)?$")
-#: The JSON strings that hold a relationship float NaN and the infinities (`_cypher_json_number`).
+#: The JSON strings that hold a relationship float NaN and the infinities (`_cypher_json_number`); 4.8.0 reads them as
+#: strings, so the float carries the marker "F" and the string none.
 REL_FLOAT_WORDS = {"NAN": math.nan, "INF": math.inf, "-INF": -math.inf}
 
 #: A key the relationship guard can spell inside JSON text without escaping.
@@ -166,8 +169,6 @@ def rel_reading_480(leaf: str) -> Tuple[str, Any]:
             spelled_float = any(c in leaf for c in ".eE")
             return ("float", float(got)) if spelled_float else ("integer", int(got))
         return _kind_of(got), got
-    if got in REL_FLOAT_WORDS:
-        return "float", REL_FLOAT_WORDS[got]
     if REL_NUMBER_RE.match(got):
         return ("float", float(got)) if "." in got else ("integer", int(got))
     if got in ("true", "false"):
@@ -182,11 +183,11 @@ def rel_reading_480(leaf: str) -> Tuple[str, Any]:
 
 def rel_marker(kind: str, value: Any) -> Optional[str]:
     """The marker letter a relationship leaf is stored with, or None when its JSON reads back as it is."""
+    if kind == "float" and not math.isfinite(value):
+        return "F"
     if kind != "string":
         return None
-    if node_marker("string", value) is not None:
-        return "S"
-    if value in REL_FLOAT_WORDS or REL_NUMBER_RE.match(value):
+    if node_marker("string", value) is not None or REL_NUMBER_RE.match(value):
         return "S"
     return None
 

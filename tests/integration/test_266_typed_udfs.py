@@ -19,7 +19,7 @@ from iris_vector_graph.schema import GraphSchema
 
 pytestmark = pytest.mark.requires_database
 
-NEW_FUNCTIONS = ("CY_TYPED_T", "CY_PKIND_T", "CY_PROPS_MAP_T", "CY_RPROP_T", "CY_RPROPS_MAP_T", "CY_SORT_T",
+NEW_FUNCTIONS = ("Prop_SetT", "CY_TYPED_T", "CY_PKIND_T", "CY_PROPS_MAP_T", "CY_RPROP_T", "CY_RPROPS_MAP_T", "CY_SORT_T",
                  "CY_JCMP_T", "CY_QSET_T")
 NUL = "\x00"
 MARK = "\x01"
@@ -63,11 +63,11 @@ def world(iris_connection):
         cur.execute('INSERT INTO Graph_KG.rdf_props (graph_id, s, "key", val) VALUES (?, ?, ?, ?)', [g, s, k, v])
         if m:
             native.set(m, "^IVG.PropType", g or NUL, s, k)
-    quals = '{"w":1.0,"s":"0.95","b":true,"t":"true","n":7,"x":"plain"}'
+    quals = '{"w":1.0,"s":"0.95","b":true,"t":"true","n":7,"x":"plain","f":"INF","sn":"NAN"}'
     for g in ("", named):
         cur.execute("INSERT INTO Graph_KG.rdf_edges (graph_id, s, p, o_id, qualifiers) VALUES (?, ?, ?, ?, ?)",
                     [g, a, "R", b, quals])
-    native.set(_lb("s", "S", "t", "S"), "^IVG.QualType", NUL, a, "R", b, 0)
+    native.set(_lb("f", "F", "s", "S", "t", "S"), "^IVG.QualType", NUL, a, "R", b, 0)
     iris_connection.commit()
     yield {"cur": cur, "native": native, "a": a, "b": b, "named": named, "props": props, "quals": quals}
     for g in (NUL, named):
@@ -217,9 +217,10 @@ def _rprop_old(w, leaf, g=""):
 def test_rprop_t_marked_leaves(world):
     assert _rprop_t(world, "s") == MARK + "S0.95"
     assert _rprop_t(world, "t") == MARK + "Strue"
+    assert _rprop_t(world, "f") == MARK + "DINF"  # a float infinity, stored "INF"
 
 
-@pytest.mark.parametrize("leaf", ["w", "b", "n", "x", "missing"])
+@pytest.mark.parametrize("leaf", ["w", "b", "n", "x", "sn", "missing"])
 def test_rprop_t_unmarked_leaves_answer_as_cy_rel_prop(world, leaf):
     assert _rprop_t(world, leaf) == _rprop_old(world, leaf)
 
@@ -231,13 +232,14 @@ def test_rprop_t_named_graph_has_no_marker(world):
 def test_rprops_map_t(world):
     got = json.loads(_one(world["cur"], "SELECT Graph_KG.CY_RPROPS_MAP_T(qualifiers, graph_id, s, p, o_id, ekey) "
                           "FROM Graph_KG.rdf_edges WHERE graph_id = ? AND s = ?", ["", world["a"]]))
-    assert got == {"w": 1.0, "s": "0.95", "b": True, "t": "true", "n": 7, "x": "plain"}
-    assert isinstance(got["w"], float)
+    assert {k: v for k, v in got.items() if k != "f"} == {"w": 1.0, "s": "0.95", "b": True, "t": "true", "n": 7,
+                                                          "x": "plain", "sn": "NAN"}
+    assert isinstance(got["w"], float) and got["f"] == float("inf")
 
 
 def test_rel_guard_sql_matches_its_twin(world):
     cur = world["cur"]
-    for leaf in ("w", "s", "b", "t", "n", "x", "missing"):
+    for leaf in ("w", "s", "b", "t", "n", "x", "f", "sn", "missing"):
         guard = tk.rel_guard_sql("qualifiers", leaf)
         got = _one(cur, f"SELECT CASE WHEN {guard} THEN 1 ELSE 0 END FROM Graph_KG.rdf_edges WHERE graph_id = ? AND s = ?",
                    ["", world["a"]])
@@ -353,3 +355,60 @@ def test_every_function_from_objectscript_answers_as_from_sql(world):
         from_sql = _one(cur, f"SELECT Graph_KG.{name}({', '.join('?' for _ in args)})", args)
         assert str(from_os) == str(from_sql), name
     assert call("Graph.KG.funcCYQSETT", "CYQSETT", '{"a":1}', "w", "3", "float") == '{"a":1,"w":3.0}'
+
+
+# ------------------------------------------------------------------------------------------ Graph.KG.Cypher.TypedProps.GetT
+
+
+@pytest.mark.parametrize("force_sql", [0, 1], ids=["direct", "sql"])
+@pytest.mark.parametrize("key,val,kind", [
+    ("s_true", "true", "S"),
+    ("b_true", "true", ""),
+    ("s_nul", NUL, "S"),
+    ("s_empty", "", ""),
+    ("s_list", "[1, 2]", "S"),
+    ("i_30", "30", ""),
+    ("s_alice", "Alice", ""),
+])
+def test_get_t(world, key, val, kind, force_sql):
+    got = json.loads(world["native"].classMethodValue("Graph.KG.Cypher.TypedProps", "GetTJson", "", world["a"], key,
+                                                       force_sql))
+    assert got["found"] is True and got["kind"] == kind and str(got["val"]) == val
+
+
+def test_get_t_named_graph_and_missing(world):
+    call = world["native"].classMethodValue
+    assert json.loads(call("Graph.KG.Cypher.TypedProps", "GetTJson", world["named"], world["a"], "s_true"))["kind"] == "S"
+    assert json.loads(call("Graph.KG.Cypher.TypedProps", "GetTJson", world["named"], world["a"], "b_true"))["kind"] == ""
+    assert json.loads(call("Graph.KG.Cypher.TypedProps", "GetTJson", "", world["a"], "nope")) == {"found": False, "kind": ""}
+
+
+# ------------------------------------------------------------------------------------------------------------ Prop_SetT
+
+
+def _store_deployed(native) -> bool:
+    return bool(native.classMethodValue("%Dictionary.CompiledMethod", "%ExistsId", "Graph.KG.TypedStore||StageProp"))
+
+
+@pytest.mark.xfail(strict=True, reason="needs Graph.KG.TypedStore.StageProp and the AFTER UPDATE trigger (T013, T014)")
+def test_prop_set_t_stages_the_marker_for_the_trigger(world):
+    cur, native, a = world["cur"], world["native"], world["a"]
+    assert _store_deployed(native)
+    cur.execute('UPDATE Graph_KG.rdf_props SET val = Graph_KG.Prop_SetT(%ID, val, ?, ?) WHERE graph_id = ? AND s = ? '
+                'AND "key" = ?', ["false", "S", "", a, "s_alice"])
+    assert native.get("^IVG.PropType", NUL, a, "s_alice") == "S"
+    cur.execute('UPDATE Graph_KG.rdf_props SET val = Graph_KG.Prop_SetT(%ID, val, ?, ?) WHERE graph_id = ? AND s = ? '
+                'AND "key" = ?', ["false", "", "", a, "s_alice"])
+    assert native.get("^IVG.PropType", NUL, a, "s_alice") is None
+
+
+def test_prop_set_t_without_a_marker_writes_as_prop_set(world):
+    """No marker: Prop_SetT is Prop_Set (the 4.7.0 row 35 retype of identical text included)."""
+    cur, a = world["cur"], world["a"]
+    cur.execute('UPDATE Graph_KG.rdf_props SET val = Graph_KG.Prop_SetT(%ID, val, ?, ?) WHERE graph_id = ? AND s = ? '
+                'AND "key" = ?', [31, "", "", a, "i_30"])
+    assert _typed_t(world, "", "i_30") == MARK + "N31"
+    cur.execute('UPDATE Graph_KG.rdf_props SET val = ? WHERE graph_id = ? AND s = ? AND "key" = ?', ["31", "", a, "i_30"])
+    cur.execute('UPDATE Graph_KG.rdf_props SET val = Graph_KG.Prop_SetT(%ID, val, ?, ?) WHERE graph_id = ? AND s = ? '
+                'AND "key" = ?', [31, "", "", a, "i_30"])
+    assert _typed_t(world, "", "i_30") == MARK + "N31"
