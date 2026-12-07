@@ -136,6 +136,12 @@ GROUPS: Dict[str, Group] = {
     # 4.9.0 item 3: edge property updates and the filtered vector search (tests/e2e/test_490_edge_update_e2e.py,
     # tests/e2e/test_490_knn_filter_e2e.py)
     "adapter490": Group("IVG_NS_IVG470ADP", "ADP", "graph_kg"),
+    # 4.9.0 spec 266: the typed row readers in one process across namespaces and schemas
+    # (tests/e2e/test_266_typed_read_layouts_e2e.py). The first holds IVG and gets a RAG schema beside Graph_KG for the
+    # run; the second's Graph_KG.rdf_props is rebuilt in 3.2.0's frozen layout, which no other file could read, so it
+    # is exclusive.
+    "lay266": Group("IVG_R266_NS", "266RN", "graph_kg"),
+    "lay266legacy": Group("IVG_R266_LEGACY_NS", "266RL", "graph_kg", exclusive=True),
     # 4.8.0: setup with no embedding_dimension keeps the width (tests/e2e/test_480_setup_keeps_width_e2e.py, which
     # makes and drops its namespace)
     "llx480w": Group("IVG_NS_IVG470LXW", "LXW", "name"),
