@@ -110,5 +110,3 @@ def test_the_4_8_0_venv_is_never_under_tmp(monkeypatch, tmp_path):
     monkeypatch.delenv("IVG_VENV480")
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     assert legacy_480.venv_dir() == tmp_path / ".cache" / "ivg-bench" / "spec-266" / "venv480"
-    (tmp_path / "ivg470").mkdir()
-    assert legacy_480.venv_dir() == tmp_path / "ivg470" / "venv480"

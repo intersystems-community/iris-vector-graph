@@ -3,7 +3,6 @@
 The 4.8.0 wheel from PyPI goes into a venv of its own, made on first use and reused after:
 
 * ``IVG_VENV480`` when set;
-* else ``~/ivg470/venv480`` on a host that has ``~/ivg470`` (the Studio);
 * else ``~/.cache/ivg-bench/spec-266/venv480``.
 
 Never under ``/tmp``. 4.8.0 runs in a child interpreter of that venv, started with ``-I`` (no ``PYTHONPATH``, no
@@ -44,9 +43,6 @@ ROUTES = {"create_node": "N1", "store_node": "N2", "bulk_create_nodes": "N3", "c
 def venv_dir() -> Path:
     if os.environ.get("IVG_VENV480"):
         return Path(os.environ["IVG_VENV480"]).expanduser()
-    studio = Path.home() / "ivg470"
-    if studio.is_dir():
-        return studio / "venv480"
     return Path.home() / ".cache" / "ivg-bench" / "spec-266" / "venv480"
 
 
