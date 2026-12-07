@@ -931,6 +931,87 @@ CREATE INDEX idx_edges_confidence ON Graph_KG.rdf_edges(JSON_VALUE(qualifiers, '
         cursor.execute(GraphSchema.EKEY_TRIGGER_DDL)
         return {"ekey_trigger": "created"}
 
+    #: Spec 266 (contracts/storage.md, "Triggers"): the row triggers that take a value's type marker away whenever a
+    #: statement touches its row (Graph.KG.TypedStore). AFTER, so a statement that fails or is refused (item 11's
+    #: BEFORE trigger) leaves the marker; ROW_AND_OBJECT, so an object save fires them too. Only %NOTRIGGER skips them.
+    #: (name, table class, DDL); no body holds an apostrophe, ``?`` or ``:1``, which the DB-API driver takes for its own.
+    TYPED_TRIGGERS = (
+        (
+            "ivg_typed_props_upd",
+            "Graph.KG.rdfprops",
+            "CREATE TRIGGER ivg_typed_props_upd AFTER UPDATE ON Graph_KG.rdf_props FOR EACH ROW_AND_OBJECT "
+            "LANGUAGE OBJECTSCRIPT { Do ##class(Graph.KG.TypedStore).AfterUpdateProp({graph_id*O},{s*O},{key*O},"
+            "{graph_id*N},{s*N},{key*N},{val*N}) }",
+        ),
+        (
+            "ivg_typed_props_del",
+            "Graph.KG.rdfprops",
+            "CREATE TRIGGER ivg_typed_props_del AFTER DELETE ON Graph_KG.rdf_props FOR EACH ROW_AND_OBJECT "
+            "LANGUAGE OBJECTSCRIPT { Do ##class(Graph.KG.TypedStore).AfterDeleteProp({graph_id*O},{s*O},{key*O}) }",
+        ),
+        (
+            "ivg_typed_edges_upd",
+            "Graph.KG.rdfedges",
+            "CREATE TRIGGER ivg_typed_edges_upd AFTER UPDATE ON Graph_KG.rdf_edges FOR EACH ROW_AND_OBJECT "
+            "LANGUAGE OBJECTSCRIPT { Do ##class(Graph.KG.TypedStore).AfterUpdateQual({graph_id*O},{s*O},{p*O},"
+            "{o_id*O},{ekey*O},{graph_id*N},{s*N},{p*N},{o_id*N},{ekey*N},{qualifiers*N}) }",
+        ),
+        (
+            "ivg_typed_edges_del",
+            "Graph.KG.rdfedges",
+            "CREATE TRIGGER ivg_typed_edges_del AFTER DELETE ON Graph_KG.rdf_edges FOR EACH ROW_AND_OBJECT "
+            "LANGUAGE OBJECTSCRIPT { Do ##class(Graph.KG.TypedStore).AfterDeleteQual({graph_id*O},{s*O},{p*O},"
+            "{o_id*O},{ekey*O}) }",
+        ),
+    )
+
+    @staticmethod
+    def ensure_typed_triggers(cursor) -> Dict[str, Any]:
+        """Declare spec 266's four marker triggers on ``rdf_props`` and ``rdf_edges`` (:data:`TYPED_TRIGGERS`): ``{name:
+        "created" | "present"}``, or ``{"skipped": reason}`` with nothing declared.
+
+        Skipped before ``Graph.KG.TypedStore`` is compiled (a trigger calling a missing method would fail every UPDATE
+        and DELETE of the table) and before ``rdf_edges.ekey`` exists (the edge triggers name it; spec 234's migration
+        adds it). Presence is read from ``%Dictionary.CompiledTrigger``: INFORMATION_SCHEMA.TRIGGERS lists no trigger
+        of a DDL table on 2026.3. A ``SchemaCursor`` rewrites the table and class names for a non-default IVG Schema.
+        A 4.8.0 ``initialize_schema()`` leaves them in place.
+        """
+        def counts_any(sql: str, *params) -> bool:
+            cursor.execute(sql, *params)
+            row = cursor.fetchone()
+            return bool(row and int(row[0]))
+
+        if not counts_any(
+            "SELECT COUNT(*) FROM %Dictionary.CompiledMethod WHERE parent = 'Graph.KG.TypedStore' "
+            "AND Name = 'AfterDeleteQual'"
+        ):
+            return {"skipped": "Graph.KG.TypedStore not compiled"}
+        if not counts_any(
+            "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS "
+            "WHERE TABLE_SCHEMA = 'Graph_KG' AND TABLE_NAME = 'rdf_edges' AND COLUMN_NAME = 'ekey'"
+        ):
+            return {"skipped": "rdf_edges has no ekey column yet (spec 234's migration adds it)"}
+        classes = sorted({table_class for _, table_class, _ in GraphSchema.TYPED_TRIGGERS})
+        cursor.execute(
+            "SELECT parent, SqlName FROM %Dictionary.CompiledTrigger WHERE parent IN ("
+            + ", ".join(f"'{c}'" for c in classes) + ") AND SqlName %STARTSWITH 'ivg_typed_'"
+        )
+        # By table class, not package: a SchemaCursor asks about (and the dictionary answers) RAG.rdfprops.
+        declared = {(str(parent).rsplit(".", 1)[-1], str(name)) for parent, name in (cursor.fetchall() or [])}
+        status: Dict[str, Any] = {}
+        for name, table_class, ddl in GraphSchema.TYPED_TRIGGERS:
+            if (table_class.rsplit(".", 1)[-1], name) in declared:
+                status[name] = "present"
+                continue
+            cursor.execute(ddl)
+            status[name] = "created"
+        return status
+
+    @staticmethod
+    def typed_triggers_declared(status: Dict[str, Any]) -> bool:
+        """Whether :meth:`ensure_typed_triggers`' reply has all four triggers in place."""
+        return all(status.get(name) in ("created", "present") for name, _, _ in GraphSchema.TYPED_TRIGGERS)
+
     @staticmethod
     def ensure_adjacency_index(cursor) -> Dict[str, Any]:
         """Declare the functional indexes that keep ``^KG("out"/"in"/"label")`` current with their rows (spec 252).
@@ -1040,13 +1121,27 @@ CREATE INDEX idx_edges_confidence ON Graph_KG.rdf_edges(JSON_VALUE(qualifiers, '
             status["column"] = "present"
         filled = 0
         previous_left = None
+        # Spec 266 (route N22): the value is rewritten as it is, so a type marker on the row still holds; %NOTRIGGER
+        # keeps the AFTER UPDATE trigger from killing it. A user without the %NOTRIGGER privilege (SQLCODE -99)
+        # backfills with the trigger firing, and the rows it touches read by their bytes, as said in a warning.
+        hint = " %NOTRIGGER"
         while True:
             # SET val = val recomputes the column; only rows still missing it are touched, a batch at a time.
             # IRIS has no UPDATE TOP; a non-correlated TOP subquery on the row id bounds the batch.
-            cursor.execute(
-                "UPDATE Graph_KG.rdf_props SET val = val WHERE %ID IN ("
-                f"SELECT TOP {GraphSchema.VALUE_KEY_BATCH} %ID FROM Graph_KG.rdf_props WHERE val_key IS NULL AND val IS NOT NULL)"
-            )
+            try:
+                cursor.execute(
+                    f"UPDATE{hint} Graph_KG.rdf_props SET val = val WHERE %ID IN ("
+                    f"SELECT TOP {GraphSchema.VALUE_KEY_BATCH} %ID FROM Graph_KG.rdf_props WHERE val_key IS NULL AND val IS NOT NULL)"
+                )
+            except Exception as exc:
+                if not hint or "-99" not in str(exc):
+                    raise
+                logger.warning(
+                    "rdf_props val_key backfill: this user may not write %%NOTRIGGER (%s); the rows it fills lose any "
+                    "type marker (spec 266) and read by their stored bytes", str(exc).splitlines()[0][:200],
+                )
+                hint = ""
+                continue
             n = getattr(cursor, "rowcount", -1)
             if isinstance(n, int) and n >= 0:
                 filled += n

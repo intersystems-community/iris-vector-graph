@@ -340,8 +340,12 @@ def _fresh_setup(monkeypatch, grants_per_object=0):
 #: tree). 543 with spec 265 story 5: one more class, Graph.KG.LedgerShapeLog (the shape set a revision was validated
 #: against). 544 with spec 265 FR-006: setup reads ^IVG.Ledger("head") to seal a ledger written before 4.8.0 (a fresh
 #: namespace has none, so nothing more is asked). 548 with Graph.KG.TableTune (4.8.0: a commit and bulk_create_nodes
-#: tune the tables they grow), one more class at four round trips; setup itself asks it nothing.
-FRESH_SETUP_ROUND_TRIPS = 548
+#: tune the tables they grow), one more class at four round trips; setup itself asks it nothing. 563 with spec 266:
+#: four more classes (Graph.KG.TypedStore, TypedPropWrite, Cypher.TypedProps, TypedLedgerApply) at four round trips
+#: each, and the typed-storage install's first step, one call of Graph.KG.TypedStore, less the slack 548 left. This
+#: fake runs no class it loaded, so the install stops there; on a fresh namespace it goes on to three catalog reads,
+#: four trigger DDL and one more class call (tests/unit/test_266_typed_triggers.py counts its SQL).
+FRESH_SETUP_ROUND_TRIPS = 563
 
 
 def test_a_fresh_setup_makes_a_fixed_number_of_round_trips(monkeypatch):

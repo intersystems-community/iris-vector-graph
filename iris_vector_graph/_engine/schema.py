@@ -2600,6 +2600,52 @@ class SchemaMixin:
                 created.append(declared_routine_name(stmt))
         return {"created": sorted((n for n in created if n), key=str.upper), "unchanged": unchanged, "failed": {}}
 
+    def _install_typed_storage(self, cursor) -> Dict[str, Any]:
+        """Spec 266: declare the marker triggers (``GraphSchema.ensure_typed_triggers``), then turn typed storage on for
+        the classes just deployed (``Graph.KG.TypedStore.MarkTyped``: ``^IVG.Typed("on")`` and the deploy's
+        fingerprint). Run after the deploy, which compiles ``TypedStore``; idempotent.
+
+        ``{"on": True, "triggers": {...}}`` once both are done. Without all four triggers typed storage stays off (a
+        typed write then refuses, ``ivg_typed_classes_not_deployed``), and setup says why in a warning and goes on, as
+        it does for item 11's trigger. The cursor is a ``SchemaCursor`` on a non-default IVG Schema.
+
+        The class is called once first: a class that failed to compile is still in the class dictionary, and a trigger
+        calling it would fail every UPDATE and DELETE of both tables."""
+        try:
+            runs = _call_classmethod(self._iris_obj(), "Graph.KG.TypedStore", "Sub", "") == "\x00"
+        except Exception as exc:  # noqa: BLE001 - said; nothing is declared, typed writes refuse
+            runs, why = False, str(exc)
+        else:
+            why = "Graph.KG.TypedStore.Sub answered another value"
+        if not runs:
+            logger.warning("Graph.KG.TypedStore does not run (%s); spec 266's marker triggers are not declared and "
+                           "typed storage stays off", _one_line(why, 300))
+            return {"on": False, "skipped": "Graph.KG.TypedStore does not run", "error": why}
+        try:
+            triggers = GraphSchema.ensure_typed_triggers(cursor)
+        except Exception as exc:  # noqa: BLE001 - said; typed storage stays off and typed writes refuse
+            logger.warning(
+                "spec 266's marker triggers on rdf_props/rdf_edges not declared (%s); typed storage stays off and a "
+                "typed write raises ivg_typed_classes_not_deployed until initialize_schema() declares them", exc,
+            )
+            return {"on": False, "error": str(exc)}
+        if not GraphSchema.typed_triggers_declared(triggers):
+            logger.warning("spec 266's marker triggers not declared (%s); typed storage stays off", triggers)
+            return {"on": False, "triggers": triggers}
+        try:
+            self.conn.commit()
+        except Exception as exc:  # noqa: BLE001 - DDL commits itself; nothing else is open here
+            logger.debug("commit after spec 266's trigger DDL: %s", exc)
+        try:
+            _call_classmethod(self._iris_obj(), "Graph.KG.TypedStore", "MarkTyped")
+        except Exception as exc:  # noqa: BLE001 - said; typed storage stays off and a typed write refuses, loudly
+            logger.warning(
+                "typed storage not turned on (Graph.KG.TypedStore.MarkTyped failed: %s); a typed write raises "
+                "ivg_typed_classes_not_deployed until initialize_schema() turns it on", exc,
+            )
+            return {"on": False, "triggers": triggers, "error": str(exc)}
+        return {"on": True, "triggers": triggers}
+
     def _plan_adjacency_index(self, cursor, present: set, callbacks: bool) -> Dict[str, Any]:
         """``GraphSchema.ensure_adjacency_index``'s reply for a run, declaring nothing. A table the run creates gets
         the columns the index reads from the base script."""
@@ -2890,6 +2936,7 @@ class SchemaMixin:
         # LabelIndex, so on a fresh namespace it skipped the adjacency index. Declare it now; "present"
         # on every later run.
         adjacency_index: Dict[str, Any] = {}
+        typed_storage: Dict[str, Any] = {"on": False, "skipped": "IVG's classes are not deployed"}
         arno_loaded: Optional[bool] = None
         if self.capabilities.objectscript_deployed:
             adjacency_index = GraphSchema.ensure_adjacency_index(cursor)
@@ -2902,6 +2949,7 @@ class SchemaMixin:
                     "only where the adjacency index is declared, and not for %%NOINDEX: %s",
                     GraphSchema.EKEY_TRIGGER, exc,
                 )
+            typed_storage = self._install_typed_storage(cursor)
             self._adjacency_indexed_cached = None
             self._native_executor_cached = None  # the deploy may just have brought Exec to PLAN_VERSION
             self._ekey_guard_cached = None  # spec 234's migration may just have added rdf_edges.ekey
@@ -2968,6 +3016,7 @@ class SchemaMixin:
                                       else sorted(set(deploy.compiled) - set(deploy.failed))),
             "kg_built": kg_built,
             "adjacency_index": adjacency_index,
+            "typed_storage": typed_storage,
             "ledger_index": ledger_index,
             "skipped_indexes": skipped_indexes,
             "routines": routines,
@@ -2977,6 +3026,11 @@ class SchemaMixin:
         }
         if ledger_warning:
             status["warnings"].append(ledger_warning)
+        if typed_storage.get("error"):
+            status["warnings"].append(
+                f"typed storage (spec 266) not turned on: {_one_line(typed_storage['error'], 500)}; a typed write raises "
+                "ivg_typed_classes_not_deployed until initialize_schema() turns it on"
+            )
         for table in needs_manual_migration:
             status["warnings"].append(
                 f"{table} holds rows at a vector width other than the configured "

@@ -59,6 +59,10 @@ class _Native:
     def classMethodValue(self, cls, method, *args):
         if (cls, method) == ("%SYSTEM.SYS", "NameSpace"):
             return "IVG2"
+        if (cls, method) == ("Graph.KG.TypedStore", "Sub"):  # spec 266: deployed with the others, and it runs
+            return "\x00"
+        if (cls, method) == ("Graph.KG.TypedStore", "MarkTyped"):
+            return 1
         raise RuntimeError(f"<CLASS DOES NOT EXIST> *{cls}")
 
     def classMethodVoid(self, cls, method, *args):
@@ -86,6 +90,8 @@ def run(caplog):
             patch.object(GraphSchema, "ensure_adjacency_index",
                          staticmethod(lambda cur: {"idx_edges_adj": "created", "idx_labels_adj": "created"})), \
             patch.object(GraphSchema, "bootstrap_kg_global", staticmethod(lambda cur, conn=None, schema="Graph_KG": False)), \
+            patch.object(GraphSchema, "ensure_typed_triggers",
+                         staticmethod(lambda cur: {n: "created" for n, _, _ in GraphSchema.TYPED_TRIGGERS})), \
             caplog.at_level(logging.DEBUG):
         engine = IRISGraphEngine(conn, embedding_dimension=768)
         status = engine.initialize_schema()
@@ -111,6 +117,11 @@ def test_one_info_summary_names_the_namespace_schema_and_classes(run):
 def test_no_warning(run):
     _, _, records = run
     assert [r.getMessage() for r in records if r.levelno >= logging.WARNING] == []
+
+
+def test_typed_storage_is_on(run):
+    _, status, _ = run
+    assert status["typed_storage"]["on"] is True, status["typed_storage"]
 
 
 def test_nothing_names_a_private_function_or_a_namespace_mismatch(run):
