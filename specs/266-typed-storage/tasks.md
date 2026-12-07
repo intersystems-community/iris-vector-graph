@@ -17,7 +17,7 @@ namespaces, under `nice`, 8 cores, one heavy run at a time. Ports come from `tes
 
 ## Phase 1: Setup
 
-- [ ] T001 Rebase `266-typed-storage` onto release-4.9.0 after item 11's bulk and trigger branch merges, and confirm
+- [x] T001 Rebase `266-typed-storage` onto release-4.9.0 after item 11's bulk and trigger branch merges, and confirm
       the `rdf_edges` BEFORE trigger and the `%NOTRIGGER` loader insert are in `iris_vector_graph/bulk_loader.py` and
       `iris_src/src/Graph/KG/Adjacency.cls`
 - [ ] T002 [P] Add the value-kind fixture (every kind in the spec's Edge Cases: `'true'`, `'false'`, `'[1, 2]'`,
