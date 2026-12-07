@@ -16,7 +16,9 @@ import pytest
 
 from iris_vector_graph import typed_kinds as tk
 
-# (name, value, kind): every kind of the spec's Edge Cases (tasks.md T002). The relationship-only floats (NaN and the
+# (name, value, kind): every kind of the spec's Edge Cases (tasks.md T002). Ids follow tests/fixtures/typed_values.py
+# (266-p2-tests, aecc3014); once both branches are merged this list can be `[(c.id, c.value, ORACLE[c.id].kind) for c
+# in CASES]` plus the extra cases here (str_INF, str_NAN, str_1e20, str_bracket_text, ...). The relationship-only floats (NaN and the
 # infinities) are not node values: a node keeps no NaN (prop_values.prop_value stores its text).
 VALUES = [
     ("str_true", "true", "string"),
@@ -26,17 +28,17 @@ VALUES = [
     ("str_nul", "\x00", "string"),
     ("str_empty", "", "string"),
     ("str_0_95", "0.95", "string"),
-    ("str_dot_95", ".95", "string"),
+    ("str_dot95", ".95", "string"),
     ("str_inf", "inf", "string"),
     ("str_1e20", "1e20", "string"),
     ("str_INF", "INF", "string"),
     ("str_NAN", "NAN", "string"),
-    ("str_duration", "P1D", "string"),
+    ("str_p1d", "P1D", "string"),
     ("str_1", "1", "string"),
     ("str_0", "0", "string"),
     ("str_True", "True", "string"),
     ("str_False", "False", "string"),
-    ("str_mark", "\x01x", "string"),
+    ("str_char1", "\x01x", "string"),
     ("str_40", "x" * 40, "string"),
     ("str_plain", "Alice", "string"),
     ("str_t_word", "tree", "string"),
@@ -44,6 +46,7 @@ VALUES = [
     ("float_1_0", 1.0, "float"),
     ("float_1e20", 1e20, "float"),
     ("float_neg0", -0.0, "float"),
+    ("float_1e_07", 1e-07, "float"),
     ("float_0_95", 0.95, "float"),
     ("float_nan", math.nan, "float"),
     ("float_inf", math.inf, "float"),
@@ -63,7 +66,7 @@ VALUES = [
 NODE_VALUES = [v for v in VALUES if not (v[2] == "float" and not math.isfinite(v[1]))]
 
 # data-model.md, "Strings that get the marker S": the expected answers, written out rather than derived.
-NODE_MARKED = {"str_true", "str_false", "str_list", "str_map", "str_nul", "str_mark"}
+NODE_MARKED = {"str_true", "str_false", "str_list", "str_map", "str_nul", "str_char1"}
 REL_MARKED = NODE_MARKED | {"str_0_95", "str_1", "str_0"}
 #: Relationship floats 4.8.0 reads as strings (stored "NAN", "INF", "-INF"): marker F.
 REL_FLOAT_MARKED = {"float_nan", "float_inf", "float_ninf"}
