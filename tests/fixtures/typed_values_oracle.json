@@ -1,0 +1,276 @@
+{
+ "about": "openCypher's answer for RETURN x.p after the value of tests/fixtures/typed_values.py case <id> was stored in x.p. Written by hand from the TCK feature files under tests/tck/features (openCypher TCK 2024.3, vendor/opencypher) and Neo4j's property rules; never from IVG's output. kind is spec 266's spelling; present is whether properties(x) holds the key; value encodes NaN, the infinities and -0.0 as {\"$float\": text}.",
+ "cases": {
+  "str_true": {
+   "kind": "string",
+   "value": "true",
+   "present": true,
+   "neo4j_property": "accepted",
+   "source": "TCK clauses/create/Create1.feature [8] (a string property returns the string); TCK expressions/typeConversion/TypeConversion1.feature [2] (toBoolean('true') takes the string 'true', so 'true' is a string); Neo4j: a property value has the type of the value written (Cypher Manual, Values and types, property types)"
+  },
+  "str_false": {
+   "kind": "string",
+   "value": "false",
+   "present": true,
+   "neo4j_property": "accepted",
+   "source": "TCK clauses/create/Create1.feature [8] (a string property returns the string); TCK expressions/typeConversion/TypeConversion1.feature [2]; Neo4j: a property value has the type of the value written (Cypher Manual, Values and types, property types)"
+  },
+  "str_list": {
+   "kind": "string",
+   "value": "[1, 2]",
+   "present": true,
+   "neo4j_property": "accepted",
+   "source": "TCK clauses/create/Create1.feature [8] (a string property returns the string); TCK expressions/literals/Literals7.feature [17] and Literals8.feature [17] (text that looks like a list or map is a string); Neo4j: a property value has the type of the value written (Cypher Manual, Values and types, property types)"
+  },
+  "str_map": {
+   "kind": "string",
+   "value": "{\"a\": 1}",
+   "present": true,
+   "neo4j_property": "accepted",
+   "source": "TCK clauses/create/Create1.feature [8] (a string property returns the string); TCK expressions/literals/Literals7.feature [17] and Literals8.feature [17] (text that looks like a list or map is a string); Neo4j: a property value has the type of the value written (Cypher Manual, Values and types, property types)"
+  },
+  "str_nul": {
+   "kind": "string",
+   "value": "\u0000",
+   "present": true,
+   "neo4j_property": "accepted",
+   "source": "TCK clauses/create/Create1.feature [8] (a string property returns the string); a one-character string is not '' (TCK expressions/literals/Literals6.feature [1] and [2]); Neo4j: a property value has the type of the value written (Cypher Manual, Values and types, property types)"
+  },
+  "str_empty": {
+   "kind": "string",
+   "value": "",
+   "present": true,
+   "neo4j_property": "accepted",
+   "source": "TCK clauses/create/Create1.feature [8] (a string property returns the string); TCK expressions/literals/Literals6.feature [1]; Neo4j: a property value has the type of the value written (Cypher Manual, Values and types, property types)"
+  },
+  "str_0_95": {
+   "kind": "string",
+   "value": "0.95",
+   "present": true,
+   "neo4j_property": "accepted",
+   "source": "TCK clauses/create/Create1.feature [8] (a string property returns the string); TCK expressions/comparison/Comparison1.feature [9] (a string is never equal to a number); Neo4j: a property value has the type of the value written (Cypher Manual, Values and types, property types)"
+  },
+  "str_dot95": {
+   "kind": "string",
+   "value": ".95",
+   "present": true,
+   "neo4j_property": "accepted",
+   "source": "TCK clauses/create/Create1.feature [8] (a string property returns the string); TCK expressions/comparison/Comparison1.feature [9]; Neo4j: a property value has the type of the value written (Cypher Manual, Values and types, property types)"
+  },
+  "str_inf": {
+   "kind": "string",
+   "value": "inf",
+   "present": true,
+   "neo4j_property": "accepted",
+   "source": "TCK clauses/create/Create1.feature [8] (a string property returns the string); TCK expressions/comparison/Comparison1.feature [9]; Neo4j: a property value has the type of the value written (Cypher Manual, Values and types, property types)"
+  },
+  "str_p1d": {
+   "kind": "string",
+   "value": "P1D",
+   "present": true,
+   "neo4j_property": "accepted",
+   "source": "TCK clauses/create/Create1.feature [8] (a string property returns the string); a string, not a duration (no temporal kind is stored, spec 266 Out of Scope); Neo4j: a property value has the type of the value written (Cypher Manual, Values and types, property types)"
+  },
+  "str_1": {
+   "kind": "string",
+   "value": "1",
+   "present": true,
+   "neo4j_property": "accepted",
+   "source": "TCK clauses/create/Create1.feature [8] (a string property returns the string); TCK expressions/comparison/Comparison1.feature [9]; spec 266 FR-012; Neo4j: a property value has the type of the value written (Cypher Manual, Values and types, property types)"
+  },
+  "str_True": {
+   "kind": "string",
+   "value": "True",
+   "present": true,
+   "neo4j_property": "accepted",
+   "source": "TCK clauses/create/Create1.feature [8] (a string property returns the string); spec 266 FR-012 (pre-4.1.0 boolean spellings read as strings); Neo4j: a property value has the type of the value written (Cypher Manual, Values and types, property types)"
+  },
+  "str_char1": {
+   "kind": "string",
+   "value": "\u0001N5",
+   "present": true,
+   "neo4j_property": "accepted",
+   "source": "TCK clauses/create/Create1.feature [8] (a string property returns the string); a string's characters are its value (TCK expressions/literals/Literals6.feature [5]); Neo4j: a property value has the type of the value written (Cypher Manual, Values and types, property types)"
+  },
+  "str_40": {
+   "kind": "string",
+   "value": "abcdefghijabcdefghijabcdefghijabcdefghij",
+   "present": true,
+   "neo4j_property": "accepted",
+   "source": "TCK clauses/create/Create1.feature [8] (a string property returns the string); TCK expressions/literals/Literals6.feature [6] (a 100-character string returns whole); Neo4j: a property value has the type of the value written (Cypher Manual, Values and types, property types)"
+  },
+  "str_40_list": {
+   "kind": "string",
+   "value": "[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 22]",
+   "present": true,
+   "neo4j_property": "accepted",
+   "source": "TCK clauses/create/Create1.feature [8] (a string property returns the string); TCK expressions/literals/Literals7.feature [17] and Literals8.feature [17] (text that looks like a list or map is a string); Neo4j: a property value has the type of the value written (Cypher Manual, Values and types, property types)"
+  },
+  "int_1": {
+   "kind": "integer",
+   "value": 1,
+   "present": true,
+   "neo4j_property": "accepted",
+   "source": "TCK clauses/create/Create1.feature [12] and Create2.feature [14] (an integer property returns the integer)"
+  },
+  "float_1_0": {
+   "kind": "float",
+   "value": 1.0,
+   "present": true,
+   "neo4j_property": "accepted",
+   "source": "TCK expressions/literals/Literals5.feature [7] (0.0 is a float); TCK clauses/set/Set1.feature [5] (i / 2.0 gives the float 1.0)"
+  },
+  "float_0_95": {
+   "kind": "float",
+   "value": 0.95,
+   "present": true,
+   "neo4j_property": "accepted",
+   "source": "TCK expressions/literals/Literals5.feature [1]"
+  },
+  "float_1e20": {
+   "kind": "float",
+   "value": 1e+20,
+   "present": true,
+   "neo4j_property": "accepted",
+   "source": "TCK expressions/literals/Literals5.feature [13] (an exponent literal is a float: 1e9 is 1000000000.0)"
+  },
+  "float_1e_07": {
+   "kind": "float",
+   "value": 1e-07,
+   "present": true,
+   "neo4j_property": "accepted",
+   "source": "TCK expressions/literals/Literals5.feature [16]; spec 266 US2 scenario 3"
+  },
+  "float_neg0": {
+   "kind": "float",
+   "value": {
+    "$float": "-0.0"
+   },
+   "present": true,
+   "neo4j_property": "accepted",
+   "source": "TCK expressions/literals/Literals5.feature [9] (RETURN -0.0 answers the float 0.0; the TCK compares it equal to 0.0)"
+  },
+  "float_nan": {
+   "kind": "float",
+   "value": {
+    "$float": "nan"
+   },
+   "present": true,
+   "neo4j_property": "accepted",
+   "source": "TCK clauses/return-orderby/ReturnOrderBy1.feature [11] (0.0 / 0.0 is the float NaN); Comparison1.feature [8]; Neo4j stores an IEEE 754 double"
+  },
+  "float_inf": {
+   "kind": "float",
+   "value": {
+    "$float": "inf"
+   },
+   "present": true,
+   "neo4j_property": "accepted",
+   "source": "Neo4j: Float is an IEEE 754 64-bit double, infinities included (Cypher Manual, Values and types); no TCK scenario stores one"
+  },
+  "float_ninf": {
+   "kind": "float",
+   "value": {
+    "$float": "-inf"
+   },
+   "present": true,
+   "neo4j_property": "accepted",
+   "source": "Neo4j: Float is an IEEE 754 64-bit double, infinities included (Cypher Manual, Values and types); no TCK scenario stores one"
+  },
+  "bool_true": {
+   "kind": "boolean",
+   "value": true,
+   "present": true,
+   "neo4j_property": "accepted",
+   "source": "TCK expressions/typeConversion/TypeConversion4.feature [4] (CREATE (:Movie {watched: true}) stores the boolean); Literals1.feature [1]"
+  },
+  "bool_false": {
+   "kind": "boolean",
+   "value": false,
+   "present": true,
+   "neo4j_property": "accepted",
+   "source": "TCK expressions/literals/Literals1.feature [3]"
+  },
+  "null": {
+   "kind": "null",
+   "value": null,
+   "present": false,
+   "neo4j_property": "not stored",
+   "source": "TCK clauses/create/Create1.feature [11] and Create2.feature [17] (a null property is not stored: RETURN n.p is null, +properties counts none)"
+  },
+  "list_12": {
+   "kind": "list",
+   "value": [
+    1,
+    2
+   ],
+   "present": true,
+   "neo4j_property": "accepted",
+   "source": "TCK clauses/set/Set1.feature [5] and [6] (a list property returns the list)"
+  },
+  "list_empty": {
+   "kind": "list",
+   "value": [],
+   "present": true,
+   "neo4j_property": "accepted",
+   "source": "TCK expressions/literals/Literals7.feature [1]; Neo4j stores an empty array"
+  },
+  "list_nested": {
+   "kind": "list",
+   "value": [
+    [
+     1,
+     2
+    ],
+    [
+     3
+    ]
+   ],
+   "present": true,
+   "neo4j_property": "refused",
+   "source": "Neo4j refuses a nested list as a property (homogeneous arrays only; TCK clauses/set/Set1.feature [10], InvalidPropertyType); IVG stores it, and the value is openCypher's list (TCK expressions/literals/Literals7.feature [9]); spec 266 Edge Cases"
+  },
+  "list_nan": {
+   "kind": "list",
+   "value": [
+    1.0,
+    {
+     "$float": "nan"
+    }
+   ],
+   "present": true,
+   "neo4j_property": "accepted",
+   "source": "Neo4j stores a float array holding NaN; TCK clauses/return-orderby/ReturnOrderBy1.feature [11] (NaN is a float); spec 266 Edge Cases"
+  },
+  "map_a1": {
+   "kind": "map",
+   "value": {
+    "a": 1
+   },
+   "present": true,
+   "neo4j_property": "refused",
+   "source": "Neo4j refuses a map property (TCK clauses/set/Set1.feature [10], InvalidPropertyType); IVG stores it and spec 266 US1 scenario 3 requires the map back; value per TCK expressions/literals/Literals8.feature [8]"
+  },
+  "map_empty": {
+   "kind": "map",
+   "value": {},
+   "present": true,
+   "neo4j_property": "refused",
+   "source": "as map_a1; value per TCK expressions/literals/Literals8.feature [1]"
+  },
+  "map_nested": {
+   "kind": "map",
+   "value": {
+    "a": {
+     "b": [
+      1,
+      2
+     ]
+    }
+   },
+   "present": true,
+   "neo4j_property": "refused",
+   "source": "as map_a1; value per TCK expressions/literals/Literals8.feature [14] and [18]"
+  }
+ }
+}

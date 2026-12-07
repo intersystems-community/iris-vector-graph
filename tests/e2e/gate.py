@@ -221,6 +221,13 @@ GROUPS: Dict[str, Group] = {
     # 4.8.0: test_480_retune_growth_e2e grows its tables to 200,000 nodes from as setup tuned them and tunes them
     # (TUNE TABLE drops the namespace's cached plans), so no other file may share it.
     "retune480": Group("IVG_RETUNE_NAMESPACE", "480RT", "graph_kg", exclusive=True),
+    # 4.9.0 spec 266 (typed storage): the 4.8.0 wheel's namespace (test_266_legacy_480_e2e) and its fingerprint swap
+    # (test_266_fingerprint_e2e), each made and dropped by its file; the SC-001 and SC-002 matrices, which write
+    # every value kind through every writer into the default graph and g266 of a namespace of their own.
+    "legacy266": Group("IVG_NS_IVG470TLG", "266LG", "name"),
+    "fp266": Group("IVG_NS_IVG470TFP", "266FP", "name"),
+    "mx266": Group("IVG_NS_IVG470TMX", "266MX", "graph_kg"),
+    "fm266": Group("IVG_NS_IVG470TFM", "266FM", "graph_kg"),
 }
 #: Namespace variables an E2E module cannot be given per run, and why (tests/unit/test_460_gate_namespace_vars.py).
 SESSION_NAMESPACES: Dict[str, str] = {
