@@ -24,10 +24,10 @@ Node value (`rdf_props.val`), as 4.8.0's `RETURN x.p` reads it:
 | any other text (including `'1'`, `'0'`, `'True'`, `'False'`) | string                                                     |
 
 Relationship leaf (`rdf_edges.qualifiers`), as 4.8.0 reads it: a JSON number an integer or float as JSON spells it, a
-JSON boolean a boolean, a JSON array or object a list or map, a JSON string that spells a number a number, `"NAN"`,
-`"INF"`, `"-INF"` the float, a JSON string whose text is one of the node table's boolean, list, map or `$Char(0)` cases
-that kind (KNOWN_ISSUES line 498), any other JSON string a string. T016 confirms each case on 4.8.0 before this table
-is final.
+JSON boolean a boolean, a JSON array or object a list or map, a JSON string that spells a number (`0.95`, `1`; not
+`.95` or `1e20`) a number, a JSON string whose text is one of the node table's boolean, list, map or `$Char(0)` cases
+that kind (KNOWN_ISSUES line 498), any other JSON string a string, `"NAN"`, `"INF"` and `"-INF"` included. Each case is
+measured on v4.8.0 (research.md R4, live checks).
 
 ## Bytes carry the kind where they can
 
@@ -35,37 +35,37 @@ A writer stores each kind in a form whose bytes already say it, so markers stay 
 
 - a node float is always an IRIS `$DOUBLE` (`1.0`, `3.0`, `-0.0` included), an integer an IRIS integer;
 - a relationship float is a JSON number spelled with a point or an exponent (`1.0`, `1e+20`), written by IVG's own
-  JSON builder (`CY_QSET_T`), never through a `%ToJSON` that drops the point (T016 confirms the stored bytes keep
-  it; if IRIS cannot keep it, an integral float gets a marker and the guard adds "JSON number without a point or
-  exponent" on relationships);
-- NaN and the infinities on relationships are the JSON strings `"NAN"`, `"INF"`, `"-INF"`, which 4.8.0 already reads
-  as those floats.
+  JSON builder (`CY_QSET_T`), which splices the number's text into the qualifiers: `%Set(key, text, "number")` stores
+  `1.0` as `1`, while `%FromJSON` and `%ToJSON` keep a number token byte for byte (research.md R4), so 4.8.0 reads
+  the float as a float and it needs no marker;
+- NaN and the infinities on relationships are the JSON strings `"NAN"`, `"INF"`, `"-INF"`, which 4.8.0 reads as those
+  strings, so each gets the marker `F`.
 
-So a marker is left only for a **string** that 4.8.0 would read as another kind:
+So a marker is left for a **string** that 4.8.0 would read as another kind, and for a relationship NaN or infinity:
 
-| Store        | Strings that get the marker `S`                                                                                                                                                                           |
-| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| node         | `true`, `false`, `$Char(0)` (the one-character string), text that parses as a JSON list or map, text starting with `$Char(1)`                                                                             |
-| relationship | a JSON string whose text is any of the node cases, spells a number, or is `"NAN"`, `"INF"`, `"-INF"` (KNOWN_ISSUES: 4.8.0 reads a `create_edge` string `'true'` or `'[1, 2]'` as the boolean or list too) |
-
-T016 confirms the 4.8.0 relationship reading of each case before the table is final.
+| Store        | Marker `S` (a string)                                                                                                                                                     | Marker `F` (a float)                                                |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| node         | `true`, `false`, `$Char(0)` (the one-character string), text that parses as a JSON list or map, text starting with `$Char(1)`                                             | none: a node float is a `$DOUBLE`                                   |
+| relationship | a JSON string whose text is any of the node cases or spells a number (KNOWN_ISSUES: 4.8.0 reads a `create_edge` string `'true'` or `'[1, 2]'` as the boolean or list too) | NaN, infinity and minus infinity, stored `"NAN"`, `"INF"`, `"-INF"` |
 
 ## The read guard
 
-The SQL consults a marker only for stored text in the table above; the guard is generated from that table, and a
-unit test (T005) asserts that every marked case passes the guard and that no other case does. Every other value
-takes today's path with no marker lookup.
+A reader consults a marker only for stored text in the table above. Node readers (`CY_TYPED_ID`, `CY_SORT_ID`,
+`CY_PROPS_MAP_T`, `Graph.KG.Cypher.TypedProps.GetT`) make the test inside their ObjectScript, on the value they have
+already read; a relationship read is a SQL `CASE` on the leaf's text in front of `CY_RPROP_T`. Both are generated from
+`iris_vector_graph.typed_kinds` (`node_guard`, `rel_guard_sql`); a unit test (T005) asserts that every marked case
+passes the guard and that no other case needs it, and holds the readers' ObjectScript to `node_guard`. Every other value
+reads by its bytes with no marker lookup.
 
 ## Markers
 
 A marker exists only when the value's kind differs from its 4.8.0 reading.
 
-| Global                                      | Value                                                          |
-| ------------------------------------------- | -------------------------------------------------------------- |
-| `^IVG.PropType(graph_id, s, key)`           | the kind letter                                                |
-| `^IVG.QualType(graph_id, s, p, o_id, ekey)` | `$LB(leaf, kind, leaf, kind, ...)` for the leaves that differ  |
-| `^IVG.PropType("k", key)` (fallback, R2)    | count of markers for `key`, only if the Phase 2 spike needs it |
-| `^IVG.EdgePropType(ts, s, p, o, key)`       | the kind letter for a temporal edge attribute that differs     |
+| Global                                      | Value                                                         |
+| ------------------------------------------- | ------------------------------------------------------------- |
+| `^IVG.PropType(graph_id, s, key)`           | the kind letter                                               |
+| `^IVG.QualType(graph_id, s, p, o_id, ekey)` | `$LB(leaf, kind, leaf, kind, ...)` for the leaves that differ |
+| `^IVG.EdgePropType(ts, s, p, o, key)`       | the kind letter for a temporal edge attribute that differs    |
 
 Every subscript that can be NULL or `''` (`graph_id` for the default graph, a NULL `ekey`) is stored as `$Char(0)`;
 `Graph.KG.TypedStore` maps it, and the trigger bodies only ever call `TypedStore` (never subscript `{col*O}` directly).
@@ -91,6 +91,7 @@ fingerprint 4.9.0 deployed; a typed write compares it with `^IVG.Deploy("fingerp
 | 4.9.0 write of a value read correctly by bytes | killed (if one was there)                                                  |
 | any SQL UPDATE or object save of the row       | killed by the AFTER UPDATE trigger, then set again by a 4.9.0 typed writer |
 | row DELETE                                     | killed by the AFTER DELETE trigger                                         |
+| `TRUNCATE TABLE`                               | fires no trigger: the truncating path kills the markers of its scope       |
 | older-IVG write that runs a statement          | killed by the trigger; value reads by bytes                                |
 | older-IVG write that runs no statement         | kept (the stated exception, FR-017)                                        |
 | re-key, legacy rescue, graph move              | moved or killed in the same step                                           |
@@ -102,8 +103,11 @@ not only the leaf it sets) in `^||IVG.Stage(key)` before the statement. The AFTE
 marker and then moves a staged marker for the row's new key into place, inside the statement and so inside its
 transaction; a failed or rolled-back statement leaves no marker, and the stage is killed at the end of the statement
 whatever happens (T008). A typed INSERT sets its marker directly after the insert, in the same transaction, and kills
-any marker already at that key. No IVG delete uses `%NOTRIGGER` (a static test pins it). Every IVG path that empties a table or a graph without
-row deletes (a `TRUNCATE`, a graph drop, a test reset) kills the marker globals for that scope in the same step, and
+any marker already at that key. No IVG delete uses `%NOTRIGGER` (a static test pins it). `TRUNCATE TABLE` fires no
+`AFTER DELETE` trigger (measured with the four triggers declared, research.md R4), so a marker outlives a truncated row unless the
+path kills it. Every IVG path that empties a table or a graph (a `TRUNCATE`, a graph drop, a test reset) kills the
+marker globals of its scope in the same step through `Graph.KG.TypedStore.KillGraph` or `KillAll`, which T012c tests
+for each, and
 `BulkLoader`'s `%NOTRIGGER` insert kills any marker at the keys it inserts. The `val_key` backfill (`UPDATE ... SET
 val = val`, route N22) saves and restores the markers of the rows it touches, because its own trigger kills them.
 

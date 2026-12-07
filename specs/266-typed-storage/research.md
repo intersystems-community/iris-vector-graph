@@ -55,19 +55,55 @@ minute by natural key, 74 million by rowid, 9.6 million for a column `UPDATE`.
 
 The cost is the extra UDF argument per value, not the `$Get` of the global.
 
-**Decision.** The marker is consulted only for text that is ambiguous, and inside functions that already run:
+**Decision.** The marker is consulted only for text that can carry one, inside functions that already run, and a node
+value is read by its row:
 
-1. `RETURN x.p`: the translator wraps the existing `CY_TYPED(val)` so the marker lookup runs only when the text could
-   be another kind (`'true'`, `'false'`, `$Char(0)`, text starting with `[` or `{`; for relationships also
-   number-like text). Every other value takes today's path with no extra argument.
+1. `RETURN x.p`: `CY_TYPED_ID(pN.%ID)` replaces `CY_TYPED(%EXACT(pN.val))`. It reads the row's `graph_id`, `s`, `key`
+   and `val` from the data global (contracts/storage.md, "The row readers") and looks the marker up only when the
+   text could be another kind (`'true'`, `'false'`, `$Char(0)`, text starting with `[`, `{` or `$Char(1)`).
 2. `properties(n)`, a whole node and `collect(n)`: the lookup moves inside the typed twin of `CY_PROPS_MAP` and inside
    `Graph.KG.Cypher.Props.Get`, which already hold `s` and the key.
-3. `ORDER BY`: one typed sort-key function replaces today's text sort key.
+3. `ORDER BY x.p`: `CY_SORT_ID(pN.%ID)` replaces `CY_SORT_KEY(pN.val, 'x')`; an unmarked value gets
+   `CY_SORT_KEY`'s own key.
+4. `RETURN r.k`: a SQL `CASE` on the leaf's text (`typed_kinds.rel_guard_sql`) in front of `CY_RPROP_T`, with
+   `CY_REL_PROP` for every other row.
 
-**Gate.** Phase 2 rebuilds the R2 benchmark with this reader and must show every shape within 5% of 4.9.0 without the
-feature (SC-005) before any user story starts. If a shape stays over, the lead stops and reports; the fallback is a
-per-key flag (`^IVG.PropType("k", key)` set while any marker for that key exists) that lets the SQL skip the lookup
-for keys that never held a marker.
+**Gate (T018, SC-005).** `scripts/bench/typed_read_spike.py` on the Studio, scratch namespace IVG470R1:
+100,000 nodes of five properties and 100,000 relationships, about 1% marked values. There were 10 interleaved A/B runs
+of each shape after 2 warm runs, with every row fetched over the DB-API. The table gives the on/off median minus 1.
+The guard and per-key-flag columns are the reader this section first proposed: a SQL `CASE` on the node guard in front
+of `CY_TYPED_T(val, graph_id, s, key)` and `CY_SORT_T(val, CY_PKIND_T(...))`. The per-key flag also read typed only
+the keys that held a marker, and it was measured on the two shapes over budget. The row-reader column is the reader
+adopted, measured after its layout lookup was keyed by namespace and table.
+
+| Shape                  | Guard  | Guard and per-key flag | Row reader |
+| ---------------------- | ------ | ---------------------- | ---------- |
+| `RETURN n.a, n.b, n.c` | +6.40% | +5.73%                 | -18.81%    |
+| `properties(n)`        | +2.26% | not run                | +1.32%     |
+| `ORDER BY n.p`         | +8.06% | +3.19%                 | +0.68%     |
+| `WHERE n.c = 'v7'`     | +2.35% | not run                | +2.35%     |
+| `RETURN r.p`           | +2.52% | not run                | +3.93%     |
+
+The row reader passes every shape. Both arms answer the same 100,000 rows for each shape. They differ only in the
+marked cells: 1,914 for `RETURN n.a, n.b, n.c`, 2,861 for `properties(n)`, 4,907 for `RETURN r.p` and none for
+`ORDER BY`, which returns no property. Before the layout fix the row reader measured -25.26%, +2.59%, +2.94%, +2.09% and
++2.29%. After it, but before `CY_SORT_ID` called `CY_SORT_KEY` directly, `ORDER BY n.p` measured +4.89% and then +5.46%.
+
+**Why the guard costs what it does.** Probes on the same data, interleaved:
+
+- The `CASE` costs about 7% by itself, even with the same function on both branches: IRIS evaluates the guard's
+  `%EXACT`, `IN` and `SUBSTRING` per row and gains nothing from it.
+- Every extra argument costs, whether it is a literal or a column. Three more arguments on each of three columns cost
+  about 13%, which is why the first R2 reader (`%ID` passed beside `val`) and `CY_TYPED_T`'s three key columns were
+  over budget. The `$Get` of the marker global is not what costs.
+- A function given the row's `%ID` alone reads the row from the data global itself. The query then reads no `val` of
+  its own, so SQL skips the data node it would have fetched: 25% to 33% faster for `RETURN n.a, n.b, n.c`, and about
+  19% at the gate's load.
+- Each class-method call costs per row: going through `CY_SORT_T` to reach `CY_SORT_KEY` put `ORDER BY` near the 5%
+  limit, and calling `CY_SORT_KEY` directly took it back to +0.7%.
+
+Run logs and result files stay outside the repository with the lead. The script at f5b96268 still has the guard
+spelling (`--mode guard`, `--key-flag`). The current script measures the row reader only.
 
 ## R3. Write cost on the bulk paths
 

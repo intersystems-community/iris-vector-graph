@@ -109,9 +109,9 @@ legacy spelling.
    functional-index callbacks and item 11's BEFORE trigger; a staged marker never outlives a failed or rolled-back
    statement; natural-key kills (`{col*O}`) match the rowid kills measured in research; and research R4 (IRIS keeps `1.0`? float text inside lists? any 4.8.0 direct global write to
    `rdf_edges`?).
-4. Read-path spike: the ambiguity-guarded `CY_TYPED_T`, the marker read inside `CY_PROPS_MAP_T` and `Props.Get`, the
-   typed sort key. Re-run the R2 benchmark with interleaved A/B runs: every shape within 5% (SC-005). Over budget:
-   stop and report to the lead; fallback is the per-key flag (research R2).
+4. Read path: the row readers `CY_TYPED_ID` and `CY_SORT_ID` (research R2), the marker read inside `CY_PROPS_MAP_T`
+   and `Props.Get`. Re-run the R2 benchmark with interleaved A/B runs: every shape within 5% (SC-005). Over budget:
+   stop and report to the lead.
 
 **Phase 3, US1 (P1): strings stay strings; Phase 4, US2 (P1): relationship types survive Cypher.** Writers set sparse
 markers and native JSON; readers go through the typed names; Bolt/REST/GraphQL cases. Gate: the SC-001 matrix rows for these
