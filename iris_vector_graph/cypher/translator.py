@@ -50,19 +50,12 @@ _translation_prop_set: contextvars.ContextVar = contextvars.ContextVar("ivg_tran
 #: rewrite appends its alias to the list (4.6.0 R310, see _unwind_by_position).
 _unwind_by_index: contextvars.ContextVar = contextvars.ContextVar("ivg_unwind_by_index", default=None)
 
-#: Spec 266 read-path spike (T017): read `RETURN x.p`, `properties(x)` and `ORDER BY x.p` through the typed twins
-#: (CY_TYPED_T, CY_PROPS_MAP_T, CY_SORT_T, CY_RPROP_T), each behind the read guard of iris_vector_graph.typed_kinds,
-#: so a value whose stored text cannot carry a marker takes 4.8.0's function with no marker lookup. Off by default
-#: until the typed writers and decoders exist (spec 266 US1, US2); the SC-005 benchmark
-#: (scripts/bench/typed_read_spike.py) turns it on and off.
+#: Spec 266 typed reads (T017): `RETURN x.p` and `ORDER BY x.p` of a node value read the rdf_props row by its %ID
+#: (CY_TYPED_ID, CY_SORT_ID: each reads the row's value and, only for text that can carry one, its marker, from the
+#: data global), `properties(x)` reads through CY_PROPS_MAP_T, and `RETURN r.k` through CY_RPROP_T behind the leaf guard
+#: of iris_vector_graph.typed_kinds. Off by default until the typed writers and decoders exist (spec 266 US1, US2); the
+#: SC-005 benchmark (scripts/bench/typed_read_spike.py) turns it on and off.
 TYPED_READS: bool = os.environ.get("IVG_TYPED_READS", "") == "1"
-#: How a typed node read is spelled: "guard" (a SQL CASE over typed_kinds.node_guard_sql in front of CY_TYPED_T /
-#: CY_SORT_T, 4.8.0's function otherwise) or "rowid" (CY_TYPED_ID / CY_SORT_ID of the rdf_props row's %ID, which read
-#: the row and its marker themselves). The SC-005 benchmark measures both.
-TYPED_READS_MODE: str = os.environ.get("IVG_TYPED_READS_MODE", "guard")
-#: The per-key flag of research R2, for measurement: when a set, a RETURN of a key outside it reads as 4.8.0 does (no
-#: marker can exist for it). None: every key is read typed.
-TYPED_KEYS: Optional[set] = None
 
 _PROP_VAL_COL = re.compile(r"^%EXACT\((p\d+)\.val\)$|^(p\d+)\.val$")
 
@@ -73,33 +66,20 @@ def _typed_prop_alias(sql: str) -> Optional[str]:
     return (m.group(1) or m.group(2)) if m else None
 
 
-def _typed_return_sql(sql: str, key: Optional[str] = None) -> str:
-    """A RETURN column of a stored node value, `CY_TYPED(sql)`, or under TYPED_READS the typed read."""
-    plain = f"{_fn('CY_TYPED')}({sql})"
+def _typed_return_sql(sql: str) -> str:
+    """A RETURN column of a stored node value, `CY_TYPED(sql)`, or under TYPED_READS `CY_TYPED_ID` of its row."""
     alias = _typed_prop_alias(sql) if TYPED_READS else None
-    if alias is None or (TYPED_KEYS is not None and key is not None and key not in TYPED_KEYS):
-        return plain
-    if TYPED_READS_MODE == "rowid":
-        return f"{_fn('CY_TYPED_ID')}({alias}.%ID)"
-    from iris_vector_graph.typed_kinds import node_guard_sql
-
-    typed = f'{_fn("CY_TYPED_T")}({sql}, {alias}.graph_id, {alias}.s, {alias}."key")'
-    return f"CASE WHEN {node_guard_sql(alias + '.val')} THEN {typed} ELSE {plain} END"
+    if alias is None:
+        return f"{_fn('CY_TYPED')}({sql})"
+    return f"{_fn('CY_TYPED_ID')}({alias}.%ID)"
 
 
 def _typed_sort_key(expr: str) -> Optional[str]:
-    """Under TYPED_READS, the guarded typed sort key of a stored node value `expr`; None for any other expression."""
+    """Under TYPED_READS, the typed sort key of a stored node value `expr` (CY_SORT_ID of its row); None otherwise."""
     alias = _typed_prop_alias(expr) if TYPED_READS else None
     if alias is None:
         return None
-    if TYPED_READS_MODE == "rowid":
-        return f"%EXACT({_fn('CY_SORT_ID')}({alias}.%ID))"
-    from iris_vector_graph.typed_kinds import node_guard_sql
-
-    val = f"{alias}.val"
-    kind = f'{_fn("CY_PKIND_T")}({alias}.graph_id, {alias}.s, {alias}."key")'
-    return (f"%EXACT(CASE WHEN {node_guard_sql(val)} THEN {_fn('CY_SORT_T')}({val}, {kind}) "
-            f"ELSE {_fn('CY_SORT_KEY')}({val}, 'x') END)")
+    return f"%EXACT({_fn('CY_SORT_ID')}({alias}.%ID))"
 
 
 def _typed_rel_prop_sql(alias: str, key: str, plain: str) -> str:
@@ -34139,7 +34119,7 @@ def translate_return_clause(ret, context):
             elif (_typed or _arith_col) and not (_reads_unwound_json_value(item.expression, context) and not _typed_elem):
                 # R218: read as the type it is stored with, under any driver; GROUP BY below keeps the plain `sql`
                 # (an unwound element of a list a row holds, or arithmetic over one, reads through CY_JSON_TYPED below: R310)
-                context.select_items.append(f"{_typed_return_sql(sql, getattr(item.expression, 'property_name', None)) if _typed else _fn('CY_TYPED') + '(' + sql + ')'} AS {safe}")
+                context.select_items.append(f"{_typed_return_sql(sql) if _typed else _fn('CY_TYPED') + '(' + sql + ')'} AS {safe}")
                 context.typed_value_aliases.append(safe)
             elif not _typed_elem and _unwound_known_text(item.expression, sql, context) is not None:
                 # 4.6.0 R308: an UNWIND row of a list known before the query runs, typed by the list's own elements

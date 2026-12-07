@@ -1,9 +1,10 @@
 """Value kinds, markers and the read guard of typed storage (spec 266, data-model.md).
 
 One table, read by both sides: a writer asks `node_marker` / `rel_marker` whether a value needs a marker, and the
-translator puts `node_guard_sql` / `rel_guard_sql` in front of a typed read, so the SQL looks the marker up only for
-stored text that can carry one. `node_guard` and `rel_guard` are the Python twins of the two SQL guards (the unit
-tests hold them to the table; the integration tests hold the SQL to the twins).
+reader looks the marker up only for stored text that can carry one: `node_guard` is the test the node readers
+(CY_TYPED_ID, CY_SORT_ID, CY_PROPS_MAP_T, Graph.KG.Cypher.TypedProps.GetT) make inside their ObjectScript, and
+`rel_guard_sql` the SQL the translator puts in front of a relationship read, with `rel_guard` its Python twin (the unit
+tests hold them to the table; the integration tests hold the SQL and the ObjectScript to the twins).
 
 A value gets a marker only when 4.8.0's reading of its stored bytes answers another kind or value than was written.
 Bytes carry the kind where they can (a node float is a `$DOUBLE`, a relationship float a JSON number spelled with a
@@ -122,26 +123,10 @@ def node_marker(kind: str, value: Any) -> Optional[str]:
 
 
 def node_guard(stored: Any) -> bool:
-    """The Python twin of `node_guard_sql`: whether the stored bytes can carry a marker."""
+    """Whether stored node bytes can carry a marker: the test each node reader makes before its marker lookup."""
     if not isinstance(stored, str):
         return False
     return stored in NODE_MARKED_TEXTS or stored[:1] in NODE_MARKED_PREFIXES
-
-
-def _sql_char(text: str) -> str:
-    if text == "\x00":
-        return "CHAR(0)"
-    if text == "\x01":
-        return "CHAR(1)"
-    return "'" + text.replace("'", "''") + "'"
-
-
-def node_guard_sql(col: str) -> str:
-    """SQL true for a stored node value that can carry a marker (`node_guard`); NULL or false for any other."""
-    exact = f"%EXACT({col})"
-    whole = ", ".join(_sql_char(t) for t in NODE_MARKED_TEXTS)
-    first = ", ".join(_sql_char(p) for p in NODE_MARKED_PREFIXES)
-    return f"({exact} IN ({whole}) OR SUBSTRING({exact}, 1, 1) IN ({first}))"
 
 
 # ---------------------------------------------------------------------------------------------------------------------

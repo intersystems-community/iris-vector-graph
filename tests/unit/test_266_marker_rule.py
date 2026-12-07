@@ -147,15 +147,29 @@ def test_rel_guard_sql_none_for_a_key_it_cannot_spell():
     assert tk.rel_guard_sql("e2.qualifiers", "w_1") is not None
 
 
-def test_node_guard_sql_is_built_from_the_table():
-    sql = tk.node_guard_sql("p2.val")
+def _udf_body(name):
+    from iris_vector_graph.schema import GraphSchema
+
+    for sql in GraphSchema.get_procedures_sql_list():
+        if f"FUNCTION Graph_KG.{name}(" in sql:
+            return sql[sql.index("{"):]
+    raise AssertionError(f"{name} is not defined")
+
+
+def _os_literal(text):
+    return {"\x00": "$Char(0)", "\x01": "$Char(1)"}.get(text, f'"{text}"')
+
+
+@pytest.mark.parametrize("name", ["CY_TYPED_ID", "CY_SORT_ID"])
+def test_the_row_readers_guard_is_the_tables(name):
+    """CY_TYPED_ID and CY_SORT_ID look the marker up only behind node_guard's test, spelled in their ObjectScript."""
+    body = _udf_body(name)
+    guard = body[body.index("If (v = "):body.index("^IVG.PropType")]
     for text in tk.NODE_MARKED_TEXTS:
-        literal = "CHAR(0)" if text == "\x00" else f"'{text}'"
-        assert literal in sql
+        assert f"(v = {_os_literal(text)})" in guard, text
     for prefix in tk.NODE_MARKED_PREFIXES:
-        literal = "CHAR(1)" if prefix == "\x01" else f"'{prefix}'"
-        assert literal in sql
-    assert "%EXACT(p2.val)" in sql
+        assert f"($Extract(v) = {_os_literal(prefix)})" in guard, prefix
+    assert guard.count(" || ") == len(tk.NODE_MARKED_TEXTS) + len(tk.NODE_MARKED_PREFIXES) - 1
 
 
 def test_rel_guard_sql_names_the_leaf():
