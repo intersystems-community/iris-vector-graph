@@ -80,13 +80,13 @@ def world(iris_connection):
 
 
 def _lb(*items):
-    """A $LISTBUILD of `items` for the Native API."""
+    """A $LISTBUILD of `items`, as the bytes the Native API stores for a string value."""
     from iris import IRISList
 
     out = IRISList()
     for item in items:
         out.add(item)
-    return out
+    return out.getBuffer()
 
 
 def _one(cur, sql, params=()):
@@ -330,3 +330,26 @@ def test_qset_t_appends_a_new_leaf_and_starts_from_nothing(world):
 def test_qset_t_keeps_other_leaves_bytes(world):
     got = _one(world["cur"], "SELECT Graph_KG.CY_QSET_T(?, ?, ?, ?)", ['{"f":1.0,"s":"0.95","l":[1.0,2]}', "k", "1", "integer"])
     assert got == '{"f":1.0,"s":"0.95","l":[1.0,2],"k":1}'
+
+
+# ------------------------------------------------------------------------------------------- every function from ObjectScript
+
+
+def test_every_function_from_objectscript_answers_as_from_sql(world):
+    """Each function's generated class (Graph.KG.func<NAME without _>), called from ObjectScript over the Native API,
+    answers what the SQL call answers."""
+    call, cur, a, b = world["native"].classMethodValue, world["cur"], world["a"], world["b"]
+    cases = [
+        ("CY_PKIND_T", ["", a, "s_true"]),
+        ("CY_PROPS_MAP_T", [a, "Graph_KG.rdf_props", ""]),
+        ("CY_RPROPS_MAP_T", [world["quals"], "", a, "R", b, 0]),
+        ("CY_SORT_T", ["true", "S"]),
+        ("CY_JCMP_T", [MARK + "Strue", "j", "true", "s", "="]),
+        ("CY_QSET_T", ['{"a":1}', "w", "3", "float"]),
+    ]
+    for name, args in cases:
+        cls = name.replace("_", "")
+        from_os = call(f"Graph.KG.func{cls}", cls, *args)
+        from_sql = _one(cur, f"SELECT Graph_KG.{name}({', '.join('?' for _ in args)})", args)
+        assert str(from_os) == str(from_sql), name
+    assert call("Graph.KG.funcCYQSETT", "CYQSETT", '{"a":1}', "w", "3", "float") == '{"a":1,"w":3.0}'
