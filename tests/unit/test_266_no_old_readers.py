@@ -30,7 +30,9 @@ from iris_vector_graph.cypher.parser import parse_query
 REPO = Path(__file__).resolve().parents[2]
 TCK = REPO / "tests" / "tck" / "features"
 
-#: contracts/storage.md, the 4.8.0 readers of the "twin" column (CY_JSON_TYPED and CY_JSON_NUM are exempt there)
+#: contracts/storage.md, the 4.8.0 readers of the "twin" column (CY_JSON_TYPED and CY_JSON_NUM are exempt there). The
+#: contract's IVGJSONVALUE is the 4.5.x name of the qualifier reader 4.8.0 creates as Graph_KG.JSON_VALUE
+#: (legacy_manifest.py): both names are listed, over a qualifier leaf only.
 OLD_READERS = ("CY_TYPED", "CY_PROPS_MAP", "CY_REL_PROP", "CY_JSON_TYPE", "IVGJSONVALUE", "JSON_VALUE",
                "CY_RETYPE_MAP", "CY_SORT_KEY", "CY_JCMP", "CY_CMP", "CY_VALUE_TYPE", "CY_LIST_ELEM",
                "CY_JSON_LISTMAP", "CY_TOSTRING", "CY_REL_TOSTRING", "CY_STR_SIZE", "CY_ARITH")
