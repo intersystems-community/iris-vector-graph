@@ -159,18 +159,29 @@ def test_pkind_t(world):
 # ---------------------------------------------------------------------------------------------------------- the node guard
 
 
-def test_node_guard_sql_matches_its_twin(world):
-    """The SQL guard and `typed_kinds.node_guard` agree on every stored value of the world."""
-    cur = world["cur"]
-    guard = tk.node_guard_sql("val")
-    cur.execute(f'SELECT "key", CASE WHEN {guard} THEN 1 ELSE 0 END FROM Graph_KG.rdf_props WHERE graph_id = ? AND s = ?',
-                ["", world["a"]])
-    got = {k: int(v) for k, v in cur.fetchall()}
-    want = {k: int(tk.node_guard(v)) for g, s, k, v, m in world["props"] if g == ""}
-    assert got == want
-    for g, s, k, v, m in world["props"]:
-        if m:
-            assert want[k] == 1, k
+def test_row_readers_look_a_marker_up_only_behind_the_node_guard(world):
+    """With a marker S set on every value of the node, CY_TYPED_ID marks as a string exactly the values whose text
+    `typed_kinds.node_guard` says can carry one; a number reads as its number, any other text as itself."""
+    cur, native, a = world["cur"], world["native"], world["a"]
+    props = [p for p in world["props"] if p[0] == ""]
+    try:
+        for g, s, k, v, m in props:
+            native.set("S", "^IVG.PropType", NUL, s, k)
+        cur.execute('SELECT "key", Graph_KG.CY_TYPED_ID(%ID) FROM Graph_KG.rdf_props WHERE graph_id = ? AND s = ?',
+                    ["", a])
+        got = dict(cur.fetchall())
+    finally:
+        for g, s, k, v, m in props:
+            native.kill("^IVG.PropType", NUL, s, k)
+            if m:
+                native.set(m, "^IVG.PropType", NUL, s, k)
+    for g, s, k, v, m in props:
+        if tk.node_guard(v):
+            assert got[k] == MARK + "S" + v, k
+        elif isinstance(v, (int, float)):
+            assert got[k] == MARK + ("N" if isinstance(v, int) else "D") + str(v), k
+        else:
+            assert got[k] == v, k
 
 
 # ------------------------------------------------------------------------------------------------------------ CY_PROPS_MAP_T

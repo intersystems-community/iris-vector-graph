@@ -45,3 +45,15 @@ def test_generated_class_name_is_new(name):
 def test_new_schema_moves_the_typed_functions():
     ddl = [d for d in GraphSchema.get_procedures_sql_list("IVGALT") if "CY_TYPED_T(" in d and "FUNCTION" in d]
     assert ddl and "IVGALT.CY_TYPED_T(" in ddl[0] and "^IVG.PropType" in ddl[0]
+
+
+@pytest.mark.parametrize("name", ["CY_TYPED_ID", "CY_SORT_ID"])
+def test_row_readers_key_their_layout_by_the_schemas_table(name):
+    """The deploy's rewrite names the IVG Schema's table in the layout cache key and in RowLayout's argument, so a
+    process reading Graph_KG.rdf_props and IVGALT.rdf_props of one namespace keeps one layout for each."""
+    for schema in ("Graph_KG", "IVGALT"):
+        ddl = [d for d in GraphSchema.get_procedures_sql_list(schema) if f"FUNCTION {schema}.{name}(" in d]
+        assert len(ddl) == 1
+        assert f'^||IVG.TypedRead("L", $Namespace, "{schema}.rdf_props")' in ddl[0]
+        assert f'##class(Graph.KG.Cypher.TypedProps).RowLayout("{schema}.rdf_props")' in ddl[0]
+        assert "PropWrite).Layout" not in ddl[0]
