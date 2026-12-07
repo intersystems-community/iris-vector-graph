@@ -1,0 +1,200 @@
+"""Value kinds, markers and the read guard of typed storage (spec 266, data-model.md).
+
+One table, read by both sides: a writer asks `node_marker` / `rel_marker` whether a value needs a marker, and the
+reader looks the marker up only for stored text that can carry one: `node_guard` is the test the node readers
+(CY_TYPED_ID, CY_SORT_ID, CY_PROPS_MAP_T, Graph.KG.Cypher.TypedProps.GetT) make inside their ObjectScript, and
+`rel_guard_sql` the SQL the translator puts in front of a relationship read, with `rel_guard` its Python twin (the unit
+tests hold them to the table; the integration tests hold the SQL and the ObjectScript to the twins).
+
+A value gets a marker only when 4.8.0's reading of its stored bytes answers another kind or value than was written.
+Bytes carry the kind where they can (a node float is a `$DOUBLE`, a relationship float a JSON number spelled with a
+point or an exponent), so a node marker is only ever a string's: a string whose text 4.8.0 reads as a boolean, a list, a
+map, or the empty string, or that begins with `$Char(1)`. On a relationship, a string with any of those texts or one
+that spells a number (`0.95`, `1`; not `.95` or `1e20`) is marked "S", and a float NaN or infinity, stored as the JSON
+string `"NAN"`, `"INF"` or `"-INF"` (which 4.8.0 reads as that string; t266-store's live check of v4.8.0), is marked
+"F".
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+from typing import Any, Optional, Tuple
+
+#: The kinds and their one-letter spelling in the marker globals.
+KIND_LETTERS = {
+    "null": "Z",
+    "boolean": "B",
+    "integer": "I",
+    "float": "F",
+    "string": "S",
+    "list": "L",
+    "map": "M",
+}
+LETTER_KINDS = {v: k for k, v in KIND_LETTERS.items()}
+
+#: Node text that 4.8.0 reads as another kind or value than the string it spells: whole texts, then first characters.
+#: `$Char(0)` is how `rdf_props.val` holds '' (so the one-character string "\x00" has those bytes too).
+NODE_MARKED_TEXTS = ("true", "false", "\x00")
+NODE_MARKED_PREFIXES = ("[", "{", "\x01")
+
+#: Relationship string leaves 4.8.0 reads as numbers: the spelling CY_RETYPE_MAP and CY_JSON_TYPE accept.
+REL_NUMBER_RE = re.compile(r"^-?(0|[1-9][0-9]*)(\.[0-9]+)?$")
+#: The JSON strings that hold a relationship float NaN and the infinities (`_cypher_json_number`); 4.8.0 reads them as
+#: strings, so the float carries the marker "F" and the string none.
+REL_FLOAT_WORDS = {"NAN": math.nan, "INF": math.inf, "-INF": -math.inf}
+
+#: A key the relationship guard can spell inside JSON text without escaping.
+_PLAIN_KEY = re.compile(r"^[A-Za-z0-9_]+$")
+
+
+def _json_list_map(text: str) -> Optional[Any]:
+    """The list or map `text` spells, as 4.8.0's readers decide it (prop_values.decode_json_list_map); else None."""
+    if len(text) < 2 or (text[0], text[-1]) not in (("[", "]"), ("{", "}")):
+        return None
+    try:
+        got = json.loads(text)
+    except ValueError:
+        return None
+    return got if isinstance(got, (list, dict)) else None
+
+
+def _kind_of(value: Any) -> str:
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, int):
+        return "integer"
+    if isinstance(value, float):
+        return "float"
+    if isinstance(value, list):
+        return "list"
+    if isinstance(value, dict):
+        return "map"
+    return "string"
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Node values (rdf_props.val)
+# ---------------------------------------------------------------------------------------------------------------------
+
+
+def node_stored(kind: str, value: Any) -> Any:
+    """What a 4.9.0 writer binds into `rdf_props.val`: an int an IRIS integer, a float a `$DOUBLE`, a boolean
+    'true' / 'false', a list or map its JSON text, a string its text ('' as `$Char(0)`), null no row (None)."""
+    if kind == "null":
+        return None
+    if kind == "boolean":
+        return "true" if value else "false"
+    if kind in ("list", "map"):
+        return json.dumps(value)
+    if kind == "string":
+        return "\x00" if value == "" else value
+    return value
+
+
+def node_reading_480(stored: Any) -> Tuple[str, Any]:
+    """The (kind, value) 4.8.0's `RETURN x.p` answers for stored bytes with no marker (data-model.md's first table)."""
+    if stored is None:
+        return "null", None
+    if isinstance(stored, bool):
+        raise TypeError("a node value is never stored as a Python bool")
+    if isinstance(stored, (int, float)):
+        return _kind_of(stored), stored
+    if stored in ("true", "false"):
+        return "boolean", stored == "true"
+    if stored == "\x00":
+        return "string", ""
+    got = _json_list_map(stored)
+    if got is not None:
+        return _kind_of(got), got
+    return "string", stored
+
+
+def node_marker(kind: str, value: Any) -> Optional[str]:
+    """The marker letter a node value is stored with, or None when its bytes read back as it is."""
+    if kind != "string":
+        return None
+    if value.startswith("\x01"):
+        return "S"  # the table marks it: text a reader would otherwise take for a typed mark
+    return None if node_reading_480(node_stored(kind, value)) == ("string", value) else "S"
+
+
+def node_guard(stored: Any) -> bool:
+    """Whether stored node bytes can carry a marker: the test each node reader makes before its marker lookup."""
+    if not isinstance(stored, str):
+        return False
+    return stored in NODE_MARKED_TEXTS or stored[:1] in NODE_MARKED_PREFIXES
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Relationship leaves (rdf_edges.qualifiers)
+# ---------------------------------------------------------------------------------------------------------------------
+
+
+def rel_stored(kind: str, value: Any) -> str:
+    """The JSON text of the leaf a 4.9.0 writer stores: an integer a JSON integer, a float a JSON number with a point or
+    an exponent (`repr`), NaN and the infinities the strings "NAN", "INF", "-INF", anything else its JSON."""
+    if kind == "float":
+        if math.isnan(value):
+            return '"NAN"'
+        if math.isinf(value):
+            return '"INF"' if value > 0 else '"-INF"'
+        return repr(float(value))
+    return json.dumps(value)
+
+
+def rel_reading_480(leaf: str) -> Tuple[str, Any]:
+    """The (kind, value) 4.8.0 answers for a relationship leaf's JSON with no marker (data-model.md)."""
+    got = json.loads(leaf)
+    if not isinstance(got, str):
+        if isinstance(got, (int, float)) and not isinstance(got, bool):
+            spelled_float = any(c in leaf for c in ".eE")
+            return ("float", float(got)) if spelled_float else ("integer", int(got))
+        return _kind_of(got), got
+    if REL_NUMBER_RE.match(got):
+        return ("float", float(got)) if "." in got else ("integer", int(got))
+    if got in ("true", "false"):
+        return "boolean", got == "true"
+    if got == "\x00":
+        return "string", ""
+    lm = _json_list_map(got)
+    if lm is not None:
+        return _kind_of(lm), lm
+    return "string", got
+
+
+def rel_marker(kind: str, value: Any) -> Optional[str]:
+    """The marker letter a relationship leaf is stored with, or None when its JSON reads back as it is."""
+    if kind == "float" and not math.isfinite(value):
+        return "F"
+    if kind != "string":
+        return None
+    if node_marker("string", value) is not None or REL_NUMBER_RE.match(value):
+        return "S"
+    return None
+
+
+def _leaf_openers(key: str) -> Tuple[str, str]:
+    """The texts that open a string leaf `key` in compact (`%ToJSON`) and spaced (`json.dumps`) JSON."""
+    return f'"{key}":"', f'"{key}": "'
+
+
+def rel_guard(qualifiers: str, key: str) -> bool:
+    """The Python twin of `rel_guard_sql`: whether leaf `key` of the qualifiers JSON can be a marked string (it is a
+    JSON string; the guard does not read inside it)."""
+    if not _PLAIN_KEY.match(key):
+        return True
+    return any(o in qualifiers for o in _leaf_openers(key))
+
+
+def rel_guard_sql(col: str, key: str) -> Optional[str]:
+    """SQL true when leaf `key` of qualifiers `col` is a JSON string (`rel_guard`); None for a key JSON would escape,
+    for which the translator reads every row through the typed function."""
+    if not _PLAIN_KEY.match(key):
+        return None
+    compact, spaced = _leaf_openers(key)
+    exact = f"%EXACT({col})"
+    return f"({exact} [ '{compact}' OR {exact} [ '{spaced}')"

@@ -24,13 +24,19 @@ ClassMethod SetValT(pId As %RawString = "", pOld As %RawString = "", pNew As %Ra
 	Set tNew = ##class(Graph.KG.PropWrite).SetVal(pId, pOld, pNew)
 	// SQL's '' reaches a function as $Char(0): no marker either way
 	Quit:(pMarker="")||(pMarker=$Char(0))||(pId="") tNew
-	Set tLayout = ##class(Graph.KG.PropWrite).Layout(..#TABLE)
-	Set tRow = $Get(@$ListGet(tLayout, 1)@(pId))
+	// the row's natural key, by the slots this namespace stores it in (TypedProps.RowLayout), or by SQL
+	Set tLayout = ##class(Graph.KG.Cypher.TypedProps).RowLayout(..#TABLE)
+	If $ListGet(tLayout, 1) = "" {
+		Set tRS = ##class(%SQL.Statement).%ExecDirect(, "SELECT graph_id, s, ""key"" FROM "_..#TABLE_" WHERE %ID = ?", pId)
+		Set tRow = $Select(tRS.%Next(): $ListBuild(tRS.%GetData(1), tRS.%GetData(2), tRS.%GetData(3)), 1: "")
+		Set tLayout = $ListBuild("", 1, 2, 3)
+	} Else {
+		Set tRow = $Get(@$ListGet(tLayout, 1)@(pId))
+	}
 	If tRow = "" {
 		Throw ##class(%Exception.General).%New("PropWriteLayout", 5001, , "Prop_SetT: row "_pId_" of "_..#TABLE_" not found; no marker staged")
 	}
-	// rdf_props stores graphid, s, key, val, valkey in that order (PropWrite.COLUMNS, checked by Layout)
-	Do ##class(Graph.KG.TypedStore).StageProp($ListGet(tRow, 1), $ListGet(tRow, 2), $ListGet(tRow, 3), pMarker, tNew)
+	Do ##class(Graph.KG.TypedStore).StageProp($ListGet(tRow, $ListGet(tLayout, 2)), $ListGet(tRow, $ListGet(tLayout, 3)), $ListGet(tRow, $ListGet(tLayout, 4)), pMarker, tNew)
 	Quit tNew
 }
 

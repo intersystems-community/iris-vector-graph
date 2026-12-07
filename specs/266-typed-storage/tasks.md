@@ -82,13 +82,13 @@ namespaces, under `nice`, 8 cores, one heavy run at a time. Ports come from `tes
       `iris_src/src/Graph/KG/TypedPropWrite.cls` and `GetT` to `iris_src/src/Graph/KG/Cypher/TypedProps.cls`
 - [ ] T016 Live checks from plan Phase 2 step 3 (does IRIS keep `1.0` and `1e+20` in `%Set(..., "number")`; float
       text inside a list; any 4.8.0 direct global write to `rdf_edges`), recorded with numbers in research.md R4
-- [ ] T017 Read-path spike: the ambiguity guard around `CY_TYPED_T` in `iris_vector_graph/cypher/translator.py` (only
-      for `RETURN x.p`, `properties(x)` and `ORDER BY x.p`, behind a module flag so the spike can be measured on and
-      off)
+- [ ] T017 Typed reads in `iris_vector_graph/cypher/translator.py`: `RETURN x.p` and `ORDER BY x.p` through the row
+      readers `CY_TYPED_ID` / `CY_SORT_ID`, `properties(x)` through `CY_PROPS_MAP_T`, `RETURN r.p` through `CY_RPROP_T`
+      behind the leaf guard, behind a module flag so the reads can be measured on and off
 - [ ] T018 **Gate SC-005.** Benchmark script `scripts/bench/typed_read_spike.py`: 100,000 nodes, shapes `RETURN n.a,
 n.b, n.c`, `properties(n)`, `ORDER BY n.p`, a filter, a relationship `RETURN r.p`; at least 10 interleaved A/B
-      runs each on the Studio, medians and spread. Every shape within 5% of the spike off. If any shape is over, try
-      the per-key flag (research R2); if still over, stop and report to the lead. No user story starts before this
+      runs each on the Studio, medians and spread. Every shape within 5% of typed reads off. If any shape is over, stop
+      and report to the lead. No user story starts before this
       passes.
 - [ ] T019 Phase gate: T005-T012 pass (T010 stays strict xfail), T018 passes
 
