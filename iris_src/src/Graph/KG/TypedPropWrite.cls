@@ -19,7 +19,8 @@ Parameter TABLE = "Graph_KG.rdf_props";
 ClassMethod SetValT(pId As %RawString = "", pOld As %RawString = "", pNew As %RawString = "", pMarker As %RawString = "") As %RawString
 {
 	Set tNew = ##class(Graph.KG.PropWrite).SetVal(pId, pOld, pNew)
-	Quit:(pMarker="")||(pId="") tNew
+	// SQL's '' reaches a function as $Char(0): no marker either way
+	Quit:(pMarker="")||(pMarker=$Char(0))||(pId="") tNew
 	Set tLayout = ##class(Graph.KG.PropWrite).Layout(..#TABLE)
 	Set tRow = $Get(@$ListGet(tLayout, 1)@(pId))
 	If tRow = "" {
