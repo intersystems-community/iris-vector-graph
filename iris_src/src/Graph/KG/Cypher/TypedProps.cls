@@ -35,9 +35,12 @@ ClassMethod GetT(pGraph As %String, pS As %String, pKey As %String, Output pFoun
 ClassMethod RowLayout(pTable As %String) As %List
 {
 	Quit:$Data(^||IVG.TypedRead("L", $Namespace, pTable), tCached) tCached
-	Set tLayout = $ListBuild("", 1, 2, 3, 4)
-	Set tRS = ##class(%SQL.Statement).%ExecDirect(, "SELECT Name FROM %Dictionary.CompiledClass WHERE SqlSchemaName = ? AND SqlTableName = ?", $Piece(pTable, ".", 1), $Piece(pTable, ".", 2))
-	Set tClass = $Select(tRS.%Next(): tRS.%Get("Name"), 1: "")
+	Set tLayout = $ListBuild("", 1, 2, 3, 4), tClass = ""
+	// the projecting class from the SQL catalog, which a caller without %All may read (its SQL projection,
+	// %Dictionary.CompiledClass, it may not: SQLCODE -99)
+	If ##class(%SYSTEM.SQL.Schema).TableExists(pTable, .tMeta) {
+		Set tClass = $ListGet(tMeta, 3)
+	}
 	Set tStorage = $Select(tClass = "": "", 1: ##class(%Dictionary.CompiledStorage).%OpenId(tClass_"||Default"))
 	If $IsObject(tStorage) && (tStorage.Type = "%Storage.Persistent") && (tStorage.DataLocation '= "") && (tStorage.Data.Count() = 1) {
 		Set tData = tStorage.Data.GetAt(1)
@@ -53,6 +56,141 @@ ClassMethod RowLayout(pTable As %String) As %List
 	}
 	Set ^||IVG.TypedRead("L", $Namespace, pTable) = tLayout
 	Quit tLayout
+}
+
+/// RowLayout as text, data global|graph slot|s slot|key slot|val slot (tests, over the Native API).
+ClassMethod RowLayoutText(pTable As %String) As %String [ CodeMode = expression ]
+{
+$ListToString(..RowLayout(pTable), "|")
+}
+
+/// The caller's $Roles: the SC-005 gate (scripts/bench/typed_read_spike.py) picks its budget by whether they hold %All.
+ClassMethod CallerRoles() As %String [ CodeMode = expression ]
+{
+$Roles
+}
+
+/// $ListBuild(graph_id, s, key, val) of row pId of rdf_props table pTable, read from its data global at the slots
+/// RowLayout finds, or by SQL for a layout it does not know (a refusal raised); "" when no row has that id. The
+/// caller (TypedPropWrite.SetValT) has checked SELECT and UPDATE on pTable (4.6.0 R280, R289).
+ClassMethod Row(pId As %RawString, pTable As %String) As %RawString
+{
+	Set tL = $Get(^||IVG.TypedRead("L", $Namespace, pTable))
+	Set:tL="" tL = ..RowLayout(pTable)
+	Quit:$ListGet(tL, 1)="" ..RowBySQL(pId, pTable)
+	Set tR = $Get(@$ListGet(tL, 1)@(pId))
+	Quit:tR="" ""
+	Quit $ListBuild($ListGet(tR, $ListGet(tL, 2)), $ListGet(tR, $ListGet(tL, 3)), $ListGet(tR, $ListGet(tL, 4)), $ListGet(tR, $ListGet(tL, 5)))
+}
+
+/// Row's read by SQL, for a layout RowLayout does not know: $ListBuild(graph_id, s, key, val), "" for no row, a
+/// refused read raised (4.6.0 R279).
+ClassMethod RowBySQL(pId As %RawString, pTable As %String) As %RawString [ Private ]
+{
+	Set tRS = ##class(%SQL.Statement).%ExecDirect(, "SELECT graph_id, s, ""key"", val FROM "_pTable_" WHERE %ID = ?", pId)
+	If tRS.%Next() {
+		Quit $ListBuild(tRS.%GetData(1), tRS.%GetData(2), tRS.%GetData(3), tRS.%GetData(4))
+	}
+	Do ##class(Graph.KG.SqlPrivilege).RaiseIfRefused(tRS.%SQLCODE, tRS.%Message, pTable)
+	Quit ""
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The typed readers CY_TYPED_T, CY_PKIND_T and CY_RPROPS_MAP_T: each SQL function checks SELECT on
+// the table these globals stand for (iris_vector_graph._engine.legacy.typed_select_check, 4.6.0 R280), then makes one
+// call here. CY_TYPED_ID, CY_SORT_ID, CY_PROPS_MAP_T and CY_RPROP_T read the rows and the markers in their
+// own bodies (SC-005: properties(n) measured +5.0% with CY_PROPS_MAP_T calling a class method, +1.9% inline).
+// The check passes at once for %All, or for this process's pass of the last second, kept in the process-local
+// public variable %IVGTyped(table, $Namespace, $Username, $Roles) = expiry ($ZHorolog + 1): only ObjectScript
+// running in the process can set a local, and such code can already read the tables' globals directly; a
+// caller with SQL only cannot set one. Only a pass is kept, so a REVOKE takes effect within 1 second.
+// ---------------------------------------------------------------------------------------------------------------
+
+/// CY_TYPED_T: CY_TYPED's marked text of stored value pV of node value (pGraph, pS, pKey), with the kind of its
+/// marker when one exists. The translator calls it only behind typed_kinds.node_guard_sql.
+ClassMethod TypedT(pV As %RawString, pGraph As %RawString, pS As %RawString, pKey As %RawString) As %RawString
+{
+	Quit:pV="" pV
+	If $Length(pV) < 40 {
+		Set tT = $ASCII($ListBuild(pV), 2)
+		Quit:(tT=8)||(tT=9) $Char(1)_"D"_pV
+		Quit:(tT>3)&&(tT<8) $Char(1)_"N"_pV
+	}
+	Set tM = $Select((pS = "") || (pKey = ""): "", 1: $Get(^IVG.PropType($Select(pGraph = "": $Char(0), 1: pGraph), pS, pKey)))
+	Quit:tM="S" $Char(1)_"S"_pV
+	Quit:(tM="B")||(tM="L")||(tM="M") $Char(1)_"J"_pV
+	Quit:tM="I" $Char(1)_"N"_pV
+	Quit:tM="F" $Char(1)_"D"_pV
+	Quit:tM="Z" ""
+	Quit:$Extract(pV)=$Char(1) $Char(1)_"S"_pV
+	Quit pV
+}
+
+/// CY_PKIND_T: the marker letter of node value (pGraph, pS, pKey), "" when it has none (or pS or pKey is empty).
+ClassMethod PKind(pGraph As %RawString, pS As %RawString, pKey As %RawString) As %String
+{
+	Quit $Select((pS = "") || (pKey = ""): "", 1: $Get(^IVG.PropType($Select(pGraph = "": $Char(0), 1: pGraph), pS, pKey)))
+}
+
+/// CY_RPROPS_MAP_T: the properties of relationship qualifiers pJ (row pGraph, pS, pP, pO, pEkey) as a JSON map, each
+/// leaf with the kind of its marker; text that is not a JSON object is answered as it is.
+ClassMethod RPropsMap(pJ As %RawString, pGraph As %RawString, pS As %RawString, pP As %RawString, pO As %RawString, pEkey As %RawString) As %RawString
+{
+	Quit:(pJ="")||(pJ=$Char(0)) pJ
+	Set tObj = ""
+	Try {
+		Set tObj = ##class(%Library.DynamicObject).%FromJSON(pJ)
+	} Catch tEx {
+		Set tObj = ""
+	}
+	Quit:'$IsObject(tObj) pJ
+	Set tML = $Get(^IVG.QualType($Select(pGraph = "": $Char(0), 1: pGraph), pS, pP, pO, $Select(pEkey = "": $Char(0), 1: pEkey)))
+	For tI = 1:2:$ListLength(tML) - 1 {
+		Set:$ListGet(tML, tI)'="" tMK($ListGet(tML, tI)) = $ListGet(tML, tI + 1)
+	}
+	Set tOut = "", tSep = "", tIt = tObj.%GetIterator()
+	While tIt.%GetNext(.tK, .tV, .tT) {
+		Set tMT = ""
+		Set:(tT="string")&&(tK'="") tMT = $Get(tMK(tK))
+		Set:(tT="string")&&(tV=$Char(0))&&(tMT="") tV = ""
+		If tMT = "S" {
+			Set tA = ##class(%Library.DynamicArray).%New()
+			Do tA.%Push(tV)
+			Set tJV = $Extract(tA.%ToJSON(), 2, *-1)
+		} ElseIf (tMT = "F") && ((tV = "NAN") || (tV = "INF") || (tV = "-INF")) {
+			Set tJV = $Case(tV, "NAN": "NaN", "INF": "Infinity", : "-Infinity")
+		} ElseIf tT = "number" {
+			Set tJV = tObj.%Get(tK, , "json")
+		} ElseIf tT = "boolean" {
+			Set tJV = $Select(tV: "true", 1: "false")
+		} ElseIf tT = "null" {
+			Set tJV = "null"
+		} ElseIf (tT = "object") || (tT = "array") {
+			Set tJV = tV.%ToJSON()
+		} ElseIf $Length(##class(Graph.KG.funcCYJSONLISTMAP).CYJSONLISTMAP(tV)) > 0 {
+			Set tJV = tV
+		} ElseIf tV = "true" {
+			Set tJV = "true"
+		} ElseIf tV = "false" {
+			Set tJV = "false"
+		} ElseIf $Match(tV, "-{0,1}(0|[1-9][0-9]*)([.][0-9]+){0,1}") {
+			If (tV [ ".") || (tV [ "e") || (tV [ "E") {
+				Set tJV = ##class(Graph.KG.funcCYFLOATTEXT).CYFLOATTEXT(""_(+tV))
+			} Else {
+				Set tA = ##class(%Library.DynamicArray).%New()
+				Do tA.%Push(+tV, "number")
+				Set tJV = $Extract(tA.%ToJSON(), 2, *-1)
+			}
+		} Else {
+			Set tA = ##class(%Library.DynamicArray).%New()
+			Do tA.%Push(tV)
+			Set tJV = $Extract(tA.%ToJSON(), 2, *-1)
+		}
+		Set tA = ##class(%Library.DynamicArray).%New()
+		Do tA.%Push(tK)
+		Set tOut = tOut_tSep_$Extract(tA.%ToJSON(), 2, *-1)_":"_tJV, tSep = ","
+	}
+	Quit "{"_tOut_"}"
 }
 
 /// GetT as JSON {"found": bool, "val": value, "kind": letter} (tests and callers over the Native API).

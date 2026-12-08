@@ -326,6 +326,30 @@
       "backup": "no: setup re-creates them"
     },
     {
+      "kind": "function",
+      "names": [
+        "CY_TYPED_T",
+        "CY_TYPED_ID",
+        "CY_PKIND_T",
+        "CY_PROPS_MAP_T",
+        "CY_RPROP_T",
+        "CY_RPROPS_MAP_T",
+        "CY_SORT_T",
+        "CY_SORT_ID",
+        "CY_JCMP_T",
+        "CY_QSET_T",
+        "CY_STAGE_PROP_T",
+        "CY_STAGE_QUAL_T",
+        "CY_SET_PROP_T",
+        "CY_SET_QUAL_T",
+        "Prop_SetT"
+      ],
+      "present": "setup",
+      "purpose": "the typed reads and writes of a namespace that keeps each value's kind: each reads or writes a kind marker only after checking the caller's SELECT, and a writer the INSERT or UPDATE, on the table the marker describes (4.9.0)",
+      "optional": "no",
+      "backup": "no: setup re-creates them"
+    },
+    {
       "kind": "procedure",
       "names": [
         "kg_KNN_VEC",

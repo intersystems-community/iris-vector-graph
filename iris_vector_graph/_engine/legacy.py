@@ -276,9 +276,35 @@ READ_PATH_EXCLUDED_PREFIXES: tuple = ("Txn_",)
 
 #: IVG classes that read a global, which a body may name once it has checked SELECT on the table the global stands
 #: for (Graph.KG.SqlPrivilege.RequireSelect, before the first call): Graph.KG.VarLength walks ^KG("out"/"in"), the
-#: rows of the edge table CY_VLP_ENDS checks. Not the algorithm classes: they are not the read path.
-_CHECKED_READERS = frozenset({"Graph.KG.VarLength"})
+#: rows of the edge table CY_VLP_ENDS checks. Spec 266: Graph.KG.Cypher.TypedProps reads rdf_props' data global and
+#: the type markers (^IVG.PropType for rdf_props rows, ^IVG.QualType for rdf_edges rows), which each typed reader
+#: checks SELECT on first; Graph.KG.TypedStore writes the markers, which each typed writer checks SELECT and the write
+#: privilege on (RequireWrite) first. Not the algorithm classes: they are not the read path.
+_CHECKED_READERS = frozenset({"Graph.KG.VarLength", "Graph.KG.Cypher.TypedProps", "Graph.KG.TypedStore"})
 _SELECT_CHECK = "##class(Graph.KG.SqlPrivilege).RequireSelect("
+
+
+def typed_select_check(table: str) -> str:
+    """The inline SELECT check a spec 266 typed reader's body starts with, for `table` (the table its globals stand
+    for). It passes for a process holding %All (``$Roles [ "%All"``, confirmed by ``$ListFind``), or when this
+    process's last check of `table` passed under the same ``$Namespace``, ``$Username`` and ``$Roles`` no more than 1
+    second ago: ``%IVGTyped(table, $Namespace, $Username, $Roles)`` holds ``$ZHorolog`` + 1 at that pass, which counts
+    only while it lies between now and now + 1. Otherwise it runs RequireSelect, and stores the expiry only once
+    RequireSelect returns, so a refusal is never cached and a REVOKE takes effect on a live connection within 1 second.
+
+    ``%IVGTyped`` is a process-local public variable, not a global. Only ObjectScript running in the process can set
+    it, and such code can already read the tables' globals directly; a caller with SQL only cannot set a local. No
+    apostrophe, question mark or colon before a digit: DDL text."""
+    entry = f'%IVGTyped("{table}", $Namespace, $Username, $Roles)'
+    return ('New ok, zc, zn Set ok = 0 If $Roles [ "%All" { If $ListFind($ListFromString($Roles), "%All") { Set ok = 1 } } '
+            f"If ok = 0 {{ Set zc = $Get({entry}), zn = $ZHorolog If zc >= zn {{ If (zc - zn) <= 1 {{ Set ok = 1 }} }} }} "
+            f'If ok = 0 {{ Do {_SELECT_CHECK}"{table}") Set {entry} = $ZHorolog + 1 }} ')
+
+
+#: A body that starts with typed_select_check(t) has checked SELECT on t before anything after it, which may then read
+#: the globals t stands for (spec 266: the typed readers read the row, its layout and the markers inline).
+_TYPED_CHECK = re.compile(r"\{ " + re.escape(typed_select_check("@T@")).replace("@T@", r"(?P<t>[\w.]+)", 1)
+                          .replace("@T@", r"(?P=t)"))
 #: Calls that read the class dictionary only.
 _DICTIONARY_PROBES = ("##class(Graph.KG.Adjacency).Indexed()",)
 
@@ -292,7 +318,11 @@ _WITHIN_PRIVILEGES = frozenset({
     "%Dictionary.CompiledMethod", "Graph.KG.SqlPrivilege",
 })
 _CLASS_REF = re.compile(r"##class\(([%\w.]+)\)")
+#: A global named (`^KG(`, `^||x`), and indirection (`@name@(...)`, `@name`), which can read any global and is looked
+#: for outside string literals (`"@"` is a character, CY_EXP_ORDKEY's map key).
 _GLOBAL_REF = re.compile(r"\^[%\w(|]")
+_INDIRECTION = re.compile(r"@")
+_STRING = re.compile(r'"(?:[^"]|"")*"')
 _DDL_FUNCTION = re.compile(r"CREATE OR REPLACE FUNCTION Graph_KG\.(\w+)\(")
 _SQLPROC = re.compile(r"\nClassMethod \w+\([^\n]*\[[^\]\n]*SqlName = (\w+)[^\]\n]*SqlProc[^\]\n]*\]\s*\n\{(.*?)\n\}", re.S)
 
@@ -333,7 +363,12 @@ def _reads_within_privileges(name: str, bodies: Dict[str, str], seen: frozenset 
     body = _code(bodies.get(name, ""))
     for probe in _DICTIONARY_PROBES:
         body = body.replace(probe, "")
-    if not body or _GLOBAL_REF.search(body):
+    stripped = body.strip()
+    typed = _TYPED_CHECK.match(stripped)
+    if typed:  # checked first: what follows may read the table's globals
+        rest = _INDIRECTION.sub("", _GLOBAL_REF.sub("", stripped[typed.end():]))
+        body = f'{{ {_SELECT_CHECK}"{typed.group("t")}") {rest}'
+    if not body or _GLOBAL_REF.search(body) or _INDIRECTION.search(_STRING.sub('""', body)):
         return False
     generated = {"Graph.KG.func" + r.replace("_", ""): r for r in bodies}
     check = body.find(_SELECT_CHECK)
