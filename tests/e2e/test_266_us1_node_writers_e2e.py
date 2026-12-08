@@ -45,17 +45,20 @@ ID_STRINGS = {k: v for k, v in STRINGS.items() if v and v[0] not in "\x00\x01"}
 #: Where a writer's own files go (never /tmp)
 SCRATCH = Path.home() / ".cache" / "ivg-bench" / "spec-266" / "us1-writers"
 
-T024 = pytest.mark.xfail(strict=True, reason="T024: the Python node writers set markers")
-T025 = pytest.mark.xfail(strict=True, reason="T025: BulkLoader and the store's node path set markers")
-T026 = pytest.mark.xfail(strict=True, reason="T026: EdgeScan's node writers set markers through TypedStore")
 T027 = pytest.mark.xfail(strict=True, reason="T027: Cypher node writes call the typed names and stage markers")
 LEDGER = pytest.mark.xfail(strict=True, run=False, reason="US4 T050/T051 test the ledger's writers; T054 types them "
                                                           "(not run here: the ledger changes the shared namespace)")
 
 
 def expected(values: dict) -> dict:
-    """{key: (stored bytes, marker)} a typed writer leaves for string values."""
-    return {k: (typed_kinds.node_stored("string", v), typed_kinds.node_marker("string", v)) for k, v in values.items()}
+    """{key: (stored bytes as the driver reads them, marker)} a typed writer leaves for string values. IRIS stores ''
+    and the one-character "\\x00" both as $Char(0), which the driver reads as ''; the marker tells them apart."""
+    return {k: (_read(typed_kinds.node_stored("string", v)), typed_kinds.node_marker("string", v))
+            for k, v in values.items()}
+
+
+def _read(stored_bytes):
+    return "" if stored_bytes == "\x00" else stored_bytes
 
 
 def stored(w, s: str, keys, graph: str = "") -> dict:
@@ -79,18 +82,20 @@ def boolean_wins(w, graph: str, s: str, key: str = "p_bool") -> None:
 @pytest.fixture(scope="module")
 def world():
     w = TypedWorld(P)
+    _wipe_ids(w)
     w.wipe()
     yield w
+    _wipe_ids(w)
     w.close()
 
 
 @pytest.fixture()
 def w(world):
+    _wipe_ids(world)  # first: an edge between a T002 id and a prefixed node holds the prefixed node's row
     world.wipe()
-    _wipe_ids(world)
     yield world
-    world.wipe()
     _wipe_ids(world)
+    world.wipe()
 
 
 @pytest.fixture(scope="module")
@@ -107,7 +112,8 @@ def loader_engine(world):
 
 
 def _wipe_ids(w) -> None:
-    """The nodes whose id is a T002 string (N5), in both graphs."""
+    """The nodes whose id is a T002 string (N5), in both graphs, and the prefix's reifications (N7)."""
+    w.sql(f"DELETE FROM {w.t('rdf_reifications')} WHERE reifier_id LIKE ?", [P + "%"])
     ids = list(ID_STRINGS.values())
     marks = ", ".join("?" for _ in ids)
     for table, col in (("rdf_edges", "s"), ("rdf_edges", "o_id"), ("rdf_props", "s"), ("rdf_labels", "s"),
@@ -121,7 +127,6 @@ def _wipe_ids(w) -> None:
 # --------------------------------------------------------------------------- the parity of the two marker rules
 
 
-@T026
 def test_the_objectscript_rule_marks_what_the_python_rule_marks(w):
     """Graph.KG.TypedStore.NodeMarker (the ObjectScript writers' rule, for an id) answers typed_kinds.node_marker."""
     for key, v in STRINGS.items():
@@ -131,7 +136,6 @@ def test_the_objectscript_rule_marks_what_the_python_rule_marks(w):
 # --------------------------------------------------------------------------- N1 create_node
 
 
-@T024
 @GRAPHS
 def test_n1_create_node(w, graph):
     a = P + "a"
@@ -139,7 +143,6 @@ def test_n1_create_node(w, graph):
     assert stored(w, a, STRINGS, graph) == expected(STRINGS)
 
 
-@T024
 @GRAPHS
 def test_n1_create_node_kills_a_stale_marker_at_a_key_it_writes(w, graph):
     a = P + "a"
@@ -151,7 +154,6 @@ def test_n1_create_node_kills_a_stale_marker_at_a_key_it_writes(w, graph):
 # --------------------------------------------------------------------------- N2 store_node
 
 
-@T024
 @GRAPHS
 def test_n2_store_node(w, graph):
     a = P + "a"
@@ -159,7 +161,6 @@ def test_n2_store_node(w, graph):
     assert stored(w, a, STRINGS, graph) == expected(STRINGS)
 
 
-@T024
 @GRAPHS
 def test_n2_store_node_writes_when_only_the_kind_changes(w, graph):
     a = P + "a"
@@ -167,8 +168,11 @@ def test_n2_store_node_writes_when_only_the_kind_changes(w, graph):
     w.engine.store_node(a, properties={"p": "true", "n": "30"}, graph=g)
     assert stored(w, a, ["p", "n"], graph) == {"p": ("true", "S"), "n": ("30", None)}
     w.engine.store_node(a, properties={"p": True, "n": 30}, graph=g)
-    got = stored(w, a, ["p", "n"], graph)
-    assert got == {"p": ("true", None), "n": (30, None)} and isinstance(got["n"][0], int), got
+    # the integer is stored as an IRIS integer, which the driver reads as 30 and CY_TYPED marks as a number
+    assert stored(w, a, ["p", "n"], graph) == {"p": ("true", None), "n": (30, None)}
+    rows = w.sql(f'SELECT {w.schema}.CY_TYPED(val) FROM {w.t("rdf_props")} WHERE s = ? AND "key" = ? '
+                 "AND COALESCE(graph_id, '') = ?", [a, "n", graph])
+    assert rows == [("\x01N30",)], rows
     w.engine.store_node(a, properties={"p": "true"}, graph=g)
     assert stored(w, a, ["p"], graph) == {"p": ("true", "S")}
 
@@ -180,7 +184,6 @@ def _no_fallback(caplog):
     assert not [r for r in caplog.records if "falling back to SQL path" in r.getMessage()], "the server route failed"
 
 
-@T026
 def test_n3_bulk_create_nodes_server_path(w, loader_engine, caplog):
     a = P + "a"
     with caplog.at_level(logging.WARNING):
@@ -189,7 +192,6 @@ def test_n3_bulk_create_nodes_server_path(w, loader_engine, caplog):
     assert stored(w, a, STRINGS) == expected(STRINGS)
 
 
-@T026
 def test_n3_server_path_kills_a_stale_marker_at_a_key_it_writes(w, loader_engine, caplog):
     a = P + "a"
     stale(w, "", a)
@@ -202,7 +204,6 @@ def test_n3_server_path_kills_a_stale_marker_at_a_key_it_writes(w, loader_engine
 # --------------------------------------------------------------------------- N4 bulk_create_nodes, the SQL path
 
 
-@T024
 @GRAPHS
 def test_n4_bulk_create_nodes_sql_path(w, graph):
     a = P + "a"
@@ -212,7 +213,6 @@ def test_n4_bulk_create_nodes_sql_path(w, graph):
     assert stored(w, a, STRINGS, graph) == expected(STRINGS)
 
 
-@T024
 @GRAPHS
 def test_n4_sql_path_kills_a_stale_marker_at_a_key_it_writes(w, graph):
     a = P + "a"
@@ -224,7 +224,6 @@ def test_n4_sql_path_kills_a_stale_marker_at_a_key_it_writes(w, graph):
 # --------------------------------------------------------------------------- N5 the endpoint id row
 
 
-@T024
 @GRAPHS
 def test_n5_create_edge_endpoint_id_rows(w, graph):
     ids = list(ID_STRINGS.values())
@@ -234,7 +233,6 @@ def test_n5_create_edge_endpoint_id_rows(w, graph):
     assert got == expected(ID_STRINGS)
 
 
-@T026
 def test_n5_bulk_ingest_edges_server_path_endpoint_id_rows(w, loader_engine, caplog):
     """Graph.KG.EdgeScan.RegisterDefaultNode writes the id row of an endpoint the server loader creates."""
     ids = list(ID_STRINGS.values())
@@ -245,7 +243,6 @@ def test_n5_bulk_ingest_edges_server_path_endpoint_id_rows(w, loader_engine, cap
     assert got == expected(ID_STRINGS)
 
 
-@T024
 def test_n5_an_endpoint_id_row_kills_a_stale_marker(w):
     nid = ID_STRINGS["p_str_0_95"]  # an id 4.8.0 reads as itself: its row carries no marker
     stale(w, "", nid, "id")
@@ -256,24 +253,26 @@ def test_n5_an_endpoint_id_row_kills_a_stale_marker(w):
 # --------------------------------------------------------------------------- N6 BulkLoader.load_nodes
 
 
-@T025
 @GRAPHS
 def test_n6_bulk_loader_load_nodes(w, graph):
     from iris_vector_graph.bulk_loader import BulkLoader
 
     a = P + "a"
-    BulkLoader(w.conn, schema=w.schema, graph=graph or None).load_nodes([(a, dict(STRINGS))], label_attr=None)
+    loader = BulkLoader(w.conn, schema=w.schema, graph=graph or None)
+    loader.load_nodes([(a, dict(STRINGS))], label_attr=None)
+    loader.rebuild_all_indices()  # the load is %NOINDEX: an indexed read (and the wipe) sees its rows after this
     assert stored(w, a, STRINGS, graph) == expected(STRINGS)
 
 
-@T025
 @GRAPHS
 def test_n6_bulk_loader_kills_a_stale_marker_at_a_key_it_writes(w, graph):
     from iris_vector_graph.bulk_loader import BulkLoader
 
     a = P + "a"
     stale(w, graph, a)
-    BulkLoader(w.conn, schema=w.schema, graph=graph or None).load_nodes([(a, {"p_bool": True})], label_attr=None)
+    loader = BulkLoader(w.conn, schema=w.schema, graph=graph or None)
+    loader.load_nodes([(a, {"p_bool": True})], label_attr=None)
+    loader.rebuild_all_indices()
     boolean_wins(w, graph, a)
 
 
@@ -287,14 +286,12 @@ def _edge_id(w, s, o) -> int:
     return int(rows[0][0])
 
 
-@T024
 def test_n7_reify_edge(w):
     r = P + "reif"
     assert w.engine.reify_edge(_edge_id(w, P + "a", P + "b"), reifier_id=r, props=STRINGS) == r
     assert stored(w, r, STRINGS) == expected(STRINGS)
 
 
-@T024
 def test_n7_reify_edge_kills_a_stale_marker_at_a_key_it_writes(w):
     r = P + "reif"
     stale(w, "", r)
@@ -305,7 +302,6 @@ def test_n7_reify_edge_kills_a_stale_marker_at_a_key_it_writes(w):
 # --------------------------------------------------------------------------- N8 load_networkx
 
 
-@T024
 def test_n8_load_networkx(w):
     nx = pytest.importorskip("networkx", reason="networkx is in the dev extra")
     a = P + "a"
@@ -318,38 +314,44 @@ def test_n8_load_networkx(w):
 # --------------------------------------------------------------------------- N9 import_rdf
 
 
-def _turtle_string(v: str) -> str:
-    return json.dumps(v)  # a JSON string literal is a Turtle string literal for these values (\\u escapes)
+#: import_rdf keeps a predicate's local name as the key (what follows '#'), and a subject IRI whole as the node id
+RDF_NS = "http://example.org/v266w#"
+RDF_SUBJECT = "urn:" + P + "a"
 
 
-@T024
 @GRAPHS
 def test_n9_import_rdf(w, graph):
     SCRATCH.mkdir(parents=True, exist_ok=True)
-    path = SCRATCH / f"n9-{graph or 'default'}.ttl"
-    subject = f"urn:v266w:{P}a"
-    lines = [f"<{subject}> <urn:v266w:{k}> {_turtle_string(v)} ." for k, v in STRINGS.items()]
-    lines.append(f'<{subject}> <urn:v266w:p_bool> "true"^^<http://www.w3.org/2001/XMLSchema#boolean> .')
+    path = SCRATCH / f"n9-{graph or 'default'}.nt"
+    a = RDF_SUBJECT
+    # written by hand: rdflib's serializer leaves control characters raw, which its parser refuses. A JSON string is
+    # an N-Triples literal for these values (\uXXXX, \" and \\ escapes).
+    lines = [f"<{a}> <{RDF_NS}{k}> {json.dumps(v)} ." for k, v in STRINGS.items()]
+    lines.append(f'<{a}> <{RDF_NS}p_bool> "true"^^<http://www.w3.org/2001/XMLSchema#boolean> .')
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     try:
-        w.engine.import_rdf(str(path), format="turtle", graph=graph or None)
+        w.engine.import_rdf(str(path), format="nt", graph=graph or None)
     finally:
         path.unlink()
-    rows = w.sql(f'SELECT DISTINCT s FROM {w.t("rdf_props")} WHERE "key" = ? AND s LIKE ?', ["p_str_true", f"%{P}a%"])
-    assert len(rows) == 1, rows
-    s = rows[0][0]
     try:
-        assert stored(w, s, STRINGS, graph) == expected(STRINGS)
-        assert stored(w, s, ["p_bool"], graph) == {"p_bool": ("true", None)}  # xsd:boolean is the boolean
+        assert stored(w, a, STRINGS, graph) == expected(STRINGS)
+        assert stored(w, a, ["p_bool"], graph) == {"p_bool": ("true", None)}  # xsd:boolean is the boolean
     finally:
-        for table, col in (("rdf_props", "s"), ("rdf_labels", "s"), ("nodes", "node_id")):
-            w.sql(f"DELETE FROM {w.t(table)} WHERE {col} = ?", [s])
+        _wipe_subject(w, a)
+
+
+def _wipe_subject(w, s: str) -> None:
+    """Node `s`'s rows and markers in both graphs (an id outside the prefix the wipe takes)."""
+    for table, col in (("rdf_edges", "s"), ("rdf_props", "s"), ("rdf_labels", "s"), ("nodes", "node_id")):
+        w.sql(f"DELETE FROM {w.t(table)} WHERE {col} = ?", [s])
+    for g in ("", G):
+        for k in (*STRINGS, "p_bool", "id"):
+            w.call("KillProp", g, s, k)
 
 
 # --------------------------------------------------------------------------- N10 import_graph_ndjson
 
 
-@T024
 @GRAPHS
 def test_n10_import_graph_ndjson(w, graph):
     SCRATCH.mkdir(parents=True, exist_ok=True)
@@ -376,14 +378,12 @@ def test_n11_restore_snapshot(w):
 # --------------------------------------------------------------------------- N12 IRISGraphStore.write_nodes
 
 
-@T025
 def test_n12_store_write_nodes(w):
     a = P + "a"
     w.engine._store.write_nodes([{"id": a, "labels": ["V266W"], "properties": STRINGS}])
     assert stored(w, a, STRINGS) == expected(STRINGS)
 
 
-@T025
 def test_n12_store_write_nodes_kills_a_stale_marker_at_a_key_it_writes(w):
     a = P + "a"
     stale(w, "", a)
@@ -468,7 +468,6 @@ def test_n20_prop_set_t_writes_when_only_the_kind_changes(w, graph):
 # --------------------------------------------------------------------------- N22-N24
 
 
-@T024
 def test_n22_val_key_backfill_keeps_the_marker(w):
     """Route N22 rewrites val as it is with %NOTRIGGER (T012c covers the backfill itself)."""
     from iris_vector_graph.schema import GraphSchema
@@ -494,7 +493,6 @@ def test_n23_a_graph_move_keeps_the_marker(w):
     assert stored(w, a, ["p"], G) == {"p": ("true", "S")}
 
 
-@T024
 def test_n24_a_delete_takes_the_marker(w):
     a, b = P + "a", P + "b"
     w.engine.create_node(a, properties={"p": "true"})

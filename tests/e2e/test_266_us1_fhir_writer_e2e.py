@@ -29,7 +29,6 @@ def _val(conn, s: str, key: str):
     return rows[0][0] if rows else None
 
 
-@pytest.mark.xfail(strict=True, reason="T026: FHIRGraph's property writes kill markers through TypedStore")
 def test_n21_fhir_projection_kills_stale_markers_at_the_keys_it_inserts(fhir_conn, fhir_engine):
     import iris
 
