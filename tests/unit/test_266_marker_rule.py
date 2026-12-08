@@ -151,19 +151,22 @@ def _os_literal(text):
     return {"\x00": "$Char(0)", "\x01": "$Char(1)"}.get(text, f'"{text}"')
 
 
-def test_the_row_readers_guard_is_the_tables():
-    """CY_TYPED_ID and CY_SORT_ID (Graph.KG.Cypher.TypedProps.RowKind) look the marker up only behind node_guard's
-    test, spelled in their ObjectScript."""
+@pytest.mark.parametrize("method", ["TypedIdChecked", "SortIdChecked"])
+def test_the_row_readers_guard_is_the_tables(method):
+    """CY_TYPED_ID and CY_SORT_ID (Graph.KG.Cypher.TypedProps.TypedIdChecked, SortIdChecked) look the marker up only
+    behind node_guard's test, spelled in their ObjectScript."""
     from iris_vector_graph._engine.class_deploy import packaged_class_dir, read_class_sources
 
     src = read_class_sources(packaged_class_dir())["Graph.KG.Cypher.TypedProps"]
-    body = src[src.index("ClassMethod RowKind("):]
-    guard = body[body.index("If (tV = "):body.index("..PropKind(")]
+    body = src[src.index(f"ClassMethod {method}("):]
+    body = body[:body.index("\n}")]
+    guard = body[body.index("If (tV = "):body.index("^IVG.PropType(")]
     for text in tk.NODE_MARKED_TEXTS:
         assert f"(tV = {_os_literal(text)})" in guard, text
     for prefix in tk.NODE_MARKED_PREFIXES:
         assert f"($Extract(tV) = {_os_literal(prefix)})" in guard, prefix
     assert guard.count(" || ") == len(tk.NODE_MARKED_TEXTS) + len(tk.NODE_MARKED_PREFIXES) - 1
+    assert body.count("^IVG.PropType(") == 1
 
 
 def test_rel_guard_sql_names_the_leaf():

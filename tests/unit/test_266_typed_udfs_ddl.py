@@ -46,14 +46,17 @@ def test_new_schema_moves_the_typed_functions():
     """The function and the table it checks move to the IVG Schema; the code class it reads through does not."""
     ddl = [d for d in GraphSchema.get_procedures_sql_list("IVGALT") if "CY_TYPED_T(" in d and "FUNCTION" in d]
     assert ddl and "IVGALT.CY_TYPED_T(" in ddl[0]
-    assert 'RequireSelect("IVGALT.rdf_props")' in ddl[0]
-    assert "##class(Graph.KG.Cypher.TypedProps).PropKind(g, s, k)" in ddl[0]
+    assert '##class(Graph.KG.Cypher.TypedProps).TypedTChecked(v, g, s, k, "IVGALT.rdf_props")' in ddl[0]
 
 
-TYPED_READERS = {"CY_TYPED_ID": ("RowTyped", "rdf_props"), "CY_SORT_ID": ("RowSort", "rdf_props"),
-                 "CY_TYPED_T": ("PropKind", "rdf_props"), "CY_PKIND_T": ("PropKind", "rdf_props"),
-                 "CY_PROPS_MAP_T": ("PropKind", "rdf_props"), "CY_RPROP_T": ("QualMarks", "rdf_edges"),
-                 "CY_RPROPS_MAP_T": ("QualMarks", "rdf_edges")}
+#: reader -> (its TypedProps method, its arguments before the table, the table its globals stand for)
+TYPED_READERS = {"CY_TYPED_ID": ("TypedIdChecked", "id", "rdf_props"),
+                 "CY_SORT_ID": ("SortIdChecked", "id", "rdf_props"),
+                 "CY_TYPED_T": ("TypedTChecked", "v, g, s, k", "rdf_props"),
+                 "CY_PKIND_T": ("PKindChecked", "g, s, k", "rdf_props"),
+                 "CY_PROPS_MAP_T": ("PropsMapChecked", "nid, tbl, gid", "rdf_props"),
+                 "CY_RPROP_T": ("RPropChecked", "j, g, s, p, o, ek, lf", "rdf_edges"),
+                 "CY_RPROPS_MAP_T": ("RPropsMapChecked", "j, g, s, p, o, ek", "rdf_edges")}
 TYPED_WRITERS = {"CY_STAGE_PROP_T": ("rdf_props", "u"), "CY_STAGE_QUAL_T": ("rdf_edges", "u"),
                  "CY_SET_PROP_T": ("rdf_props", "iu"), "CY_SET_QUAL_T": ("rdf_edges", "iu")}
 
@@ -65,15 +68,14 @@ def _ddl(schema, name):
 
 
 @pytest.mark.parametrize("name", sorted(TYPED_READERS))
-def test_a_typed_reader_checks_select_on_its_table_first_and_reads_no_global_itself(name):
-    """4.6.0 R280: the marker globals and the data global are read in Graph.KG.Cypher.TypedProps, after the body has
-    checked SELECT on the table they stand for; the body names no global."""
-    method, table = TYPED_READERS[name]
+def test_a_typed_reader_is_one_call_of_the_method_that_checks_its_table(name):
+    """4.6.0 R280, spec 266 SC-005: the body is one call, so a value costs one method call; the method checks SELECT
+    on the table it is given before it reads (tests/unit/test_460_r280_sql_readers_check_select.py), and the body
+    names no global."""
+    method, args, table = TYPED_READERS[name]
     for schema in ("Graph_KG", "IVGALT"):
-        body = _ddl(schema, name)
-        check = body.index(f'##class(Graph.KG.SqlPrivilege).RequireSelect("{schema}.{table}")')
-        assert check < body.index(f"##class(Graph.KG.Cypher.TypedProps).{method}(")
-        assert "^" not in body.replace("^||", ""), body
+        body = _ddl(schema, name).strip()
+        assert body == f'{{ Quit ##class(Graph.KG.Cypher.TypedProps).{method}({args}, "{schema}.{table}") }}', body
 
 
 @pytest.mark.parametrize("name", sorted(TYPED_WRITERS))
@@ -109,5 +111,6 @@ def test_row_readers_key_their_layout_by_the_schemas_table(name):
     from iris_vector_graph._engine import legacy
 
     src = legacy._code(read_class_sources(packaged_class_dir())["Graph.KG.Cypher.TypedProps"])
-    assert src.count('^||IVG.TypedRead("L", $Namespace, pTable)') == 3  # RowLayout's $Data and Set, Row's $Get
+    # RowLayout's $Data and Set, and the $Get of Row, TypedIdChecked and SortIdChecked
+    assert src.count('^||IVG.TypedRead("L", $Namespace, pTable)') == 5
     assert "PropWrite).Layout" not in src and "%Dictionary.CompiledClass" not in src

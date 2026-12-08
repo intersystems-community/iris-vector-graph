@@ -282,6 +282,10 @@ READ_PATH_EXCLUDED_PREFIXES: tuple = ("Txn_",)
 #: privilege on (RequireWrite) first. Not the algorithm classes: they are not the read path.
 _CHECKED_READERS = frozenset({"Graph.KG.VarLength", "Graph.KG.Cypher.TypedProps", "Graph.KG.TypedStore"})
 _SELECT_CHECK = "##class(Graph.KG.SqlPrivilege).RequireSelect("
+#: A call of a Graph.KG.Cypher.TypedProps method named `...Checked`: each checks SELECT on the table it is given before
+#: it reads (spec 266: a typed reader is one such call, the check inlined with the read, so a value costs one call).
+#: A body calling only these has checked; tests/unit/test_460_r280_sql_readers_check_select.py proves each checks first.
+_SELF_CHECKING = re.compile(r"##class\(Graph\.KG\.Cypher\.TypedProps\)\.\w+Checked\(")
 #: Calls that read the class dictionary only.
 _DICTIONARY_PROBES = ("##class(Graph.KG.Adjacency).Indexed()",)
 
@@ -346,6 +350,8 @@ def _reads_within_privileges(name: str, bodies: Dict[str, str], seen: frozenset 
             continue  # a class whose source is part of the body (a SqlProc's target) is checked with it
         if cls in _CHECKED_READERS and 0 <= check < body.index(f"##class({cls})"):
             continue
+        if body.count(f"##class({cls})") == len([m for m in _SELF_CHECKING.finditer(body) if cls in m.group(0)]):
+            continue  # every call of the class is one that checks SELECT itself
         target = generated.get(cls)
         if target is None or target in seen or not _reads_within_privileges(target, bodies, seen | {name}):
             return False
