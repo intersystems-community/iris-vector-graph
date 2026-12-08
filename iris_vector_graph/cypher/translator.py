@@ -56,6 +56,15 @@ _unwind_by_index: contextvars.ContextVar = contextvars.ContextVar("ivg_unwind_by
 #: of iris_vector_graph.typed_kinds. Off by default until the typed writers and decoders exist (spec 266 US1, US2); the
 #: SC-005 benchmark (scripts/bench/typed_read_spike.py) turns it on and off.
 TYPED_READS: bool = os.environ.get("IVG_TYPED_READS", "") == "1"
+#: True while translating for an engine whose namespace stores typed values (its `_typed_storage`); one call's, as
+#: `_translation_schema` is.
+_translation_typed: contextvars.ContextVar = contextvars.ContextVar("ivg_translation_typed", default=False)
+
+
+def _typed_on() -> bool:
+    """Whether this translation reads and writes through spec 266's typed names: a typed namespace's engine, or
+    TYPED_READS forced on."""
+    return TYPED_READS or _translation_typed.get()
 
 _PROP_VAL_COL = re.compile(r"^%EXACT\((p\d+)\.val\)$|^(p\d+)\.val$")
 
@@ -68,7 +77,7 @@ def _typed_prop_alias(sql: str) -> Optional[str]:
 
 def _typed_return_sql(sql: str) -> str:
     """A RETURN column of a stored node value, `CY_TYPED(sql)`, or under TYPED_READS `CY_TYPED_ID` of its row."""
-    alias = _typed_prop_alias(sql) if TYPED_READS else None
+    alias = _typed_prop_alias(sql) if _typed_on() else None
     if alias is None:
         return f"{_fn('CY_TYPED')}({sql})"
     return f"{_fn('CY_TYPED_ID')}({alias}.%ID)"
@@ -76,7 +85,7 @@ def _typed_return_sql(sql: str) -> str:
 
 def _typed_sort_key(expr: str) -> Optional[str]:
     """Under TYPED_READS, the typed sort key of a stored node value `expr` (CY_SORT_ID of its row); None otherwise."""
-    alias = _typed_prop_alias(expr) if TYPED_READS else None
+    alias = _typed_prop_alias(expr) if _typed_on() else None
     if alias is None:
         return None
     return f"%EXACT({_fn('CY_SORT_ID')}({alias}.%ID))"
@@ -96,7 +105,7 @@ def _typed_rel_prop_sql(alias: str, key: str, plain: str) -> str:
 
 def _typed_props_map(sql: str) -> str:
     """Under TYPED_READS, every CY_PROPS_MAP call of a translated statement as CY_PROPS_MAP_T (same arguments)."""
-    if not TYPED_READS or not isinstance(sql, str):
+    if not _typed_on() or not isinstance(sql, str):
         return sql
     return sql.replace(f"{_fn('CY_PROPS_MAP')}(", f"{_fn('CY_PROPS_MAP_T')}(")
 
@@ -1478,7 +1487,8 @@ def labels_subquery(node_expr: str, exclude_labels=None) -> str:
     return f"COALESCE((SELECT JSON_ARRAYAGG(label) FROM {_table('rdf_labels')} WHERE s = {node_expr}{extra}), CAST('[]' AS VARCHAR(256)))"
 
 
-def properties_subquery(node_expr: str, prefix: Optional[str] = None, graph_expr: Optional[str] = None) -> str:
+def properties_subquery(node_expr: str, prefix: Optional[str] = None, graph_expr: Optional[str] = None,
+                        typed: Optional[bool] = None) -> str:
     # Stable string-based JSON aggregation.
     # We avoid native JSON_OBJECT in subqueries as it triggers an IRIS optimizer bug
     # (looking for %QPAR in the local schema) in some versions (e.g. 2025.1).
@@ -1503,7 +1513,7 @@ def properties_subquery(node_expr: str, prefix: Optional[str] = None, graph_expr
         "'{\"key\":\"' || REPLACE(REPLACE(\"key\", '\\', '\\\\'), '\"', '\\\"') || "
         # a NULL val (a row a SET to null leaves until its statement ends) is no entry: the concatenation is NULL,
         # which JSON_ARRAYAGG skips (TCK Set2 [1], [2])
-        f"'\",\"value\":' || CASE WHEN val IS NULL THEN NULL ELSE {_node_value_json_text('val', prefix)} END || '}}') "
+        f"'\",\"value\":' || CASE WHEN val IS NULL THEN NULL ELSE {_node_value_json_text('val', prefix, typed)} END || '}}') "
         f"FROM {_table('rdf_props', prefix)} WHERE s = {node_expr}{scope})"
     )
 
@@ -7700,6 +7710,7 @@ def translate_to_sql(
     prefix when there is no engine, or the engine has none)."""
     schema = getattr(engine, "_schema_prefix", None)
     prop_set = _translation_prop_set.set(getattr(engine, "_prop_set_deployed", True) is not False)
+    typed = _translation_typed.set(getattr(engine, "_typed_storage", False) is True)
     # whether the deployed CY_VLP_PATHS takes the `cols` argument (4.7.2); False leaves every path column in
     vlp_cols = getattr(engine, "_vlp_cols_deployed", True) is not False
     schema_token = _translation_schema.set(schema) if isinstance(schema, str) and schema else None
@@ -7723,7 +7734,7 @@ def translate_to_sql(
                 result.sql = _prune_vlp_columns(result.sql)
             elif isinstance(result.sql, list):
                 result.sql = [_prune_vlp_columns(s) if isinstance(s, str) else s for s in result.sql]
-        if TYPED_READS:
+        if _typed_on():
             result.sql = (_typed_props_map(result.sql) if isinstance(result.sql, str)
                           else [_typed_props_map(s) for s in result.sql] if isinstance(result.sql, list) else result.sql)
         return result
@@ -7731,6 +7742,7 @@ def translate_to_sql(
         if schema_token is not None:
             _translation_schema.reset(schema_token)
         _translation_prop_set.reset(prop_set)
+        _translation_typed.reset(typed)
 
 
 _VLP_PATHS_CALL = re.compile(r"\b\w+\.CY_VLP_PATHS\(")
@@ -20938,7 +20950,7 @@ def _in_operand_json(left_sql, left_expr, context) -> Optional[str]:
         and _is_stored_property(left_expr, context)
         and not _is_rel_prop_ref(left_expr, context)
     ):
-        return _node_value_json_text(left_sql)
+        return _node_value_json_text(left_sql, typed=False)  # a comparison's operand: spec 266 US3
     return None
 
 
@@ -24050,7 +24062,18 @@ def _bound_value(expr, context):
     return None
 
 
-def _node_value_json_text(sql, prefix: Optional[str] = None) -> str:
+def _typed_row_columns(sql: str) -> Optional[Tuple[str, str, str]]:
+    """(graph_id, s, key) of the rdf_props row whose value `sql` is (`pN.val`, `%EXACT(pN.val)`, or a subquery's bare
+    `val`), for a typed reader's marker lookup; None for any other expression."""
+    alias = _typed_prop_alias(sql)
+    if alias is not None:
+        return f"{alias}.graph_id", f"{alias}.s", f'{alias}."key"'
+    if sql.strip() == "val":
+        return "graph_id", "s", '"key"'
+    return None
+
+
+def _node_value_json_text(sql, prefix: Optional[str] = None, typed: Optional[bool] = None) -> str:
     """A node property's JSON text, typed as RETURN n.p reads it (4.6.0 R262, R267): a stored number as CY_JSON_NUM
     spells it (5.0, NaN), the stored text 'true' / 'false' the boolean, a list or map's text itself (CY_JSON_LISTMAP),
     anything else JSON_ARRAY's string. A CASE, not COALESCE: IRIS evaluates every COALESCE argument, and JSON_ARRAY of
@@ -24058,6 +24081,12 @@ def _node_value_json_text(sql, prefix: Optional[str] = None) -> str:
     property (4.6.0 R307). The list or map test sits in the ELSE's COALESCE, one call: a value that reaches the ELSE
     is no stored number, so JSON_ARRAY there cannot raise, and the CASE's own `WHEN listmap IS NOT NULL THEN listmap`
     took TCK Comparison2 [3]'s statement past what 2026.3 loads (-400 <LIST>LoadTableFunction, 4.6.0 R308)."""
+    if typed is None:
+        typed = _typed_on()
+    row = _typed_row_columns(sql) if typed else None
+    if row is not None:
+        # spec 266: the value's JSON with its marker's kind (a string a marker says is a string stays one)
+        return f"{_fn('CY_PJSON_T', prefix)}({sql}, {', '.join(row)})"
     num = f"{_fn('CY_JSON_NUM', prefix)}({sql})"
     listmap = f"{_fn('CY_JSON_LISTMAP', prefix)}({sql})"
     return (
@@ -25034,7 +25063,7 @@ def _expr_propref_edge_alias(expr, context, alias):
     if is_edgescan:
         return "NULL"
     read = f"{_rel_prop_fn(context)}({alias}.qualifiers, '$.{_jsonpath_key(expr.property_name)}')"
-    if TYPED_READS and _rel_prop_fn(context) == _fn("CY_REL_PROP") and getattr(context, "_typed_rel_prop", False):
+    if _typed_on() and _rel_prop_fn(context) == _fn("CY_REL_PROP") and getattr(context, "_typed_rel_prop", False):
         read = _typed_rel_prop_sql(alias, expr.property_name, read)
     return f"CASE WHEN {alias}.qualifiers IS NULL THEN NULL ELSE {read} END"
 
@@ -25932,8 +25961,13 @@ def _expr_map_projection(expr, context, segment):
             # node: read the row in place. A LEFT JOIN on the comprehension's alias lands outside it (R228, R256:
             # SQLCODE -23).
             safe_key = prop.replace("'", "''")
-            val = f"(SELECT val FROM {_table('rdf_props')} WHERE s = {elem} AND \"key\" = '{safe_key}')"
-            parts.append(f"'\"'||'{safe_key}'||'\":'||{_node_value_json_text(val)}")
+            if _typed_on():
+                text = (f"COALESCE((SELECT {_node_value_json_text('val')} FROM {_table('rdf_props')} WHERE s = {elem} "
+                        f"AND \"key\" = '{safe_key}'), 'null')")
+            else:
+                text = _node_value_json_text(
+                    f"(SELECT val FROM {_table('rdf_props')} WHERE s = {elem} AND \"key\" = '{safe_key}')")
+            parts.append(f"'\"'||'{safe_key}'||'\":'||{text}")
             continue
         p_alias = context.next_alias("p")
         context.join_clauses.append(

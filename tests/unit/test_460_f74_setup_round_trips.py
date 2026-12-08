@@ -345,8 +345,9 @@ def _fresh_setup(monkeypatch, grants_per_object=0):
 #: each, and the typed-storage install's first step, one call of Graph.KG.TypedStore, less the slack 548 left. This
 #: fake runs no class it loaded, so the install stops there; on a fresh namespace it goes on to three catalog reads,
 #: four trigger DDL and one more class call (tests/unit/test_266_typed_triggers.py counts its SQL). 578 with spec
-#: 266's 15 typed routines (the CY_*_T and CY_*_ID functions and Prop_SetT), one CREATE OR REPLACE each.
-FRESH_SETUP_ROUND_TRIPS = 578
+#: 266's 15 typed routines (the CY_*_T and CY_*_ID functions and Prop_SetT), one CREATE OR REPLACE each. 579 with
+#: CY_PJSON_T (spec 266 US1: one node value as JSON with its marker).
+FRESH_SETUP_ROUND_TRIPS = 579
 
 
 def test_a_fresh_setup_makes_a_fixed_number_of_round_trips(monkeypatch):

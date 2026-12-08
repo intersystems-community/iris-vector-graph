@@ -61,6 +61,7 @@ from iris_vector_graph.schema_name import (
     EXEMPT_METHODS,
     FirstAccessCheck,
     IVGSchemaError,
+    TYPED_STATE,
     check_first_access,
     guarded_connection,
     is_iris_connection,
@@ -1853,6 +1854,7 @@ class IRISGraphEngine(
         self._capabilities = value
         self.__dict__.pop("_prop_set_ok", None)  # setup may have deployed Prop_Set: ask again
         self.__dict__.pop("_vlp_cols_ok", None)  # ... or the CY_VLP_PATHS that takes `cols`
+        self.__dict__.pop("_typed_on", None)  # ... or turned typed storage on (spec 266)
 
     @property
     def _prop_set_deployed(self) -> bool:
@@ -1874,6 +1876,23 @@ class IRISGraphEngine(
                 ok = True
             self.__dict__["_prop_set_ok"] = ok
         return ok
+
+    @property
+    def _typed_storage(self) -> bool:
+        """Whether this namespace stores typed values (spec 266: ``^IVG.Typed("on")`` is 1, set by
+        ``initialize_schema()``), so the translator reads and writes through the typed names. Asked once over the Native
+        API and again after the capabilities are set (initialize_schema). A state that cannot be read is taken as
+        untyped, with a warning: the reads then answer as 4.8.0 does."""
+        on = self.__dict__.get("_typed_on")
+        if on is None:
+            try:
+                on = str(self._iris_obj().get(TYPED_STATE, "on") or "") == "1"
+            except Exception as exc:
+                logger.warning("IVG could not read whether this namespace stores typed values (%s): its values are "
+                               "read and written as 4.8.0 does for this engine", exc)
+                on = False
+            self.__dict__["_typed_on"] = on
+        return on
 
     @property
     def _vlp_cols_deployed(self) -> bool:

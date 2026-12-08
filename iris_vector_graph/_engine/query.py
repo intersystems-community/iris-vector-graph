@@ -38,6 +38,7 @@ from iris_vector_graph.prop_values import (
 from iris_vector_graph._validate import CypherInput, KHop2Input
 from iris_vector_graph._engine.ledger import ledger_check as _ledger_check
 from iris_vector_graph._engine.temporal_only_warning import warn_empty_cypher
+from iris_vector_graph.typed_kinds import node_value_sql
 
 logger = logging.getLogger(__name__)
 
@@ -3048,7 +3049,7 @@ class QueryMixin:
                             chunk = id_list[start : start + 500]
                             ph = ",".join("?" * len(chunk))
                             cursor.execute(
-                                f"SELECT s, {self._ivg_schema}.CY_TYPED(val) FROM {self._ivg_schema}.rdf_props "
+                                f"SELECT s, {node_value_sql(self._ivg_schema, self._typed_storage)} FROM {self._ivg_schema}.rdf_props "
                                 f'WHERE "key" = ? AND {graph_scope_predicate("graph_id")} AND s IN ({ph})',
                                 [key, g] + chunk,
                             )
@@ -3148,6 +3149,7 @@ class QueryMixin:
         """``{(graph, node): {"_id", "_labels", "_props"}}`` for each (graph, node) of `pairs`, its labels and
         properties read in its graph."""
         schema = self._ivg_schema
+        typed = getattr(self, "_typed_storage", False) is True  # spec 266: each value with its marker's kind
         by_graph: Dict[str, list] = {}
         for g, nid in pairs:
             by_graph.setdefault(g, []).append(nid)
@@ -3163,7 +3165,7 @@ class QueryMixin:
                         f"COALESCE((SELECT JSON_ARRAYAGG(label) FROM {schema}.rdf_labels WHERE s = n.node_id "
                         f"AND COALESCE(graph_id, '') = COALESCE(n.graph_id, '')), '[]'), "
                         # R248: the _props list every translated statement builds, its numbers typed
-                        f"{properties_subquery('n.node_id', prefix=schema, graph_expr='n.graph_id')} "
+                        f"{properties_subquery('n.node_id', prefix=schema, graph_expr='n.graph_id', typed=typed)} "
                         f"FROM {schema}.nodes n WHERE COALESCE(n.graph_id, '') = COALESCE(?, '') "
                         f"AND n.node_id IN ({', '.join('?' * len(chunk))})",
                         [g] + chunk,
@@ -3548,7 +3550,7 @@ class QueryMixin:
                 # R248: CY_TYPED reads a stored number as that number under every driver version; 5.4.1 read IRIS's
                 # text, and 5.4.0 a Decimal (2.5 * 2) that json.dumps could not write, which dropped every property
                 cursor.execute(
-                    f'SELECT s, "key", {self._ivg_schema}.CY_TYPED(val) FROM {self._t("rdf_props")} '
+                    f'SELECT s, "key", {node_value_sql(self._ivg_schema, self._typed_storage)} FROM {self._t("rdf_props")} '
                     f"WHERE s IN ({placeholders})",
                     chunk,
                 )

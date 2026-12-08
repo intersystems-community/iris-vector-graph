@@ -152,5 +152,6 @@ def test_every_typed_reader_starts_with_the_block_for_its_table():
     typed = {n: m.group("t") for n, m in found.items() if m}
     assert typed == {"CY_TYPED_ID": "Graph_KG.rdf_props", "CY_SORT_ID": "Graph_KG.rdf_props",
                      "CY_TYPED_T": "Graph_KG.rdf_props", "CY_PKIND_T": "Graph_KG.rdf_props",
+                     "CY_PJSON_T": "Graph_KG.rdf_props",
                      "CY_PROPS_MAP_T": "Graph_KG.rdf_props", "CY_RPROP_T": "Graph_KG.rdf_edges",
                      "CY_RPROPS_MAP_T": "Graph_KG.rdf_edges"}

@@ -19,7 +19,7 @@ from iris_vector_graph.schema import GraphSchema
 
 pytestmark = pytest.mark.requires_database
 
-NEW_FUNCTIONS = ("Prop_SetT", "CY_TYPED_ID", "CY_SORT_ID", "CY_TYPED_T", "CY_PKIND_T", "CY_PROPS_MAP_T", "CY_RPROP_T", "CY_RPROPS_MAP_T", "CY_SORT_T",
+NEW_FUNCTIONS = ("Prop_SetT", "CY_TYPED_ID", "CY_SORT_ID", "CY_TYPED_T", "CY_PKIND_T", "CY_PJSON_T", "CY_PROPS_MAP_T", "CY_RPROP_T", "CY_RPROPS_MAP_T", "CY_SORT_T",
                  "CY_JCMP_T", "CY_QSET_T")
 NUL = "\x00"
 MARK = "\x01"
@@ -210,6 +210,30 @@ def test_props_map_t_unmarked_node_answers_as_cy_props_map(world):
     new = _one(cur, "SELECT Graph_KG.CY_PROPS_MAP_T(?, 'Graph_KG.rdf_props', ?)", [world["a"], world["named"]])
     old = _one(cur, "SELECT Graph_KG.CY_PROPS_MAP(?, 'Graph_KG.rdf_props', ?)", [world["a"], world["named"]])
     assert json.loads(new) == json.loads(old)
+
+
+# ------------------------------------------------------------------------------------------------------------ CY_PJSON_T
+
+
+#: key -> the JSON text CY_PJSON_T answers for node a's value (the fixture's props), written from the rules: a marked
+#: string its JSON string, '' "", a number CY_JSON_NUM's spelling, 'true' unmarked the boolean, a list's text itself
+PJSON = {"s_true": '"true"', "b_true": "true", "s_list": '"[1, 2]"', "l_list": "[1, 2]", "s_nul": '"\\u0000"',
+         "s_empty": '""', "i_30": "30", "f_2_5": "2.5", "s_alice": '"Alice"', "s_mark": '"\\u0001x"'}
+
+
+@pytest.mark.parametrize("key", sorted(PJSON))
+def test_pjson_t_is_the_json_of_the_value_written(world, key):
+    got = _one(world["cur"], "SELECT Graph_KG.CY_PJSON_T(val, graph_id, s, \"key\") FROM Graph_KG.rdf_props "
+               "WHERE s = ? AND \"key\" = ? AND COALESCE(graph_id, '') = ''", [world["a"], key])
+    assert json.loads(got) == json.loads(PJSON[key])
+    assert type(json.loads(got)) is type(json.loads(PJSON[key]))
+
+
+def test_pjson_t_reads_the_marker_of_its_own_rows_graph(world):
+    cur = world["cur"]
+    cur.execute("SELECT \"key\", Graph_KG.CY_PJSON_T(val, graph_id, s, \"key\") FROM Graph_KG.rdf_props "
+                "WHERE s = ? AND graph_id = ?", [world["a"], world["named"]])
+    assert {k: json.loads(v) for k, v in cur.fetchall()} == {"s_true": "true", "b_true": True}
 
 
 # -------------------------------------------------------------------------------------------- CY_RPROP_T, CY_RPROPS_MAP_T

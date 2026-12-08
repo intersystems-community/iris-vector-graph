@@ -58,6 +58,7 @@ TYPED_READERS = {"CY_TYPED_ID": ("rdf_props", None), "CY_SORT_ID": ("rdf_props",
                  "CY_RPROP_T": ("rdf_edges", None), "CY_PROPS_MAP_T": ("rdf_props", None),
                  "CY_TYPED_T": ("rdf_props", "TypedT(v, g, s, k)"),
                  "CY_PKIND_T": ("rdf_props", "PKind(g, s, k)"),
+                 "CY_PJSON_T": ("rdf_props", None),
                  "CY_RPROPS_MAP_T": ("rdf_edges", "RPropsMap(j, g, s, p, o, ek)")}
 TYPED_WRITERS = {"CY_STAGE_PROP_T": ("rdf_props", "u"), "CY_STAGE_QUAL_T": ("rdf_edges", "u"),
                  "CY_SET_PROP_T": ("rdf_props", "iu"), "CY_SET_QUAL_T": ("rdf_edges", "iu")}

@@ -17,6 +17,7 @@ from iris_vector_graph.constants import TEMPORAL_MARKED_ROW as _TEMPORAL_MARKED_
 from iris_vector_graph._write_txn import is_duplicate as _is_duplicate
 from iris_vector_graph._batch_check import check_rowcount, missing_rows, raise_if_missing
 from iris_vector_graph._widths import KEY_WIDTH, LABEL_WIDTH, NODE_ID_WIDTH, PREDICATE_WIDTH, check_width
+from iris_vector_graph.typed_kinds import node_value_sql
 from iris_vector_graph._write_txn import WriteTxn, caller_transaction_level, write_txn
 from iris_vector_graph.errors import GraphWriteError, IVGError
 from iris_vector_graph.prop_values import decode_typed_text, prop_value, read_node_value
@@ -695,7 +696,7 @@ class NodesEdgesMixin:
             # R218: CY_TYPED reads a value stored as a number (a Cypher write's) as that number under
             # every driver version; 5.4.1 read it as IRIS text (.94999999999999995559)
             cursor.execute(
-                f'SELECT s, "key", {self._ivg_schema}.CY_TYPED(val) FROM {self._t("rdf_props")} '
+                f'SELECT s, "key", {node_value_sql(self._ivg_schema, self._typed_storage)} FROM {self._t("rdf_props")} '
                 f"WHERE graph_id = ? AND s IN ({placeholders})",
                 [graph_id] + list(chunk),
             )
@@ -916,7 +917,7 @@ class NodesEdgesMixin:
         without hydrating full nodes via get_nodes. A value is returned as it is stored, as get_property_values
         returns it (4.6.0 R248).
         """
-        sql = f'SELECT s, {self._ivg_schema}.CY_TYPED(val) FROM {self._t("rdf_props")} WHERE "key" = ?'
+        sql = f'SELECT s, {node_value_sql(self._ivg_schema, self._typed_storage)} FROM {self._t("rdf_props")} WHERE "key" = ?'
         cursor = self.conn.cursor()
         try:
             cursor.execute(sql, [key])
@@ -933,7 +934,7 @@ class NodesEdgesMixin:
         stored as the number (4.6.0; with intersystems-irispython 5.4.1 it was
         IRIS's text, ``'.94999999999999995559'`` for 0.95).
         """
-        sql = f'SELECT {self._ivg_schema}.CY_TYPED(val) FROM {self._t("rdf_props")} WHERE "key" = ?'
+        sql = f'SELECT {node_value_sql(self._ivg_schema, self._typed_storage)} FROM {self._t("rdf_props")} WHERE "key" = ?'
         cursor = self.conn.cursor()
         try:
             cursor.execute(sql, [key])
@@ -968,7 +969,7 @@ class NodesEdgesMixin:
         """
         top = f"TOP {int(limit)} " if limit and int(limit) > 0 else ""
         sql = (
-            f'SELECT {top}s, {self._ivg_schema}.CY_TYPED(val) FROM {self._t("rdf_props")} '
+            f'SELECT {top}s, {node_value_sql(self._ivg_schema, self._typed_storage)} FROM {self._t("rdf_props")} '
             f'WHERE "key" = ? AND val LIKE ?'
         )
         cursor = self.conn.cursor()

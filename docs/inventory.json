@@ -331,6 +331,7 @@
         "CY_TYPED_T",
         "CY_TYPED_ID",
         "CY_PKIND_T",
+        "CY_PJSON_T",
         "CY_PROPS_MAP_T",
         "CY_RPROP_T",
         "CY_RPROPS_MAP_T",
