@@ -124,7 +124,7 @@ def test_merge_writes_the_given_properties_over_the_edges_own_and_keeps_the_rest
     eng, _ = _engine(cur)
     assert eng.create_edge("a", "R", "b", weight=2.5, qualifiers={"since": 2024}, on_exists="merge") is False
     [(sql, params)] = _updates(cur)
-    assert json.loads(params[0]) == {"since": 2024, "note": "x", "weight": "2.5"}
+    assert json.loads(params[0]) == {"since": 2024, "note": "x", "weight": 2.5}
     assert params[1] == 7
     assert _committed(cur) and not _rolled_back(cur)
 
@@ -134,7 +134,7 @@ def test_replace_makes_the_given_properties_the_only_ones():
     eng, _ = _engine(cur)
     eng.create_edge("a", "R", "b", weight=3, on_exists="replace")
     [(_, params)] = _updates(cur)
-    assert json.loads(params[0]) == {"weight": "3"}
+    assert json.loads(params[0]) == {"weight": 3}
 
 
 def test_replace_with_nothing_given_leaves_the_edge_no_properties():
@@ -160,7 +160,7 @@ def test_a_new_edge_is_created_as_before_whatever_on_exists_says():
     assert eng.create_edge("a", "R", "b", weight=2.0, on_exists="merge") is True
     assert _updates(cur) == []
     [insert] = [p for s, p in cur.sent if s.startswith("INSERT INTO Graph_KG.rdf_edges")]
-    assert json.loads(insert[3]) == {"weight": "2.0"}
+    assert json.loads(insert[3]) == {"weight": 2.0}
 
 
 def test_a_temporal_edges_marked_row_is_adopted_and_its_marker_goes():
@@ -235,7 +235,7 @@ def test_bulk_stores_each_edges_qualifiers_and_weight():
     assert n == 3
     stored = {(p[0], p[2], p[4]): (json.loads(p[3]) if p[3] else None) for _, p in _inserts(cur)}
     assert stored == {
-        ("a", "b", ""): {"since": 2019, "weight": "2.0"},
+        ("a", "b", ""): {"since": 2019, "weight": 2.0},
         ("a", "c", "proj"): {"k": "v"},
         ("a", "d", ""): None,
     }
@@ -291,10 +291,10 @@ def test_bulk_a_failure_part_way_rolls_everything_back():
 @pytest.mark.parametrize(
     "edge, words",
     [
-        ({"source_id": "a", "predicate": "R", "target_id": "b", "weight": float("nan")}, "finite"),
-        ({"source_id": "a", "predicate": "R", "target_id": "b", "weight": "heavy"}, "finite"),
+        # spec 266: a NaN weight or leaf is stored as "NAN" with its marker; inside a list JSON cannot spell it
+        ({"source_id": "a", "predicate": "R", "target_id": "b", "weight": "heavy"}, "not a number"),
         ({"source_id": "a", "predicate": "R", "target_id": "b", "qualifiers": [1, 2]}, "not a dict"),
-        ({"source_id": "a", "predicate": "R", "target_id": "b", "qualifiers": {"w": float("inf")}}, "JSON cannot"),
+        ({"source_id": "a", "predicate": "R", "target_id": "b", "qualifiers": {"w": [float("inf")]}}, "JSON cannot"),
     ],
 )
 def test_bulk_refuses_properties_it_cannot_store_before_any_sql(edge, words):

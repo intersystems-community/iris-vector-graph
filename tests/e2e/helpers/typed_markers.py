@@ -4,7 +4,8 @@ The markers are sparse globals beside the tables (data-model.md, "Markers"):
 
 - ``^IVG.PropType(graph_id, s, key)``: a node property's kind letter;
 - ``^IVG.QualType(graph_id, s, p, o_id, ekey)``: ``$LB(leaf, kind, leaf, kind, ...)`` for a relationship's leaves;
-- ``^IVG.EdgePropType(ts, s, p, o, key)``: ``$LB(kind, text)`` for a temporal edge attribute.
+- ``^IVG.EdgePropType(gkey, ts, s, p, o, key)``: ``$LB(kind, text)`` for a temporal edge attribute, keyed as
+  ``^KG("edgeprop", gkey, ts, s, p, o, key)`` is (``gkey`` is ``Graph.KG.GraphKey.ForIndex(graph)``).
 
 A subscript that is NULL or ``''`` (the default graph, a NULL ekey) is stored as ``$Char(0)``. These helpers read the
 globals themselves rather than through ``Graph.KG.TypedStore``, so a test asserts what is stored, not what the class
@@ -59,9 +60,9 @@ def qual_marker(native, graph, s: str, p: str, o: str, ekey=0) -> Optional[List[
     return [(str(items[i]), str(items[i + 1])) for i in range(0, len(items), 2)]
 
 
-def edgeprop_marker(native, ts, s: str, p: str, o: str, key: str) -> Optional[Tuple[str, str]]:
+def edgeprop_marker(native, gkey, ts, s: str, p: str, o: str, key: str) -> Optional[Tuple[str, str]]:
     """``(kind, text)`` of a temporal edge attribute's marker, None when it has none."""
-    subs = (ts, s, p, o, key)
+    subs = (gkey, ts, s, p, o, key)
     if _defined(native, EDGEPROP, *subs) % 10 == 0:
         return None
     items = _list(native, EDGEPROP, *subs)

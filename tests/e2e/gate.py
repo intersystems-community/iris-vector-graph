@@ -228,6 +228,8 @@ GROUPS: Dict[str, Group] = {
     "fp266": Group("IVG_NS_IVG470TFP", "266FP", "name"),
     "mx266": Group("IVG_NS_IVG470TMX", "266MX", "graph_kg"),
     "fm266": Group("IVG_NS_IVG470TFM", "266FM", "graph_kg"),
+    # spec 266 US2: what each relationship writer stores, US2's scenarios and the row granularity of a marker
+    "us2266": Group("IVG_NS_IVG470U2", "266U2", "graph_kg"),
 }
 #: Namespace variables an E2E module cannot be given per run, and why (tests/unit/test_460_gate_namespace_vars.py).
 SESSION_NAMESPACES: Dict[str, str] = {

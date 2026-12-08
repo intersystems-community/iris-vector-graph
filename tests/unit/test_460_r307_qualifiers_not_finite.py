@@ -1,9 +1,11 @@
-"""4.6.0 R307: a relationship qualifier that is NaN or an infinity is refused before anything is written.
+"""4.6.0 R307 and spec 266: a relationship qualifier NaN or infinity is never stored as the invalid JSON `NaN`.
 
 `create_edge(qualifiers={"p": float("nan")})` stored `{"p": NaN}`, which json.dumps writes and JSON does not allow;
 IRIS's JSON functions then failed (-400) on every relationship read in the namespace that met the row, whatever its
-query asked for. `create_edge(weight=nan)` already raises ValueError (4.6.0 R215); a qualifier now does too, in
-create_edge, store_edge and the bulk loader. Found by the value matrix (tests/e2e/test_460_r307_value_matrix_e2e.py).
+query asked for. Spec 266 (4.9.0): a NaN or an infinity leaf is the string "NAN", "INF" or "-INF", which a Cypher
+write already stored, with the row's type marker F, so it reads back as the float. Inside a list or map it is still
+refused before anything is written: JSON cannot spell it and a marker types a whole leaf. Found by the value matrix
+(tests/e2e/test_460_r307_value_matrix_e2e.py).
 """
 
 from __future__ import annotations
@@ -34,13 +36,26 @@ def _inserts(cursor):
     return [c.args[0] for c in cursor.execute.call_args_list if c.args and "INSERT" in str(c.args[0]).upper()]
 
 
-@pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf, [1.0, math.nan], {"x": math.inf}])
+@pytest.mark.parametrize("bad", [[1.0, math.nan], {"x": math.inf}])
 @pytest.mark.parametrize("writer", ["create_edge", "store_edge"])
-def test_refused_before_any_write(writer, bad):
+def test_refused_inside_a_list_or_map_before_any_write(writer, bad):
     engine, cursor = _engine()
-    with pytest.raises(ValueError, match="qualifier `p`"):
+    with pytest.raises(ValueError, match="qualifier `p`.*inside a list or map"):
         getattr(engine, writer)("a", "R", "b", qualifiers={"p": bad, "k": "fine"})
     assert _inserts(cursor) == []
+
+
+@pytest.mark.parametrize("bad, word", [(math.nan, "NAN"), (math.inf, "INF"), (-math.inf, "-INF")])
+@pytest.mark.parametrize("writer", ["create_edge", "store_edge"])
+def test_a_leaf_is_its_word_marked_as_a_float(writer, bad, word):
+    engine, cursor = _engine()
+    cursor.rowcount = 1
+    getattr(engine, writer)("a", "R", "b", qualifiers={"p": bad, "k": "fine"})
+    insert = next(c for c in cursor.execute.call_args_list if "INSERT" in str(c.args[0]).upper()
+                  and "rdf_edges" in str(c.args[0]))
+    assert json.loads(insert.args[1][3]) == {"p": word, "k": "fine"}
+    marks = [c.args[1] for c in cursor.execute.call_args_list if "CY_SET_QUAL_T" in str(c.args[0])]
+    assert len(marks) == 1 and json.loads(marks[0][5]) == {"p": "F"}
 
 
 def test_a_finite_qualifier_is_written():

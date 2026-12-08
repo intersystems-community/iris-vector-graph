@@ -1,10 +1,11 @@
-"""R215: ``create_edge(weight=...)`` stores the weight as a Cypher ``CREATE`` of ``{weight: w}`` stores it.
+"""R215 and spec 266: ``create_edge(weight=...)`` stores the weight as the JSON number a Cypher ``CREATE`` of
+``{weight: w}`` stores (4.9.0; 4.6.0 to 4.8.0 stored the number's text, which the readers typed by guessing).
 
 Walkthrough 2 (W2): ``create_edge(weight=1.0)`` read back ``r.weight = None`` because a weight equal to the default
-was not stored, and ``weight=2.0`` read back as the integer 2 because it was stored as the JSON number 2.0, which IRIS
-reads as 2. A Cypher ``CREATE (a)-[:R {weight: 1.0}]->(b)`` stores the text of the number (``{"weight": "1.0"}``),
-which ``r.weight`` reads back with its type; ``create_edge`` now stores that. An omitted weight stores nothing, as
-before, and the temporal writer's marked row keeps its 4.5.x form.
+was not stored, and ``weight=2.0`` read back as the integer 2. Spec 266: the leaf is a JSON number with its point
+(``2.0``), which every reader reads as the float, and a NaN or an infinity is the string ``"NAN"``/``"INF"`` with the
+row's type marker F. An omitted weight stores nothing, as before, and the temporal writer's marked row keeps its 4.5.x
+form.
 """
 
 import json
@@ -37,22 +38,37 @@ def _stored_qualifiers(cur):
     raise AssertionError("no rdf_edges INSERT was executed")
 
 
-def _cypher_create_form(value):
-    """What the translator stores for CREATE ()-[:R {weight: value}]->() (translator: str(v) of the literal)."""
-    return {"weight": str(value)}
+def _token(text, key="weight"):
+    """The leaf's JSON number token, its spelling kept (1.0 is not 1)."""
+    return json.loads(text, parse_int=lambda s: ("int", s), parse_float=lambda s: ("float", s))[key]
 
 
-@pytest.mark.parametrize("weight", [1.0, 2.0, 2.5, 1, 7, 0.0])
-def test_weight_is_stored_as_cypher_create_stores_it(weight):
+def _stored_text(cur):
+    for c in cur.execute.call_args_list:
+        sql = str(c.args[0])
+        if "INSERT INTO" in sql and "rdf_edges" in sql:
+            return c.args[1][3]
+    raise AssertionError("no rdf_edges INSERT was executed")
+
+
+def _marker_calls(cur):
+    return [c.args[1] for c in cur.execute.call_args_list if "CY_SET_QUAL_T" in str(c.args[0])]
+
+
+@pytest.mark.parametrize("weight, token", [(1.0, ("float", "1.0")), (2.0, ("float", "2.0")), (2.5, ("float", "2.5")),
+                                           (1, ("int", "1")), (7, ("int", "7")), (0.0, ("float", "0.0")),
+                                           (1e20, ("float", "1e+20"))])
+def test_weight_is_stored_as_a_json_number_with_its_kind(weight, token):
     eng, cur, _ = _engine()
     eng.create_edge("a", "R", "b", weight=weight)
-    assert _stored_qualifiers(cur) == _cypher_create_form(weight)
+    assert _token(_stored_text(cur)) == token
+    assert _marker_calls(cur) == []  # a JSON number says its kind: no marker
 
 
 def test_one_point_zero_is_stored():
     eng, cur, _ = _engine()
     eng.create_edge("a", "R", "b", weight=1.0)
-    assert _stored_qualifiers(cur) == {"weight": "1.0"}
+    assert _stored_qualifiers(cur) == {"weight": 1.0}
 
 
 def test_an_omitted_weight_stores_nothing():
@@ -64,13 +80,23 @@ def test_an_omitted_weight_stores_nothing():
 def test_weight_joins_the_other_qualifiers():
     eng, cur, _ = _engine()
     eng.create_edge("a", "R", "b", weight=2.0, qualifiers={"since": 2020})
-    assert _stored_qualifiers(cur) == {"since": 2020, "weight": "2.0"}
+    text = _stored_text(cur)
+    assert (_token(text, "since"), _token(text)) == (("int", "2020"), ("float", "2.0"))
 
 
-def test_a_non_finite_weight_is_refused():
+@pytest.mark.parametrize("weight, word", [(float("nan"), "NAN"), (float("inf"), "INF"), (float("-inf"), "-INF")])
+def test_a_non_finite_weight_is_its_word_marked_as_a_float(weight, word):
     eng, cur, _ = _engine()
-    with pytest.raises(ValueError, match="finite"):
-        eng.create_edge("a", "R", "b", weight=float("nan"))
+    eng.create_edge("a", "R", "b", weight=weight)
+    assert _stored_qualifiers(cur) == {"weight": word}
+    calls = _marker_calls(cur)
+    assert len(calls) == 1 and calls[0][:4] == ["", "a", "R", "b"] and json.loads(calls[0][5]) == {"weight": "F"}
+
+
+def test_a_weight_that_is_no_number_is_refused():
+    eng, cur, _ = _engine()
+    with pytest.raises(ValueError, match="not a number"):
+        eng.create_edge("a", "R", "b", weight="heavy")
 
 
 @pytest.mark.parametrize("weight, expected", [(None, "1.0"), (1.0, "1.0"), (2.0, "2.0"), (3, "3.0")])
