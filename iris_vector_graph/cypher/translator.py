@@ -91,6 +91,44 @@ def _typed_sort_key(expr: str) -> Optional[str]:
     return f"%EXACT({_fn('CY_SORT_ID')}({alias}.%ID))"
 
 
+def _carry_value_kind(expr, sql, alias, prev_kinds, has_agg, context) -> None:
+    """Spec 266: a WITH column of a stored node value carries the value's marker letter in `__k_<alias>` on a typed
+    namespace (CY_PKIND_T of the row; a WITH of such a column carries its companion on), so a later RETURN reads a
+    marked string as the string (`_typed_stage_value_sql`). The companion joins the grouping key of an aggregate
+    stage, and a DISTINCT stage's row: the string 'true' and the boolean true are two values."""
+    if not _translation_typed.get() or not re.fullmatch(r"[A-Za-z_]\w*", alias or ""):
+        return
+    kind_sql = None
+    if _is_node_prop_ref(expr, context):
+        pa = _typed_prop_alias(sql)
+        if pa is not None:
+            kind_sql = f'{_fn("CY_PKIND_T")}({pa}.graph_id, {pa}.s, {pa}."key")'
+    elif isinstance(expr, ast.Variable) and expr.name in prev_kinds:
+        source = context.variable_aliases.get(expr.name)
+        if source:
+            kind_sql = f"{source}.{prev_kinds[expr.name]}"
+    if kind_sql is None:
+        return
+    col = f"__k_{alias}"
+    context.select_items.append(f"{kind_sql} AS {col}")
+    if has_agg:
+        context.group_by_items.append(kind_sql)
+    context.value_kind_cols[alias] = col
+
+
+def _typed_stage_value_sql(expr, sql, context) -> Optional[tuple]:
+    """`(read, companion)` for a RETURN of a WITH column that carries its marker (`_carry_value_kind`): a marked "S"
+    as that string, anything else through CY_TYPED as 4.8.0 reads it. None for any other item."""
+    if not isinstance(expr, ast.Variable):
+        return None
+    col = (context.__dict__.get("value_kind_cols") or {}).get(expr.name)
+    stage = context.variable_aliases.get(expr.name)
+    if col is None or not stage:
+        return None
+    kind = f"{stage}.{col}"
+    return f"CASE WHEN {kind} = 'S' THEN CHAR(1) || 'S' || {sql} ELSE {_fn('CY_TYPED')}({sql}) END", kind
+
+
 def _typed_rel_prop_sql(alias: str, key: str, plain: str) -> str:
     """Under TYPED_READS, RETURN r.k (`plain` is its CY_REL_PROP read) through CY_RPROP_T behind the leaf guard."""
     from iris_vector_graph.typed_kinds import rel_guard_sql
@@ -11272,6 +11310,7 @@ def _create_node_literal(node, node_id_expr, context):
                 f'{_cte}INSERT INTO {_table("rdf_props")} (s, "key", val{_gcol}) SELECT{_d} ?, ?, ?{_gval}{_from} WHERE NOT EXISTS (SELECT 1 FROM {_table("rdf_props")} WHERE s = ? AND "key" = ?{_gguard})',
                 _cp + [node_id, k, val] + _gate_params + [node_id, k],
             )
+            _mark_node_value(context, k, v, "s = ?", [node_id], guard=_gguard)
 
 
 def _create_node_from_alias(node, node_id_expr, var_alias, context):
@@ -11356,6 +11395,7 @@ def _create_node_from_alias(node, node_id_expr, var_alias, context):
             f'WHERE s = t.node_id AND "key" = ?{_gguard})',
             _lead_cte(context, cte, [k, val], p) + [k],
         )
+        _mark_node_value(context, k, v, f"s IN (SELECT t.node_id FROM ({sql}) AS t)", p, cte, _gguard)
     if node.variable and id_sql != "NULL":
         # `RETURN n` reads the node this row made: its id is the stage column
         alias = context.register_variable(node.variable)
@@ -11560,7 +11600,7 @@ def _create_node_per_row(node, context):
             # stored the text '3' for the integer 3. 4.6.0 R292: CY_ARITH's number likewise (`n.k * 2` stored '6')
             stored_keys.add(k)
 
-    _gcol, _gval, _ = _child_graph_sql(context)
+    _gcol, _gval, _gguard = _child_graph_sql(context)
 
     def _rows(extra_sql="", extra_params=()):
         cte, sub, p = context.build_dml_subquery(
@@ -11588,6 +11628,8 @@ def _create_node_per_row(node, context):
                 f"SELECT DISTINCT _cg._nid, ?, ?{_gval} FROM ({sub}) AS _cg",
                 cp + [k, vals[0]] + sp,
             )
+            _mark_node_value(context, k, node.properties[k], f"s IN (SELECT _cg._nid FROM ({sub}) AS _cg)", cp + sp, cte,
+                             _gguard)
             if node.variable:
                 if not hasattr(context, "_create_node_props"):
                     context._create_node_props = {}
@@ -13030,6 +13072,7 @@ def _merge_keyed_action(context, ids, item, k_value_sql) -> bool:
             f'WHERE s = {_table("nodes")}.node_id AND "key" = ?)',
             [k] + list(vparams) + [k],
         )
+        _mark_node_value(context, k, item.value, f"s IN ({ids})", [])
         return True
     if isinstance(item.expression, ast.Variable) and not isinstance(item.value, (ast.MapLiteral, ast.Variable)):
         raw = item.value
@@ -13859,6 +13902,7 @@ def translate_merge_clause(merge, context, metadata):
                                 f'SELECT node_id, ?, {_vsql} FROM {_table("nodes")} WHERE node_id = ?',
                                 [k] + _vparams + [actual_id],
                             )
+                            _mark_node_value(context, k, v, "s = ?", [actual_id])
                         else:
                             # Node is MATCH-bound (actual_id unknown at translate time).
                             # Build a self-contained INSERT that finds the node via its
@@ -13895,6 +13939,11 @@ def translate_merge_clause(merge, context, metadata):
                                     f"{_gate_sql}",
                                     [k, val] + join_params_parts + where_params_parts + [k]
                                     + _gate_params,
+                                )
+                                _mark_node_value(
+                                    context, k, v,
+                                    f"s IN (SELECT {sql_alias}.node_id FROM {from_sql}{join_sql}{where_sql})",
+                                    join_params_parts + where_params_parts,
                                 )
                             else:
                                 context.add_dml(
@@ -13933,12 +13982,14 @@ def translate_merge_clause(merge, context, metadata):
                                     f'WHERE s = {_table("nodes")}.node_id AND "key" = ?)',
                                     [k] + _vparams + [k],
                                 )
+                                _mark_node_value(context, k, v, f"s IN ({_on_ids})", [])
                             else:
                                 # No pattern constraints — update all nodes (degenerate MERGE (a)).
                                 context.add_dml(
                                     f'UPDATE {_table("rdf_props")} SET val = {_prop_set(_vsql)} WHERE "key" = ?',
                                     _vparams + [k],
                                 )
+                                _mark_node_value(context, k, v, "s IS NOT NULL", [])
                         else:
                             # MATCH-bound node: use pre-MERGE MATCH context subquery.
                             from_parts = context.from_clauses[:_pre_from_len]
@@ -13961,11 +14012,16 @@ def translate_merge_clause(merge, context, metadata):
                                     f'WHERE s IN ({_bound_ids}) AND "key" = ?',
                                     [val, k],
                                 )
+                                _mark_node_value(context, k, v, f"s IN ({_bound_ids})", [])
                             else:
                                 context.add_dml(
                                     f'UPDATE {_table("rdf_props")} SET val = {_prop_set("?")} '
                                     f'WHERE s IN (SELECT node_id FROM {_table("nodes")} WHERE node_id = ?) AND "key" = ?',
                                     [val, sql_alias, k],
+                                )
+                                _mark_node_value(
+                                    context, k, v, f's IN (SELECT node_id FROM {_table("nodes")} WHERE node_id = ?)',
+                                    [sql_alias],
                                 )
                 elif isinstance(item.expression, ast.Variable):
                     var_name = item.expression.name
@@ -15629,6 +15685,30 @@ def _set_node_from_rel_dml(context, k, v, var, alias) -> bool:
     return True
 
 
+def _mark_node_value(context, k, v, rows_sql, rows_params, cte="", guard="") -> None:
+    """Spec 266 T027: after a write of value `v` to property `k` of the nodes `rows_sql` selects (`s = ?`,
+    `s IN (...)`), a typed namespace marks a string whose bytes 4.8.0 reads as another kind (`typed_kinds.node_marker`).
+
+    One UPDATE of the rows of `k` holding the bytes written: its SET stages the marker (CY_STAGE_PROP_T) and its AFTER
+    UPDATE trigger moves it into place, inside the statement. Only a value known here (a literal, a parameter, a FOREACH
+    or UNWIND literal, a folded constant) is marked; `rows_params` are the markers of `rows_sql` and `guard` the
+    graph test of a statement that scopes itself. A write's own UPDATE kills the old marker, so a value that needs none
+    gets no statement."""
+    if not _translation_typed.get():
+        return
+    from iris_vector_graph.typed_kinds import node_marker, node_stored
+
+    raw = _constant_value(v, context)
+    marker = node_marker("string", raw) if isinstance(raw, str) else None
+    if marker is None:
+        return
+    context.add_dml(
+        f"{cte}UPDATE {_table('rdf_props')} SET val = {_fn('CY_STAGE_PROP_T')}(graph_id, s, \"key\", '{marker}', val) "
+        f'WHERE {rows_sql} AND "key" = ?{guard} AND %EXACT(val) = ?',
+        _lead_cte(context, cte, [], rows_params) + [k, node_stored("string", raw)],
+    )
+
+
 def _set_node_prop_dml(context, k, v, cte, subquery, subparams, var=None, alias=None) -> None:
     """`SET n.k = v` for the nodes `subquery` selects: an UPDATE of the row, an INSERT where there is none.
 
@@ -15720,6 +15800,7 @@ def _set_node_prop_dml(context, k, v, cte, subquery, subparams, var=None, alias=
             f'{cte}INSERT INTO {_table("rdf_props")} (s, "key", val) SELECT node_id, ?, ? FROM {_table("nodes")} WHERE node_id IN ({subquery}) AND NOT EXISTS (SELECT 1 FROM {_table("rdf_props")} WHERE s = {_table("nodes")}.node_id AND "key" = ?)',
             _lead_cte(context, cte, [k, val], subparams) + [k],
         )
+        _mark_node_value(context, k, v, f"s IN ({subquery})", subparams, cte)
 
 
 def _removed_key(context, alias, k) -> None:
@@ -16017,6 +16098,7 @@ def translate_set_clause(set_cl, context, metadata):
                     f'INSERT INTO {_table("rdf_props")} (s, "key", val) SELECT node_id, ?, ? FROM {_table("nodes")} WHERE node_id IN ({_pinned})',
                     [k, val, _REPLACE_MARKER],
                 )
+                _mark_node_value(context, k, v, f"s IN ({_pinned})", [_REPLACE_MARKER])
             context.add_dml(
                 f'DELETE FROM {_table("rdf_props")} WHERE "key" = ?',
                 [_REPLACE_MARKER],
@@ -34153,7 +34235,14 @@ def translate_return_clause(ret, context):
             elif (_typed or _arith_col) and not (_reads_unwound_json_value(item.expression, context) and not _typed_elem):
                 # R218: read as the type it is stored with, under any driver; GROUP BY below keeps the plain `sql`
                 # (an unwound element of a list a row holds, or arithmetic over one, reads through CY_JSON_TYPED below: R310)
-                context.select_items.append(f"{_typed_return_sql(sql) if _typed else _fn('CY_TYPED') + '(' + sql + ')'} AS {safe}")
+                _staged = _typed_stage_value_sql(item.expression, sql, context) if _typed else None
+                if _staged is not None:
+                    _read = _staged[0]
+                elif _typed:
+                    _read = _typed_return_sql(sql)
+                else:
+                    _read = f"{_fn('CY_TYPED')}({sql})"
+                context.select_items.append(f"{_read} AS {safe}")
                 context.typed_value_aliases.append(safe)
             elif not _typed_elem and _unwound_known_text(item.expression, sql, context) is not None:
                 # 4.6.0 R308: an UNWIND row of a list known before the query runs, typed by the list's own elements
@@ -34260,6 +34349,9 @@ def translate_return_clause(ret, context):
         if has_agg and not _contains_aggregation(item.expression):
             context.group_by_items.append(sql)
             context.group_params.extend(_item_params)  # the GROUP BY item is the SELECT item's SQL again
+            _staged = _typed_stage_value_sql(item.expression, sql, context)
+            if _staged is not None:
+                context.group_by_items.append(_staged[1])  # spec 266: the value's marker is part of the key
         if isinstance(item.expression, ast.AggregationFunction):
             agg_aliases.add(alias) if alias else None
         # Build null-row value for OPTIONAL MATCH fallback:
@@ -34342,6 +34434,7 @@ def translate_with_clause(with_clause, context):
     if not with_clause.star:
         _track_with_constants(with_clause, context)
     if with_clause.star:
+        context.value_kind_cols = {}  # spec 266: a star stage reads its values as 4.8.0 does
         for var, alias in context.variable_aliases.items():
             if alias.startswith("e"):
                 is_undirected = alias in getattr(context, "_undirected_aliases", set())
@@ -34363,6 +34456,8 @@ def translate_with_clause(with_clause, context):
     has_agg = any(_contains_aggregation(i.expression) for i in with_clause.items)
     agg_aliases: set = set()
     agg_alias_sql: dict = {}  # Maps aggregate alias -> SQL expression (computed once)
+    _prev_kinds = context.__dict__.get("value_kind_cols") or {}
+    context.value_kind_cols = {}
 
     # AmbiguousAggregationExpression check for WITH clause (same rules as RETURN).
     if has_agg:
@@ -34854,6 +34949,7 @@ def translate_with_clause(with_clause, context):
             else:
                 context.group_by_items.append(sql)
                 context.group_params.extend(_item_params)  # the SELECT item's SQL again
+        _carry_value_kind(item.expression, sql, alias, _prev_kinds, has_agg, context)
         if isinstance(item.expression, ast.AggregationFunction):
             agg_aliases.add(alias)
             # Store SQL for this aggregate so it can be reused in HAVING without re-translating
