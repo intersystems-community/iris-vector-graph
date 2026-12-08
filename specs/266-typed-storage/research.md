@@ -102,6 +102,28 @@ marked cells: 1,914 for `RETURN n.a, n.b, n.c`, 2,861 for `properties(n)`, 4,907
 - Each class-method call costs per row: going through `CY_SORT_T` to reach `CY_SORT_KEY` put `ORDER BY` near the 5%
   limit, and calling `CY_SORT_KEY` directly took it back to +0.7%.
 
+**The privilege check (4.6.0 R280).** Each typed reader reads globals, which IRIS checks against the database
+resource only, so each checks SELECT on the table they stand for. A check per value through `RequireSelect` costs about
+40 µs for a user without %All (`RETURN n.a, n.b, n.c` +2206%). Each reader's body therefore starts with an inline check
+(`legacy.typed_select_check`): a process holding %All passes at once. Any other process passes when its last check of
+that table, under the same `$Namespace`, `$Username` and `$Roles`, passed within the last second. Otherwise it runs
+`RequireSelect`. The pass is kept in the process-local public variable
+`%IVGTyped(table, $Namespace, $Username, $Roles)` as an expiry, `$ZHorolog` + 1. Only ObjectScript running in the
+process can set a local, and such code can already read the tables' globals directly. A caller with SQL only cannot set
+one. Only a pass is kept, so a REVOKE takes effect on a live connection within 1 second
+(tests/e2e/test_266_typed_privileges_e2e.py). IRIS itself refuses a revoked SELECT on the next execute.
+
+Measured per value on the Studio, 1,000,000 calls:
+
+- a passing check through the `^||` cache with five subscripts: 249 ns;
+- the % local holding `$ListBuild($Namespace, $Username, $Roles, expiry)`: 260 ns;
+- the same local subscripted by those three: 194 ns;
+- `$ZHorolog` alone: 10 ns;
+- one more class-method call: about 200 ns.
+
+So the readers read inline rather than through a `Graph.KG.Cypher.TypedProps` method. `properties(n)` measured +1.9%
+with the body inline and +5.0% with the same code in a class method.
+
 Run logs and result files stay outside the repository with the lead. The script at f5b96268 still has the guard
 spelling (`--mode guard`, `--key-flag`). The current script measures the row reader only.
 

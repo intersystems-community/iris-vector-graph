@@ -27,37 +27,26 @@ NOT_READERS = {"backfill_temporal_rows", "rebuild_edge_indices", "kg_VEC_ROUTE_G
 BEFORE_CHECK = {"Graph.KG.SqlPrivilege", "Graph.KG.Adjacency"}
 
 
-#: Spec 266: a typed reader's body is one call of a Graph.KG.Cypher.TypedProps method named `...Checked`, which checks
-#: SELECT on the table it is given before it reads (the check inlined with the read, one call a value). The call is the
-#: body's check; test_a_self_checking_method_checks_select_before_it_reads proves each such method checks first.
-SELF_CHECK = legacy._SELF_CHECKING
-
-
-def _without_checks(body: str) -> str:
-    """`body` with its SELECT check taken out: RequireSelect, and a self-checking call renamed to one that is not."""
-    return SELF_CHECK.sub(lambda m: m.group(0)[:-len("Checked(")] + "Unchecked(", body.replace(CHECK, "("))
-
-
 def _readers():
     """The routines that would read around privileges without their SELECT check (the check taken out of each body:
     with it, CY_VLP_ENDS is within privileges and on R278's read path)."""
     bodies = legacy._routine_bodies()
-    unchecked = {n: _without_checks(b) for n, b in bodies.items()}
+    unchecked = {n: b.replace(CHECK, "(") for n, b in bodies.items()}
     return {n: b for n, b in bodies.items() if not legacy._reads_within_privileges(n, unchecked)}, bodies
 
 
-def _check_at(code: str) -> int:
-    """Where the body checks SELECT: RequireSelect, or a self-checking TypedProps call; -1 if nowhere."""
-    m = SELF_CHECK.search(code)
-    hits = [i for i in (code.find(CHECK), m.start() if m else -1) if i >= 0]
-    return min(hits) if hits else -1
+def _plain_check(code: str) -> str:
+    """`code` with a typed reader's inline check block (spec 266, legacy.typed_select_check) read as the RequireSelect
+    call it ends in: the block's cache read is the check's, not the body's (test_the_typed_check_block_...)."""
+    m = legacy._TYPED_CHECK.match(code.strip())
+    return "{ " + CHECK + '"' + m.group("t") + '") ' + code.strip()[m.end():] if m else code
 
 
 def _first_read(body: str) -> int:
     """Where the body first names a Graph.KG class other than BEFORE_CHECK, or a global; len(body) if nowhere."""
     hits = [m.start() for m in re.finditer(r"##class\((Graph\.KG\.\w+|IVG\.\w+)\)", body)
             if m.group(1) not in BEFORE_CHECK]
-    hits += [m.start() for m in re.finditer(r"\$Get\(\^|\$Order\(\^|\^KG\(|\^NKG\(|\^IVF\(", body)]
+    hits += [m.start() for m in re.finditer(r"\$Get\(\^|\$Order\(\^|\^KG\(|\^NKG\(|\^IVF\(|\^IVG\.|@", body)]
     return min(hits) if hits else len(body)
 
 
@@ -75,8 +64,8 @@ def test_every_reader_checks_select_before_it_reads():
     for name, body in readers.items():
         if name in NOT_READERS:
             continue
-        code = legacy._code(body)
-        at = _check_at(code)
+        code = _plain_check(legacy._code(body))
+        at = code.find(CHECK)
         if at < 0 or at > _first_read(code):
             unchecked.append(name)
     assert unchecked == []
@@ -130,34 +119,38 @@ def test_the_check_reads_nothing_itself():
     assert "CreateFromSQLCODE(-99" in src and '"User "_$Username_" lacks SELECT on "_tTable' in src
 
 
-def _typed_props_methods():
-    """{method: code} for each `...Checked` class method of Graph.KG.Cypher.TypedProps (comments removed)."""
-    from iris_vector_graph._engine.class_deploy import packaged_class_dir, read_class_sources
+def test_a_body_reading_through_indirection_reads_around_privileges():
+    """`@name@(...)` reads the global `name` holds: a body doing so without a check is not within privileges."""
+    body = '{ New g Set g = $Char(94) _ "KG" Quit $Get(@g@("out", 1)) }'
+    assert not legacy._reads_within_privileges("X", {"X": body})
+    checked = "{ " + legacy.typed_select_check("Graph_KG.rdf_edges") + body[2:]
+    assert legacy._reads_within_privileges("X", {"X": checked})
 
-    src = legacy._code(read_class_sources(packaged_class_dir())["Graph.KG.Cypher.TypedProps"])
-    return {m.group(1): m.group(2) for m in re.finditer(r"\nClassMethod (\w+Checked)\(([^\n]*\n\{.*?\n\})", src, re.S)}
+
+def test_the_typed_check_block_checks_unless_all_or_a_fresh_pass():
+    """Spec 266: a typed reader's inline check passes for a process holding %All ($Roles contains it and $ListFind
+    confirms it), or when this process's last check of the table passed under the same $Namespace, $Username and
+    $Roles no more than 1 second ago (the entry's expiry lies between now and now + 1, so neither a clock step back nor
+    a stale entry passes); otherwise it runs RequireSelect and stores the entry only after RequireSelect returns, so a
+    refusal is never cached and a REVOKE takes effect within 1 second."""
+    block = legacy.typed_select_check("S.t")
+    entry = '%IVGTyped("S.t", $Namespace, $Username, $Roles)'
+    assert block.startswith('New ok, zc, zn Set ok = 0 If $Roles [ "%All" { If $ListFind($ListFromString($Roles), '
+                            '"%All") { Set ok = 1 } } ')
+    assert f"Set zc = $Get({entry}), zn = $ZHorolog If zc >= zn {{ If (zc - zn) <= 1 {{ Set ok = 1 }} }}" in block
+    assert block.endswith(f'If ok = 0 {{ Do {CHECK}"S.t") Set {entry} = $ZHorolog + 1 }} ')
+    assert block.count("Set ok = 1") == 2 and block.count(entry) == 2 and "^" not in block
+    tail = block[block.rindex("If ok = 0"):]
+    assert tail.index(CHECK) < tail.index(f"Set {entry}")
+    # the DDL tokenizer's three characters (tests/unit/test_266_typed_udfs_ddl.py)
+    assert "'" not in block and "?" not in block and not re.search(r":\d", block)
 
 
-def test_the_self_checking_methods_are_the_typed_readers_calls():
-    """Every TypedProps call a typed reader makes is a self-checking method, and every such method exists."""
+def test_every_typed_reader_starts_with_the_block_for_its_table():
     _, bodies = _readers()
-    methods = _typed_props_methods()
-    called = {m.group(0).split(").")[1][:-1] for b in bodies.values() for m in SELF_CHECK.finditer(legacy._code(b))}
-    assert called and called <= set(methods), (called, sorted(methods))
-
-
-@pytest.mark.parametrize("method", sorted(_typed_props_methods()))
-def test_a_self_checking_method_checks_select_before_it_reads(method):
-    """The method's first statement checks SELECT on its table argument, pTable (RequireSelect, skipped only for a
-    process holding %All, as RequireSelect itself returns at once for one), before any global, indirection, dynamic
-    SQL or other class; a dynamic SQL read raises a refusal left on its result (R279)."""
-    code = _typed_props_methods()[method]
-    signature, body = code.split("\n{", 1)
-    assert re.search(r"\bpTable As %String\)", signature), signature
-    first = body.strip().split("\n", 1)[0].strip()
-    assert first == ('If \'$ListFind($ListFromString($Roles), "%All") '
-                     '{ Do ##class(Graph.KG.SqlPrivilege).RequireSelect(pTable) }'), first
-    rest = body.strip().split("\n", 1)[1]
-    reads = [m.start() for m in re.finditer(r"\^|@|%ExecDirect|##class\(", rest)]
-    assert reads, method  # a reader that reads nothing needs no check: the test would check nothing
-    assert rest.count("%ExecDirect(") == 0 or "RaiseIfRefused(" in rest[rest.index("%ExecDirect("):], method
+    found = {n: legacy._TYPED_CHECK.match(legacy._code(b).strip()) for n, b in bodies.items()}
+    typed = {n: m.group("t") for n, m in found.items() if m}
+    assert typed == {"CY_TYPED_ID": "Graph_KG.rdf_props", "CY_SORT_ID": "Graph_KG.rdf_props",
+                     "CY_TYPED_T": "Graph_KG.rdf_props", "CY_PKIND_T": "Graph_KG.rdf_props",
+                     "CY_PROPS_MAP_T": "Graph_KG.rdf_props", "CY_RPROP_T": "Graph_KG.rdf_edges",
+                     "CY_RPROPS_MAP_T": "Graph_KG.rdf_edges"}

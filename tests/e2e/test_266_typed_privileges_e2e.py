@@ -254,3 +254,31 @@ def test_a_writer_sets_the_marker_of_its_own_update(world):
         conn.close()
     assert got[0] == "ok", got
     assert world["native"].get("^IVG.PropType", NUL, A, "u_key") == "S"
+
+
+def test_a_revoke_takes_effect_on_a_live_connection_within_a_second(world):
+    """A typed reader keeps a pass of its check for the process for 1 second (legacy.typed_select_check): after a
+    REVOKE, the same live connection's next typed read 1.5 s later is refused naming the table, as a plain SELECT is
+    refused at once (IRIS checks a prepared statement again on each execute)."""
+    import time
+
+    s, role = world["schema"], world["roles"]["SEL"]
+    sql = world["reads"]["CY_TYPED_ID"][0]
+    conn = _user("SEL")
+    admin = world["conn"].cursor()
+    try:
+        assert _answer(conn, sql) == ("ok", MARK + "Strue")
+        admin.execute(f"REVOKE SELECT ON {s}.rdf_props FROM {role}")
+        world["conn"].commit()
+        time.sleep(1.5)
+        kind, text = _answer(conn, sql)
+        assert kind == "error" and f"User {_names('SEL')[1]} lacks SELECT on {s}.rdf_props" in text, text
+    finally:
+        admin.execute(f"GRANT SELECT ON {s}.rdf_props TO {role}")
+        world["conn"].commit()
+        conn.close()
+    conn = _user("SEL")
+    try:
+        assert _answer(conn, sql) == ("ok", MARK + "Strue")  # the grant back: the next test reads as before
+    finally:
+        conn.close()
