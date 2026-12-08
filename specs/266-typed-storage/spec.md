@@ -20,6 +20,14 @@ it ships in 4.9.0.
 - Q: How does the migration type the pre-4.1.0 boolean spellings `'1'`/`'0'`/`'True'`/`'False'`? → A: As strings,
   with an opt-in call that retypes named properties' spellings as booleans, documented in the UPGRADE notes (FR-012).
 
+### Session 2026-12-08
+
+- Q: Every typed read function checks the caller's SQL SELECT privilege (4.6.0 R280), and a passing check costs about
+  200 ns per value even when cached. How does 4.9.0 handle that cost? → A: Keep the check. A passing check is cached
+  for the process for at most 1 second, so a REVOKE takes effect on a live connection within 1 second; a refusal is
+  never cached. SC-005 is split: within 5% for a caller holding %All, within 15% for one without it, documented in the
+  UPGRADE notes (FR-010, SC-005).
+
 ## Background
 
 A stored property value does not always read back as the type it was written with. The two stores hold values
@@ -354,7 +362,8 @@ value and its kind with the Python answer.
   `BulkLoader`) stays within 5% of 4.9.0 without this feature, measured on `ivg-iris-enterprise`, and the
   `BulkIngestEdgesSQL` floor holds.
 - **SC-005**: Read latency of the read benchmark queries (the property-read and filter set the 4.6.x and 4.7.x speed
-  gates use) stays within 5%.
+  gates use) stays within 5% for a caller holding %All and within 15% for a caller without %All who holds SELECT on
+  the tables, each against 4.9.0 without this feature for the same caller.
 - **SC-006**: The upgrade of a namespace holding 10 million property values finishes in under 1 minute on the
   enterprise container (it writes no marker for existing values; a marker pass, if one is ever needed, ran at 86
   million values a minute by natural key in research), and its dry run is proven read-only by a whole-namespace snapshot.
