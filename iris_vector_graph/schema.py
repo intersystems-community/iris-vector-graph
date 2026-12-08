@@ -2031,6 +2031,10 @@ CREATE INDEX idx_edges_confidence ON Graph_KG.rdf_edges(JSON_VALUE(qualifiers, '
             # and the insert is skipped with nothing written and no error.
             "rdf_labels_with_graph": "INSERT INTO Graph_KG.rdf_labels (graph_id, s, label) SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM %IGNOREINDEX Graph_KG.rdf_labels.idx_labels_label Graph_KG.rdf_labels WHERE COALESCE(graph_id, '') = COALESCE(?, '') AND s = ? AND label = ?)",
             "rdf_props_with_graph": 'INSERT INTO Graph_KG.rdf_props (graph_id, s, "key", val) SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM %IGNOREINDEX Graph_KG.rdf_props.idx_props_key, Graph_KG.rdf_props.idx_props_key_valkey Graph_KG.rdf_props WHERE COALESCE(graph_id, \'\') = COALESCE(?, \'\') AND s = ? AND "key" = ?)',
+            # Spec 266: the same in a typed namespace, the value through CY_MARK_PROP_T (typed_writes.val_sql), which
+            # runs only for a row the guard lets in: params [graph_id, s, key, graph_id, s, key, marker, val,
+            # graph_id, s, key]
+            "rdf_props_with_graph_typed": 'INSERT INTO Graph_KG.rdf_props (graph_id, s, "key", val) SELECT ?, ?, ?, Graph_KG.CY_MARK_PROP_T(?, ?, ?, ?, ?) WHERE NOT EXISTS (SELECT 1 FROM %IGNOREINDEX Graph_KG.rdf_props.idx_props_key, Graph_KG.rdf_props.idx_props_key_valkey Graph_KG.rdf_props WHERE COALESCE(graph_id, \'\') = COALESCE(?, \'\') AND s = ? AND "key" = ?)',
             # graph_id is named explicitly, not left to the column default: on a
             # database upgraded from before spec-214 the column is nullable with no
             # default, and an omitted graph_id lands in the NULL spelling of the
@@ -2500,6 +2504,13 @@ CREATE OR REPLACE FUNCTION Graph_KG.CY_STAGE_QUAL_T(g VARCHAR(256), s VARCHAR(25
 """,
             """
 CREATE OR REPLACE FUNCTION Graph_KG.CY_SET_PROP_T(g VARCHAR(256), s VARCHAR(256), k VARCHAR(128), kd VARCHAR(1)) RETURNS VARCHAR(1) LANGUAGE OBJECTSCRIPT { Do ##class(Graph.KG.SqlPrivilege).RequireSelect("Graph_KG.rdf_props") Do ##class(Graph.KG.SqlPrivilege).RequireWrite("Graph_KG.rdf_props", "iu") Do ##class(Graph.KG.TypedStore).CheckDeployed() Do ##class(Graph.KG.TypedStore).SetProp(g, s, k, $Select(kd = $Char(0): "", 1: kd)) Quit kd }
+""",
+            # The node writers' value expression in a typed namespace (iris_vector_graph/typed_writes.py): sets the
+            # marker kd of (g, s, k), or kills the one there for kd '', and answers the value v unchanged, so an
+            # INSERT marks the row it inserts in the same statement, and a guarded INSERT that skips a row leaves its
+            # marker.
+            """
+CREATE OR REPLACE FUNCTION Graph_KG.CY_MARK_PROP_T(g VARCHAR(256), s VARCHAR(256), k VARCHAR(128), kd VARCHAR(1), v VARCHAR(64000)) RETURNS VARCHAR(64000) LANGUAGE OBJECTSCRIPT { Do ##class(Graph.KG.SqlPrivilege).RequireSelect("Graph_KG.rdf_props") Do ##class(Graph.KG.SqlPrivilege).RequireWrite("Graph_KG.rdf_props", "i") Do ##class(Graph.KG.TypedStore).CheckDeployed() Do ##class(Graph.KG.TypedStore).SetProp(g, s, k, $Select(kd = $Char(0): "", 1: kd)) Quit v }
 """,
             """
 CREATE OR REPLACE FUNCTION Graph_KG.CY_SET_QUAL_T(g VARCHAR(256), s VARCHAR(256), p VARCHAR(128), o VARCHAR(256), ek VARCHAR(32), ov VARCHAR(4000)) RETURNS VARCHAR(4000) LANGUAGE OBJECTSCRIPT { Do ##class(Graph.KG.SqlPrivilege).RequireSelect("Graph_KG.rdf_edges") Do ##class(Graph.KG.SqlPrivilege).RequireWrite("Graph_KG.rdf_edges", "iu") Do ##class(Graph.KG.TypedStore).CheckDeployed() Do ##class(Graph.KG.TypedStore).SetQualJson(g, s, p, o, ek, $Select(ov = $Char(0): "", 1: ov)) Quit ov }

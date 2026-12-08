@@ -120,23 +120,28 @@ def _around() -> dict:
 
 
 def test_the_writers_found_are_the_ones_named():
-    """Spec 266 adds two: the typed writers set and kill the type markers of the rows (^IVG.PropType for rdf_props,
-    ^IVG.QualType for rdf_edges), globals the tables' privileges do not cover."""
+    """Spec 266 adds three: the typed writers set and kill the type markers of the rows (^IVG.PropType for rdf_props,
+    ^IVG.QualType for rdf_edges), globals the tables' privileges do not cover; CY_MARK_PROP_T is the node writers'
+    value expression (US1)."""
     writers = _data_writes()
-    assert set(writers) == {"backfill_temporal_rows", "rebuild_edge_indices", "CY_SET_PROP_T", "CY_SET_QUAL_T"}, writers
+    assert set(writers) == {"backfill_temporal_rows", "rebuild_edge_indices", "CY_SET_PROP_T", "CY_SET_QUAL_T",
+                            "CY_MARK_PROP_T"}, writers
     assert writers["backfill_temporal_rows"] == [(("Graph.KG.Adjacency", "AssertTemporalRow"), "&SQL")]
     assert writers["rebuild_edge_indices"] == [(("Graph.KG.Ledger", "RebuildEdgeIndices"), "DYNAMIC BUILD INDEX")]
     assert writers["CY_SET_PROP_T"] == [(("Graph.KG.TypedStore", "KillProp"), "^IVG.PropType"),
                                         (("Graph.KG.TypedStore", "SetProp"), "^IVG.PropType")]
     assert writers["CY_SET_QUAL_T"] == [(("Graph.KG.TypedStore", "KillQual"), "^IVG.QualType"),
                                         (("Graph.KG.TypedStore", "SetQual"), "^IVG.QualType")]
-    assert set(_around()) == {"backfill_temporal_rows", "CY_SET_PROP_T", "CY_SET_QUAL_T"}
+    assert writers["CY_MARK_PROP_T"] == writers["CY_SET_PROP_T"]
+    assert set(_around()) == {"backfill_temporal_rows", "CY_SET_PROP_T", "CY_SET_QUAL_T", "CY_MARK_PROP_T"}
 
 
 @pytest.mark.parametrize("name, table, actions", [("CY_SET_PROP_T", "rdf_props", "iu"),
-                                                  ("CY_SET_QUAL_T", "rdf_edges", "iu")])
+                                                  ("CY_SET_QUAL_T", "rdf_edges", "iu"),
+                                                  ("CY_MARK_PROP_T", "rdf_props", "i")])
 def test_the_typed_writers_check_insert_and_update_on_the_rows_table(name, table, actions):
-    """A marker is part of its row's value: setting one is inserting or updating the row, so both are needed."""
+    """A marker is part of its row's value: setting one is inserting or updating the row, so both are needed
+    (CY_MARK_PROP_T marks only a row its INSERT writes: INSERT)."""
     assert CHECK + f'"Graph_KG.{table}", "{actions}")' in _routines()[name][1]
 
 

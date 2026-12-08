@@ -34,6 +34,7 @@ from iris_vector_graph.exceptions import BulkLoadError
 from iris_vector_graph.prop_values import prop_value
 from iris_vector_graph.schema import _call_classmethod
 from iris_vector_graph.schema_name import schema_package
+from iris_vector_graph.typed_writes import node_mark, typed_on
 from iris_vector_graph.utils import execute_decoded, is_list_error
 
 logger = logging.getLogger(__name__)
@@ -138,6 +139,22 @@ class BulkLoader:
         if killed:
             logger.info("BulkLoader: %d type marker(s) at keys this load inserted were stale and are removed", killed)
         return killed
+
+    def _set_markers(self, marks: List[List]) -> int:
+        """Set spec 266's type markers ``[s, key, letter]`` of the values this load inserted, in a namespace that
+        stores typed values (``^IVG.Typed("on")``), after the stale ones are killed; answers how many were set."""
+        if not marks:
+            return 0
+        from iris_vector_graph.host import host_for
+
+        native = host_for(self.conn).native
+        if not typed_on(native):
+            return 0
+        n = 0
+        for i in range(0, len(marks), self.MARKER_KILL_CHUNK):
+            chunk = json.dumps(marks[i : i + self.MARKER_KILL_CHUNK])
+            n += int(native.classMethodValue("Graph.KG.TypedStore", "SetPropKeys", self.graph, chunk) or 0)
+        return n
 
     def _executemany_batched(
         self,
@@ -393,6 +410,7 @@ class BulkLoader:
                 logger.info(f"Phase 2: No new labels to load")
 
             prop_params = []
+            marks = []  # spec 266: [s, key, letter] of each value that carries a marker (typed_writes.node_mark)
             for nid, attrs in nodes_to_process:
                 props = {"id": nid}
                 for k, v in attrs.items():
@@ -400,6 +418,10 @@ class BulkLoader:
                         continue
                     # 4.6.4: as create_node binds it, a number as the number (it was str(), read back as text)
                     props[k] = prop_value(v)  # whole: a value wider than rdf_props.val was refused above
+                    if mark := node_mark(v):
+                        marks.append([nid, k, mark])
+                if attrs.get("id") is None and (mark := node_mark(nid)):  # the id row holds the node id
+                    marks.append([nid, "id", mark])
                 for k, v in props.items():
                     prop_params.append([self.graph, nid, k, v])
 
@@ -411,6 +433,7 @@ class BulkLoader:
                 )
                 n_props = self._executemany_batched(cursor, prop_sql, prop_params, "Props")
                 self._kill_stale_markers("props", [[nid, k] for _, nid, k, _ in prop_params])
+                self._set_markers(marks)
             else:
                 logger.info(f"Phase 3: No new properties to load")
         except Exception:

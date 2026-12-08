@@ -9,7 +9,8 @@ import pytest
 from iris_vector_graph.schema import GraphSchema
 
 NEW = ("CY_TYPED_T", "CY_PKIND_T", "CY_PROPS_MAP_T", "CY_RPROP_T", "CY_RPROPS_MAP_T", "CY_SORT_T", "CY_JCMP_T", "Prop_SetT",
-       "CY_QSET_T", "CY_TYPED_ID", "CY_SORT_ID", "CY_STAGE_PROP_T", "CY_STAGE_QUAL_T", "CY_SET_PROP_T", "CY_SET_QUAL_T")
+       "CY_QSET_T", "CY_TYPED_ID", "CY_SORT_ID", "CY_STAGE_PROP_T", "CY_STAGE_QUAL_T", "CY_SET_PROP_T", "CY_SET_QUAL_T",
+       "CY_MARK_PROP_T")
 
 
 def _functions():
@@ -60,7 +61,8 @@ TYPED_READERS = {"CY_TYPED_ID": ("rdf_props", None), "CY_SORT_ID": ("rdf_props",
                  "CY_PKIND_T": ("rdf_props", "PKind(g, s, k)"),
                  "CY_RPROPS_MAP_T": ("rdf_edges", "RPropsMap(j, g, s, p, o, ek)")}
 TYPED_WRITERS = {"CY_STAGE_PROP_T": ("rdf_props", "u"), "CY_STAGE_QUAL_T": ("rdf_edges", "u"),
-                 "CY_SET_PROP_T": ("rdf_props", "iu"), "CY_SET_QUAL_T": ("rdf_edges", "iu")}
+                 "CY_SET_PROP_T": ("rdf_props", "iu"), "CY_SET_QUAL_T": ("rdf_edges", "iu"),
+                 "CY_MARK_PROP_T": ("rdf_props", "i")}
 
 
 def _ddl(schema, name):

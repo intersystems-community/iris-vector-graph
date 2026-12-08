@@ -115,9 +115,10 @@ def test_a_second_run_re_creates_nothing():
     _run(ns)
     result = _run(ns)
     assert ns.created == []
-    # every routine setup declares (57 through 4.6.5; 4.7.0 adds CY_LIST_KINDS; spec 266 adds the 15 typed routines)
+    # every routine setup declares (57 through 4.6.5; 4.7.0 adds CY_LIST_KINDS; spec 266 adds the 15 typed routines,
+    # and US1 CY_MARK_PROP_T)
     every = len({routine_name(s) for s in GraphSchema.get_procedures_sql_list() if routine_name(s)})
-    assert every == 73
+    assert every == 74
     assert result == {"created": [], "unchanged": every, "failed": {}}
 
 

@@ -342,6 +342,7 @@
         "CY_STAGE_QUAL_T",
         "CY_SET_PROP_T",
         "CY_SET_QUAL_T",
+        "CY_MARK_PROP_T",
         "Prop_SetT"
       ],
       "present": "setup",
