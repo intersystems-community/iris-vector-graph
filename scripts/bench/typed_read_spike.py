@@ -73,11 +73,24 @@ NUL = "\x00"
 BUDGET_ALL, BUDGET_OTHER = 0.05, 0.15
 
 
-def budget_for(roles: str, override=None) -> float:
-    """The budget of a caller with `roles` ($Roles, comma-separated), or `override` when given."""
+def budget_for(roles, override=None) -> float:
+    """The budget of a caller with `roles` ($Roles, comma-separated), or `override` when given. Roles that could not
+    be read (None) need the override."""
     if override is not None:
         return override
+    if roles is None:
+        raise SystemExit("the caller's roles could not be read (a build without CallerRoles): give --budget")
     return BUDGET_ALL if "%All" in roles.split(",") else BUDGET_OTHER
+
+
+def caller_roles(native):
+    """The caller's $Roles, read in its own process; None on a build without TypedProps.CallerRoles."""
+    try:
+        return str(native.classMethodValue("Graph.KG.Cypher.TypedProps", "CallerRoles"))
+    except RuntimeError as e:
+        if "METHOD DOES NOT EXIST" in str(e):
+            return None
+        raise
 
 
 def passes(delta: float, budget: float) -> bool:
@@ -308,7 +321,7 @@ def main(argv=None) -> int:
         doc["marked"] = setup(conn, native, args.nodes, args.seed)
         doc["setup_s"] = round(time.perf_counter() - t0, 1)
         print(f"setup {doc['setup_s']}s marked {doc['marked']}", file=sys.stderr, flush=True)
-    roles = str(native.classMethodValue("Graph.KG.Cypher.TypedProps", "CallerRoles"))
+    roles = caller_roles(native)
     doc["caller"] = {"username": os.environ.get("IRIS_USERNAME", "_SYSTEM"), "roles": roles,
                      "budget": budget_for(roles, args.budget), "budget_overridden": args.budget is not None}
     doc["noisy_load"] = args.noisy_load

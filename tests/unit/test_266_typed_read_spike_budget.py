@@ -38,3 +38,33 @@ def test_the_command_line_takes_a_budget():
     args = spike.parse_args(["--budget", "0.15", "--runs", "3"])
     assert args.budget == 0.15 and args.runs == 3
     assert spike.parse_args([]).budget is None
+
+
+class _OldBuild:
+    """A namespace deployed from a build before CallerRoles (the 9ebdb544 floor)."""
+
+    def classMethodValue(self, cls, method):
+        raise RuntimeError("<METHOD DOES NOT EXIST> *CallerRoles,Graph.KG.Cypher.TypedProps")
+
+
+class _NewBuild:
+    def classMethodValue(self, cls, method):
+        assert (cls, method) == ("Graph.KG.Cypher.TypedProps", "CallerRoles")
+        return "%All"
+
+
+def test_roles_are_unknown_on_a_build_without_caller_roles_and_then_the_budget_must_be_given():
+    assert spike.caller_roles(_NewBuild()) == "%All"
+    assert spike.caller_roles(_OldBuild()) is None
+    assert spike.budget_for(None, 0.05) == 0.05
+    with pytest.raises(SystemExit, match="--budget"):
+        spike.budget_for(None)
+
+
+def test_any_other_error_reading_the_roles_is_raised():
+    class Broken:
+        def classMethodValue(self, cls, method):
+            raise RuntimeError("<PROTECT>")
+
+    with pytest.raises(RuntimeError, match="PROTECT"):
+        spike.caller_roles(Broken())
