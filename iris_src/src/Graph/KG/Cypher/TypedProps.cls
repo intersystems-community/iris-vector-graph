@@ -64,6 +64,12 @@ ClassMethod RowLayoutText(pTable As %String) As %String [ CodeMode = expression 
 $ListToString(..RowLayout(pTable), "|")
 }
 
+/// The caller's $Roles: the SC-005 gate (scripts/bench/typed_read_spike.py) picks its budget by whether they hold %All.
+ClassMethod CallerRoles() As %String [ CodeMode = expression ]
+{
+$Roles
+}
+
 /// $ListBuild(graph_id, s, key, val) of row pId of rdf_props table pTable, read from its data global at the slots
 /// RowLayout finds, or by SQL for a layout it does not know (a refusal raised); "" when no row has that id. The
 /// caller (TypedPropWrite.SetValT) has checked SELECT and UPDATE on pTable (4.6.0 R280, R289).

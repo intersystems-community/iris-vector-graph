@@ -1,7 +1,7 @@
 """Spec 266 SC-005 gate (T018): the read cost of typed storage's reads, typed reads on against off.
 
     IVG_NAMESPACE=IVG470R1 IVG_PORT=31972 python scripts/bench/typed_read_spike.py \
-        [--nodes 100000] [--runs 10] [--warm 2] [--setup] [--shape NAME ...] [--out FILE]
+        [--nodes 100000] [--runs 10] [--warm 2] [--setup] [--shape NAME ...] [--budget F] [--out FILE]
 
 Scratch namespace only (scripts/dev/make_scratch_namespace.py, with this checkout installed). `--setup` empties the
 graph tables and the marker globals, then loads `--nodes` nodes of label L (properties id, a, b, c, p) and as many R
@@ -13,7 +13,10 @@ look a marker up for and find none), and about 1% marked strings.
 Each shape is translated twice by this checkout's translator, `translator.TYPED_READS` off and on, and the two SQL
 statements are run alternately (off-on, then on-off) `--runs` times after `--warm` unmeasured runs each, through the
 DB-API with every row fetched. The answer is the median of each arm, its spread (min, max, and the interquartile
-range), and on/off - 1; a shape passes when its on median is within 5% of its off median. Prints one JSON document
+range), and on/off - 1; a shape passes when its on median is within the caller's budget of its off median: 5% for
+a caller holding %All, 15% for any other (spec.md SC-005: the typed readers' privilege check passes at once for %All
+and through a cached pass otherwise), or `--budget` (a fraction, 0.05 for 5%). The caller's $Roles, read in its own
+process (Graph.KG.Cypher.TypedProps.CallerRoles over the Native API), are recorded with the budget. Prints one JSON document
 and writes it to `--out` when given; the first run of each shape also counts the cells the two arms answer
 differently (the marked values, and no other).
 """
@@ -60,6 +63,19 @@ REL_MIX = [
     (0.05, lambda i: ("M", random.choice(["0.95", "true", "1", "INF"]))),
 ]
 NUL = "\x00"
+#: SC-005's budget for on/off - 1: a caller holding %All, and any other caller.
+BUDGET_ALL, BUDGET_OTHER = 0.05, 0.15
+
+
+def budget_for(roles: str, override=None) -> float:
+    """The budget of a caller with `roles` ($Roles, comma-separated), or `override` when given."""
+    if override is not None:
+        return override
+    return BUDGET_ALL if "%All" in roles.split(",") else BUDGET_OTHER
+
+
+def passes(delta: float, budget: float) -> bool:
+    return delta <= budget
 
 
 def _draw(mix, i):
@@ -177,7 +193,7 @@ def _stats(xs):
             "runs": [round(x, 4) for x in xs]}
 
 
-def measure(conn, runs: int, warm: int, shapes) -> dict:
+def measure(conn, runs: int, warm: int, shapes, budget: float = BUDGET_ALL) -> dict:
     cur = conn.cursor()
     out = {}
     for name in shapes:
@@ -204,14 +220,14 @@ def measure(conn, runs: int, warm: int, shapes) -> dict:
                     diff_cells = sum(x != y for ra, rb in zip(a, b) for x, y in zip(ra, rb))
         so, sn = _stats(t_off), _stats(t_on)
         delta = sn["median"] / so["median"] - 1
-        out[name] = {"off": so, "on": sn, "delta": round(delta, 4), "pass": delta <= 0.05, "rows": n_rows,
+        out[name] = {"off": so, "on": sn, "delta": round(delta, 4), "pass": passes(delta, budget), "rows": n_rows,
                      "cells_differing": diff_cells, "sql_on": on_sql}
         print(f"{name:12s} off {so['median']:.4f}s [{so['min']:.4f}-{so['max']:.4f}]  on {sn['median']:.4f}s "
               f"[{sn['min']:.4f}-{sn['max']:.4f}]  delta {delta * 100:+.2f}%  rows {n_rows}", file=sys.stderr, flush=True)
     return out
 
 
-def main(argv=None) -> int:
+def parse_args(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--nodes", type=int, default=100000)
     ap.add_argument("--runs", type=int, default=10)
@@ -219,8 +235,13 @@ def main(argv=None) -> int:
     ap.add_argument("--seed", type=int, default=266)
     ap.add_argument("--setup", action="store_true")
     ap.add_argument("--shape", action="append", choices=sorted(SHAPES))
+    ap.add_argument("--budget", type=float, help="on/off - 1 a shape may reach (default: 0.05 with %%All, else 0.15)")
     ap.add_argument("--out")
-    args = ap.parse_args(argv)
+    return ap.parse_args(argv)
+
+
+def main(argv=None) -> int:
+    args = parse_args(argv)
     ns = os.environ.get("IVG_NAMESPACE", "")
     if not ns.startswith("IVG470"):
         raise SystemExit("IVG_NAMESPACE must name an IVG470* scratch namespace")
@@ -231,7 +252,10 @@ def main(argv=None) -> int:
         doc["marked"] = setup(conn, native, args.nodes, args.seed)
         doc["setup_s"] = round(time.perf_counter() - t0, 1)
         print(f"setup {doc['setup_s']}s marked {doc['marked']}", file=sys.stderr, flush=True)
-    doc["shapes"] = measure(conn, args.runs, args.warm, args.shape or list(SHAPES))
+    roles = str(native.classMethodValue("Graph.KG.Cypher.TypedProps", "CallerRoles"))
+    doc["caller"] = {"username": os.environ.get("IRIS_USERNAME", "_SYSTEM"), "roles": roles,
+                     "budget": budget_for(roles, args.budget), "budget_overridden": args.budget is not None}
+    doc["shapes"] = measure(conn, args.runs, args.warm, args.shape or list(SHAPES), doc["caller"]["budget"])
     doc["pass"] = all(v["pass"] for v in doc["shapes"].values())
     text = json.dumps(doc, indent=1, default=str)
     if args.out:
