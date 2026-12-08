@@ -1,7 +1,7 @@
 """Spec 266 SC-005 gate (T018): the read cost of typed storage's reads, typed reads on against off.
 
     IVG_NAMESPACE=IVG470R1 IVG_PORT=31972 python scripts/bench/typed_read_spike.py \
-        [--nodes 100000] [--runs 10] [--warm 2] [--setup] [--shape NAME ...] [--budget F] [--out FILE]
+        [--nodes 100000] [--runs 10] [--warm 2] [--setup] [--shape NAME ...] [--budget F] [--noisy-load L] [--out FILE]
 
 Scratch namespace only (scripts/dev/make_scratch_namespace.py, with this checkout installed). `--setup` empties the
 graph tables and the marker globals, then loads `--nodes` nodes of label L (properties id, a, b, c, p) and as many R
@@ -19,6 +19,12 @@ and through a cached pass otherwise), or `--budget` (a fraction, 0.05 for 5%). T
 process (Graph.KG.Cypher.TypedProps.CallerRoles over the Native API), are recorded with the budget. Prints one JSON document
 and writes it to `--out` when given; the first run of each shape also counts the cells the two arms answer
 differently (the marked values, and no other).
+
+Each shape also stores every measured execution in order, as `sequence` (arm, seconds, run index, and the host's
+1-minute load average before and after it), and a paired statistic: each run index runs the two arms next to each
+other, so its on/off ratio cancels what slows both, and `paired` is the median of those ratios - 1 with a 95%
+bootstrap CI (10000 resamples, `--seed`). A run is noisy when the load before or after an execution passes
+`--noisy-load` (16); noisy runs are kept and marked, and `paired_quiet` leaves them out.
 """
 
 from __future__ import annotations
@@ -76,6 +82,39 @@ def budget_for(roles: str, override=None) -> float:
 
 def passes(delta: float, budget: float) -> bool:
     return delta <= budget
+
+
+def is_noisy(load_before: float, load_after: float, limit: float) -> bool:
+    return max(load_before, load_after) > limit
+
+
+def paired_ratios(sequence, quiet_only: bool = False) -> list:
+    """on seconds / off seconds per run index of `sequence` (execution-order records), in run order; with
+    `quiet_only`, only the runs with no noisy execution."""
+    by_run = {}
+    for r in sequence:
+        by_run.setdefault(r["run"], {})[r["arm"]] = r
+    out = []
+    for k in sorted(by_run):
+        pair = by_run[k]
+        if quiet_only and any(r["noisy"] for r in pair.values()):
+            continue
+        out.append(pair["on"]["s"] / pair["off"]["s"])
+    return out
+
+
+def paired_bootstrap(ratios, n: int = 10000, seed: int = 266) -> dict:
+    """The median of `ratios` - 1 and the 95% bootstrap CI of that median (`n` resamples with `seed`)."""
+    if not ratios:
+        return {"median": None, "ci": [None, None], "n": 0}
+    rng = random.Random(seed)
+    meds = sorted(statistics.median(rng.choices(ratios, k=len(ratios))) for _ in range(n))
+    return {"median": round(statistics.median(ratios) - 1, 4),
+            "ci": [round(meds[int(0.025 * n)] - 1, 4), round(meds[int(0.975 * n) - 1] - 1, 4)], "n": len(ratios)}
+
+
+def _load() -> float:
+    return round(os.getloadavg()[0], 2)
 
 
 def _draw(mix, i):
@@ -193,7 +232,8 @@ def _stats(xs):
             "runs": [round(x, 4) for x in xs]}
 
 
-def measure(conn, runs: int, warm: int, shapes, budget: float = BUDGET_ALL) -> dict:
+def measure(conn, runs: int, warm: int, shapes, budget: float = BUDGET_ALL, noisy_load: float = 16.0,
+            seed: int = 266) -> dict:
     cur = conn.cursor()
     out = {}
     for name in shapes:
@@ -202,29 +242,43 @@ def measure(conn, runs: int, warm: int, shapes, budget: float = BUDGET_ALL) -> d
         for _ in range(warm):
             _run(cur, off_sql, off_p)
             _run(cur, on_sql, on_p)
-        t_off, t_on = [], []
+        t_off, t_on, sequence = [], [], []
         n_rows, diff_cells = None, 0
         for k in range(runs):
-            order = ((off_sql, off_p, t_off), (on_sql, on_p, t_on))
+            order = (("off", off_sql, off_p, t_off), ("on", on_sql, on_p, t_on))
             if k % 2:
                 order = order[::-1]
             got = {}
-            for sql, p, acc in order:
+            for arm, sql, p, acc in order:
+                before = _load()
                 dt, rows = _run(cur, sql, p)
+                after = _load()
                 acc.append(dt)
-                got[id(acc)] = rows
+                got[arm] = rows
+                sequence.append({"arm": arm, "s": round(dt, 4), "run": k, "load_before": before, "load_after": after,
+                                 "noisy": is_noisy(before, after, noisy_load)})
             if k == 0:
-                a, b = got[id(t_off)], got[id(t_on)]
+                a, b = got["off"], got["on"]
                 n_rows = (len(a), len(b))
                 if name != "order_by":
                     diff_cells = sum(x != y for ra, rb in zip(a, b) for x, y in zip(ra, rb))
         so, sn = _stats(t_off), _stats(t_on)
         delta = sn["median"] / so["median"] - 1
-        out[name] = {"off": so, "on": sn, "delta": round(delta, 4), "pass": passes(delta, budget), "rows": n_rows,
-                     "cells_differing": diff_cells, "sql_on": on_sql}
+        paired = paired_bootstrap(paired_ratios(sequence), seed=seed)
+        quiet = paired_bootstrap(paired_ratios(sequence, quiet_only=True), seed=seed)
+        out[name] = {"off": so, "on": sn, "delta": round(delta, 4), "pass": passes(delta, budget), "paired": paired,
+                     "paired_quiet": quiet, "noisy_runs": sorted({r["run"] for r in sequence if r["noisy"]}),
+                     "sequence": sequence, "rows": n_rows, "cells_differing": diff_cells, "sql_on": on_sql}
         print(f"{name:12s} off {so['median']:.4f}s [{so['min']:.4f}-{so['max']:.4f}]  on {sn['median']:.4f}s "
-              f"[{sn['min']:.4f}-{sn['max']:.4f}]  delta {delta * 100:+.2f}%  rows {n_rows}", file=sys.stderr, flush=True)
+              f"[{sn['min']:.4f}-{sn['max']:.4f}]  delta {delta * 100:+.2f}%  paired {_pct(paired)}  "
+              f"noisy {len(out[name]['noisy_runs'])}  rows {n_rows}", file=sys.stderr, flush=True)
     return out
+
+
+def _pct(p) -> str:
+    if p["median"] is None:
+        return "n/a"
+    return f"{p['median'] * 100:+.2f}% [{p['ci'][0] * 100:+.2f}, {p['ci'][1] * 100:+.2f}]"
 
 
 def parse_args(argv=None):
@@ -236,6 +290,8 @@ def parse_args(argv=None):
     ap.add_argument("--setup", action="store_true")
     ap.add_argument("--shape", action="append", choices=sorted(SHAPES))
     ap.add_argument("--budget", type=float, help="on/off - 1 a shape may reach (default: 0.05 with %%All, else 0.15)")
+    ap.add_argument("--noisy-load", type=float, default=16.0,
+                    help="a run is noisy when the 1-minute load average before or after an execution passes this")
     ap.add_argument("--out")
     return ap.parse_args(argv)
 
@@ -255,7 +311,9 @@ def main(argv=None) -> int:
     roles = str(native.classMethodValue("Graph.KG.Cypher.TypedProps", "CallerRoles"))
     doc["caller"] = {"username": os.environ.get("IRIS_USERNAME", "_SYSTEM"), "roles": roles,
                      "budget": budget_for(roles, args.budget), "budget_overridden": args.budget is not None}
-    doc["shapes"] = measure(conn, args.runs, args.warm, args.shape or list(SHAPES), doc["caller"]["budget"])
+    doc["noisy_load"] = args.noisy_load
+    doc["shapes"] = measure(conn, args.runs, args.warm, args.shape or list(SHAPES), doc["caller"]["budget"],
+                            args.noisy_load, args.seed)
     doc["pass"] = all(v["pass"] for v in doc["shapes"].values())
     text = json.dumps(doc, indent=1, default=str)
     if args.out:
