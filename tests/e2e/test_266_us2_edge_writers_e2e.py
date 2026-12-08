@@ -138,14 +138,20 @@ def test_writer_stores_native_leaves_and_the_marker(world, writer_id, graph, cas
     u2.assert_row(w.conn, w.native, graph, a, REL, b, want, where=f"{writer_id} {case_id}")
 
 
-@pytest.mark.parametrize("writer_id", ["E1", "E5", "E7", "E8"])
+@pytest.mark.parametrize("writer_id", [pytest.param(w, id=f"listnan-{w}", marks=_mark(f"listnan-{w}"))
+                                       for w in ("E1", "E5", "E7", "E8")])
 def test_list_nan_is_refused(world, writer_id):
     """No relationship writer stores a list holding NaN: JSON cannot spell it and a marker types whole leaves."""
     w = world.use((writer_id, "list_nan"))
     a, b = w.ids(writer_id, "list_nan")
-    with pytest.raises(ValueError, match="NaN"):
+    try:
         mx.WRITER_BY_ID[writer_id].fn(w.ctx(), None, a, b, [1.0, float("nan")])
-    w.conn.rollback()
+    except ValueError as ex:
+        assert "NaN" in str(ex), ex
+    else:
+        raise AssertionError(f"{writer_id} stored a list holding NaN")
+    finally:
+        w.conn.rollback()
 
 
 # ------------------------------------------------------------------------------- routes the matrix does not write
@@ -174,7 +180,12 @@ def test_e3_adopting_a_temporal_row_stores_native_leaves_and_the_marker(world, g
         w.engine.create_node(n, labels=[mx.LABEL], graph=graph)
     w.engine.create_edge_temporal(a, REL, b, timestamp=1_700_000_000_000, graph=graph or "")
     u2.assert_row(w.conn, w.native, graph, a, REL, b, {"temporal": True}, where="E3 marked row")
-    assert w.engine.create_edge(a, REL, b, qualifiers={"p": value}, graph=graph) is True
+    try:
+        adopted = w.engine.create_edge(a, REL, b, qualifiers={"p": value}, graph=graph)
+    except Exception as ex:  # noqa: BLE001 - the cell's answer: the writer refused a value openCypher stores
+        w.conn.rollback()
+        raise AssertionError(f"E3 refused {value!r}: {type(ex).__name__}: {ex}") from ex
+    assert adopted is True
     u2.assert_row(w.conn, w.native, graph, a, REL, b, {"p": value}, where=f"E3 {case_id}")
 
 

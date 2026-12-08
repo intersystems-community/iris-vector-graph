@@ -78,7 +78,7 @@ def test_a_4_9_0_write_marks_the_strings(row, _c):
     assert_rows(_returned(eng, a, rel), [["0.95", "1", 5]], "RETURN r.x, r.y, r.z")
 
 
-@pytest.mark.parametrize("older", [pytest.param(k, id=k, marks=_known(f"unmarks-{k}")) for k in OLDER])
+@pytest.mark.parametrize("older", [pytest.param(k, id=f"unmarks-{k}", marks=_known(f"unmarks-{k}")) for k in OLDER])
 def test_an_older_write_unmarks_the_whole_row(row, older):
     eng, native, a, rel, b = row
     assert u2.row_of(eng.conn, native, None, a, rel, b)[1] == [("x", "S"), ("y", "S")], "the row starts marked"
@@ -88,7 +88,7 @@ def test_an_older_write_unmarks_the_whole_row(row, older):
     assert leaves == {k: u2.expected_leaf(v) for k, v in OLDER[older].items()}
 
 
-@pytest.mark.parametrize("older", [pytest.param(k, id=k, marks=_known(f"reads480-{k}")) for k in OLDER])
+@pytest.mark.parametrize("older", [pytest.param(k, id=f"reads480-{k}", marks=_known(f"reads480-{k}")) for k in OLDER])
 def test_the_unmarked_leaves_read_by_the_4_8_0_rule(row, older):
     """'0.95' reads as the float and '1' as the integer, as 4.8.0 reads them (R4 live check 4)."""
     eng, _native, a, rel, b = row
@@ -96,7 +96,7 @@ def test_the_unmarked_leaves_read_by_the_4_8_0_rule(row, older):
     assert_rows(_returned(eng, a, rel), [[0.95, 1, OLDER[older]["z"]]], "RETURN r.x, r.y, r.z")
 
 
-@pytest.mark.parametrize("_c", [pytest.param(0, id="skip", marks=_known("skip-keeps"))])
+@pytest.mark.parametrize("_c", [pytest.param(0, id="skip-keeps", marks=_known("skip-keeps"))])
 def test_a_skip_runs_no_statement_and_the_row_keeps_its_types(row, _c):
     eng, native, a, rel, b = row
     assert eng.create_edge(a, rel, b, qualifiers={"z": 7}, on_exists="skip") is False

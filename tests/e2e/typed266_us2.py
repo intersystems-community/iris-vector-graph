@@ -28,6 +28,8 @@ WHY = {
     "T036": "spec 266 T036: the Python relationship writers store native JSON leaves and the row's marker",
     "T037": "spec 266 T037: temporal edge attributes are typed through ^IVG.EdgePropType",
     "T038": "spec 266 T038: the relationship readers read the row's marker",
+    "T035+T038": "spec 266 T035 and T038: Cypher writes store native leaves and markers, and the readers read them",
+    "T036+T038": "spec 266 T036 and T038: create_edge marks the strings, and the readers read the marker",
     "T050": "spec 266 T050: the ledger's qualifier ops keep the row's marker",
 }
 
