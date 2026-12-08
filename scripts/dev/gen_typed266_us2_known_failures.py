@@ -28,7 +28,7 @@ def task_of(key: str) -> str:
     if key.startswith("us2-"):
         return "T035+T038"
     if key == "gran-marked":
-        return "T036+T038"
+        return "T038"
     if key.startswith(("gran-", "listnan-")) or head == "E3" or head in ew.PYTHON_WRITERS:
         return "T036"
     if head == "E12" or head in ew.CYPHER_WRITERS:
