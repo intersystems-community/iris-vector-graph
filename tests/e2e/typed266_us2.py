@@ -26,7 +26,7 @@ PORT = int(os.environ.get("IVG_PORT", "31972"))
 WHY = {
     "T035": "spec 266 T035: Cypher writes store native JSON leaves and the row's marker",
     "T036": "spec 266 T036: the Python relationship writers store native JSON leaves and the row's marker",
-    "T037": "temporal edge attributes keep 4.8.0's typing in 4.9.0 (spec 266 clarification 2026-12-08)",
+    "T037": "spec 266 T037: temporal edge attributes are typed through ^IVG.EdgePropType",
     "T038": "spec 266 T038: the relationship readers read the row's marker",
     "T035+T038": "spec 266 T035 and T038: Cypher writes store native leaves and markers, and the readers read them",
     "T050": "spec 266 T050: the ledger's qualifier ops keep the row's marker",

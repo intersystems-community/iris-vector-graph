@@ -237,6 +237,9 @@ GROUPS: Dict[str, Group] = {
     # the 4.7.2 and 4.8.0 wheels and 4.9.0 commit into a namespace the file makes anew
     "us4266": Group("IVG_NS_IVG470U4", "266U4", "graph_kg"),
     "us4266h": Group("IVG_NS_IVG470U4H", "266U4H", "name"),
+    # spec 266 T037: typed temporal edge attributes through every TemporalIndex route, the ledger's among them (it
+    # enables the ledger, so the namespace is the file's own)
+    "t037266": Group("IVG_NS_IVG470T7", "266T7", "graph_kg"),
 }
 #: Namespace variables an E2E module cannot be given per run, and why (tests/unit/test_460_gate_namespace_vars.py).
 SESSION_NAMESPACES: Dict[str, str] = {

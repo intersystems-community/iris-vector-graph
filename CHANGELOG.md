@@ -90,6 +90,14 @@
 
 **Fixed**
 
+- **A temporal edge attribute reads back as the kind it was written as.** `get_edge_attrs`, `iter_edges_in_window`,
+  `get_latest_edges` and `export_temporal_edges_ndjson` answered a float with an integral value (`1.0`, `1e20`) as
+  an integer, a boolean as the text `'1'` or `'0'`, and a list or map as the text of an object reference
+  (`'9@%Library.DynamicArray'`); `import_graph_ndjson` sent each attribute as its `str()`. Each is now stored with its
+  kind (spec 266 T037), whichever route wrote it: `create_edge_temporal`, `bulk_create_edges_temporal`, an NDJSON
+  `temporal_edge` line, or a ledger changeset's `create_temporal_edge`. A string stays a string, `'1'` included; a
+  null is no attribute. An attribute written before the upgrade reads as it did. Snapshots do not carry the kinds
+  yet (T055).
 - **The BM25 tokenizer makes no failing call.** `Graph.KG.BM25Index.Tokenize` first called
   `##class(%iFind.Utils).Analyze(...)`, which neither IRIS 2026.1 nor 2026.3 has, inside a `Try`, so every `Build`,
   `Search`, `Insert` and `Delete` threw `<METHOD DOES NOT EXIST>` and fell back to its character loop. The loop is all
