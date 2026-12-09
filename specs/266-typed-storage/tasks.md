@@ -216,7 +216,8 @@ n.b, n.c`, `properties(n)`, `ORDER BY n.p`, a filter, a relationship `RETURN r.p
       committed by the 4.8.0 and 4.7.2 wheels (T003) then by 4.9.0, verified by both versions, in `tests/e2e/test_266_us4_e2e.py`
 - [ ] T051 [P] [US4] E2E test that `post_commit_properties` stores `True` as a boolean (route N14) and the as-of
       scratch namespace (N15, E24) keeps kinds, in `tests/e2e/test_266_us4_routes_e2e.py`
-- [ ] T052 [P] [US4] E2E tests for spec 265 branch, merge, diff and revert carrying kinds (FR-022), including a type-only change (30 over `'30'`), which diff, merge and revert treat as a
+- [ ] T052 [P] [US4] E2E tests for spec 265 diff, diff report and its inverse (the revert), reconstruct and as-of
+      carrying kinds (FR-022), including a type-only change (30 over `'30'`), which diff, merge and revert treat as a
       change though the state root is unchanged, in
       `tests/e2e/test_266_us4_version_control_e2e.py`
 
@@ -231,6 +232,13 @@ n.b, n.c`, `properties(n)`, `ORDER BY n.p`, a filter, a relationship `RETURN r.p
 - [ ] T055 [US4] Typed replay, diff and export version 3 in `iris_vector_graph/ledger/replay.py`,
       `iris_vector_graph/ledger/diff_report.py`, `iris_vector_graph/ledger/export.py`,
       `iris_vector_graph/ledger/asof_scratch.py`; state root unchanged in `iris_vector_graph/ledger/state_root.py`
+- [ ] T055b [US4] Typed genesis (FR-019; found 2026-12-09): `ledger.enable()` on a namespace holding typed values
+      records each value's kind in the genesis revision, and adoption keeps it. New class
+      `iris_src/src/Graph/KG/TypedLedgerGenesis.cls` (typed `Capture` and `Adopt`) and a `TypedLedger.Enable` that
+      calls it; `import_graph_ndjson` reads ledger export version 3 (a typed `{type, value}` goes through the typed
+      writers). Tests first: as-of and reconstruct of a genesis revision answer a typed string `"2"` as a string, and
+      the spec 263 export, import, export round trip is byte-stable on a typed namespace (the fifth repinned case stays
+      a strict xfail until this lands)
 - [ ] T056 [US4] Phase gate: T047 unchanged and green; T048-T052 pass
 
 ## Phase 7: User Story 5 - Upgrade, status, and what an older IVG sees (P2)

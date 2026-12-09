@@ -32,7 +32,8 @@ WHO = ("EXEC", "SEL", "WR")
 A, B = "v266pa", "v266pb"
 NUL, MARK = "\x00", "\x01"
 QUALS = '{"s":"0.95","w":1.0}'
-READERS = ("CY_TYPED_ID", "CY_SORT_ID", "CY_TYPED_T", "CY_PKIND_T", "CY_PROPS_MAP_T", "CY_RPROP_T", "CY_RPROPS_MAP_T")
+READERS = ("CY_TYPED_ID", "CY_SORT_ID", "CY_TYPED_T", "CY_PKIND_T", "CY_PROPS_MAP_T", "CY_RPROP_T", "CY_RPJSON_T",
+           "CY_RPROPS_MAP_T")
 WRITERS = ("CY_SET_PROP_T", "CY_SET_QUAL_T", "CY_STAGE_PROP_T", "CY_STAGE_QUAL_T", "Prop_SetT")
 
 pytestmark = [pytest.mark.e2e, *alt.requires_namespace]
@@ -130,6 +131,8 @@ def world():
                            {"s_true": "true", "b_true": True, "w_key": "plain", "u_key": True}),
         "CY_RPROP_T": (f"SELECT {schema}.CY_RPROP_T('{QUALS}', '', '{A}', 'R', '{B}', NULL, 's')", "rdf_edges",
                        MARK + "S0.95"),
+        "CY_RPJSON_T": (f"SELECT {schema}.CY_RPJSON_T('{QUALS}', '', '{A}', 'R', '{B}', NULL, 's')", "rdf_edges",
+                        '"0.95"'),
         "CY_RPROPS_MAP_T": (f"SELECT {schema}.CY_RPROPS_MAP_T('{QUALS}', '', '{A}', 'R', '{B}', NULL)", "rdf_edges",
                             {"s": "0.95", "w": 1.0}),
     }

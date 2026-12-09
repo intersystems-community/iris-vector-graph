@@ -280,3 +280,45 @@ the full table, one test case per route.
 Natural-key markers survive a restore. Any operation that rebuilds `rdf_props` or `rdf_edges` under new keys (a
 re-key, the legacy rescue) moves or kills the matching markers in the same step, and `verify()` reports and prunes a
 marker with no row (FR-016).
+
+## R9. Native plans on a typed namespace (T029, open decision)
+
+Graph.KG.Cypher.Exec and Graph.KG.Cypher.Gen read a node value's stored bytes and know no marker, and FR-026 keeps
+their bodies 4.8.0's. So a native plan on a typed namespace answers a stored '[1, 2]' marked "S" as the list.
+
+What runs now, option (c): on a typed namespace the engine sends any statement whose native plan returns, sorts on,
+groups by or filters on a stored node value (any key other than the node id) to the SQL path
+(`native_plan.reads_stored_values`), logs it at debug level and counts it in `_typed_rerouted_sql`. A plan that reads
+node ids only still runs natively.
+
+What (c) costs, measured on the Studio (IVG470U4: 200,000 nodes, 1,000,000 property rows, 136,740 edges; 2 warm-up
+runs, then 10 runs of each path, interleaved; median ms; the native path timed with the reroute turned off):
+
+| Shape                                                        | Native ms | SQL ms | SQL over native |
+| ------------------------------------------------------------ | --------- | ------ | --------------- |
+| `MATCH (n:L) RETURN n.a, n.b, n.c` (200,000 rows)            | 2102      | 2015   | -4%             |
+| `MATCH (a:L)-[:R]->(b) RETURN a.node_id, b.a` (135,000 rows) | 1131      | 1211   | +7%             |
+| `MATCH (n:L) RETURN n.node_id ORDER BY n.p LIMIT 100`        | 97        | 474    | +391%           |
+| `MATCH (a:L)-[:R]->(b) RETURN b.a ORDER BY b.a LIMIT 100`    | 141       | 894    | +536%           |
+| `MATCH (n:L) RETURN n.c, count(*)`                           | 28        | 306    | +983%           |
+
+Spec 257's SNB benchmark shapes were not rerun here. The cost is over the 5% budget on four of the five shapes, so the
+choice between (a) and (b) is the owner's. Neither is implemented.
+
+- (a) Twin executor classes (for example `Graph.KG.Cypher.TypedExec` and a typed generator) that read the marker, which
+  the engine calls on a typed namespace; Exec and Gen keep 4.8.0's bodies, as FR-026 says. Cost: a second copy of
+  the executor and generator to keep in step.
+- (b) Amend FR-026 to exempt Exec and Gen, and give their value reads the marker.
+
+Whether the class fingerprint covers Exec and Gen (read from the code, not measured):
+`^IVG.Typed("fingerprint")` is a copy of `^IVG.Deploy("fingerprint")` that `TypedStore.MarkTyped` takes when
+`initialize_schema()` turns typed storage on. The deploy fingerprint (`class_deploy.fingerprint`) is one SHA-256
+over every shipped class's name and full source text, in name order, which includes
+`Graph/KG/Cypher/Exec.cls` and `Gen.cls`. The deploy kills it before loading and writes it only after a clean
+compile. So a 4.8.0 `initialize_schema()` that reinstalls 4.8.0's Exec changes it, and `check_typed_classes` refuses
+a typed engine there, which is what (b) needs. Two limits:
+
+- It is one hash of the source set the Python side sent, not a hash per class and not of the compiled code on the
+  server. A class loaded outside `initialize_schema()` (a `$System.OBJ.Load`, an editor's save) leaves it unchanged.
+- The compiled plan classes Gen writes (`IVGC.P*`) are not in it. They carry their own stamp, `Exec.BuiltAt()` and
+  `Gen.BuiltAt()`, so a redeploy of either class invalidates them.

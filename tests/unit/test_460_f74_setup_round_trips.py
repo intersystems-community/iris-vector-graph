@@ -345,11 +345,15 @@ def _fresh_setup(monkeypatch, grants_per_object=0):
 #: each, and the typed-storage install's first step, one call of Graph.KG.TypedStore, less the slack 548 left. This
 #: fake runs no class it loaded, so the install stops there; on a fresh namespace it goes on to three catalog reads,
 #: four trigger DDL and one more class call (tests/unit/test_266_typed_triggers.py counts its SQL). 578 with spec
-#: 266's 15 typed routines (the CY_*_T and CY_*_ID functions and Prop_SetT), one CREATE OR REPLACE each. 582 with
-#: spec 266's Graph.KG.TypedLedger and 586 with Graph.KG.TypedLedgerRedact, one more class loaded each (four calls).
-#: 588 with spec 266's as-of readers CY_TYPED_AT and CY_RPROP_AT, one CREATE OR REPLACE each. 592 with spec 266's
-#: Graph.KG.TypedLedgerGenesis (T055b), one more class loaded (four calls).
-FRESH_SETUP_ROUND_TRIPS = 592
+#: 266's 15 typed routines (the CY_*_T and CY_*_ID functions and Prop_SetT), one CREATE OR REPLACE each. 579 with
+#: CY_PJSON_T (spec 266 US1: one node value as JSON with its marker). 580 with CY_RPJSON_T (US2: one relationship leaf
+#: as JSON with its marker). 582 with CY_VLP_PATHS_T and CY_VLP_CHAIN_T (US2: the walks, reading each relationship's
+#: properties by its marker). 585 with CY_QMERGE_T, CY_QCOPY_T and CY_JLEAF_T (US2: a typed relationship SET's
+#: marker and copy, and a typed path relationship's leaf in a list).
+#: 590 with spec 266 US1's routine CY_MARK_PROP_T and the class Graph.KG.TypedNodeWrite at four round trips.
+#: 604 with spec 266 US4's Graph.KG.TypedLedger and Graph.KG.TypedLedgerRedact (four calls each), its as-of readers
+#: CY_TYPED_AT and CY_RPROP_AT (one CREATE OR REPLACE each) and Graph.KG.TypedLedgerGenesis (four calls).
+FRESH_SETUP_ROUND_TRIPS = 604
 
 
 def test_a_fresh_setup_makes_a_fixed_number_of_round_trips(monkeypatch):

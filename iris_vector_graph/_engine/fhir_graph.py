@@ -187,6 +187,14 @@ class FhirGraphMixin:
             raise FHIRGraphError(operation, reply.get("error", "unknown error"))
         return reply
 
+    def _fhir_projected(self, graph: str, reply: Dict[str, Any]) -> Dict[str, Any]:
+        """Spec 266 US1 (route N21): after FHIRGraph wrote ``graph``, in a typed namespace, the markers at the keys it
+        projects go (``Graph.KG.TypedNodeWrite.KillProjected``; FR-026 keeps FHIRGraph's 4.8.0 body). A sync the
+        schedule runs inside IRIS does not pass here."""
+        if self._typed_writes():
+            self._iris_obj().classMethodValue("Graph.KG.TypedNodeWrite", "KillProjected", _fhir_graph(graph))
+        return reply
+
     def _ensure_fhir_graph_tables(self) -> None:
         """Create the FHIR-graph tables where they are missing. They are not in the
         base schema, so the first registration in a namespace creates them. Without a
@@ -250,12 +258,12 @@ class FhirGraphMixin:
 
     def fhir_graph_rebuild(self, graph: str) -> Dict[str, Any]:
         """Reconcile the graph to the repository and reset its watermarks."""
-        return self._fhir_call("Rebuild", _fhir_graph(graph))
+        return self._fhir_projected(graph, self._fhir_call("Rebuild", _fhir_graph(graph)))
 
     def fhir_graph_sync(self, graph: str) -> Dict[str, Any]:
         """Apply every change since the watermarks. ``{"status": "busy"}`` when a
         sync or rebuild of the same graph holds its lock."""
-        return self._fhir_call("SyncOnce", _fhir_graph(graph))
+        return self._fhir_projected(graph, self._fhir_call("SyncOnce", _fhir_graph(graph)))
 
     def fhir_graph_status(self, graph: str) -> Dict[str, Any]:
         """A registered FHIR graph's settings and state, read without writing.

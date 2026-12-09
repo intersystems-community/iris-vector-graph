@@ -89,6 +89,45 @@ ClassMethod KillPropKeys(pGraph As %RawString = "", pJson As %String = "") As %I
 	Quit tN
 }
 
+/// Set or kill the markers of the node keys in pJson, a JSON array of [s, key, kind] triples, in pGraph (kind "" kills);
+/// answers how many it set. For a bulk writer that inserts its rows first and marks them after (BulkLoader.load_nodes).
+ClassMethod SetPropKeys(pGraph As %RawString = "", pJson As %String = "") As %Integer
+{
+	Set tN = 0
+	Set tIt = ##class(%DynamicArray).%FromJSON(pJson).%GetIterator()
+	While tIt.%GetNext(, .tRow) {
+		Set tKind = tRow.%Get(2)
+		Do ..SetProp(pGraph, tRow.%Get(0), tRow.%Get(1), tKind)
+		Set:tKind'="" tN = tN + 1
+	}
+	Quit tN
+}
+
+/// Whether this namespace stores typed values: ^IVG.Typed("on"), which initialize_schema() sets (MarkTyped).
+ClassMethod On() As %Integer [ CodeMode = expression ]
+{
+$Get(^IVG.Typed("on")) = 1
+}
+
+/// The marker a node string pText is stored with: "S" when 4.8.0 reads its bytes as another kind or value ('true',
+/// 'false', the one-character $Char(0), JSON list or map text) or it begins with $Char(1); "" otherwise. The
+/// ObjectScript writers' copy of iris_vector_graph.typed_kinds.node_marker for a string.
+ClassMethod NodeMarker(pText As %RawString = "") As %String
+{
+	Quit:pText="" ""
+	Quit:($Extract(pText)=$Char(1))||(pText="true")||(pText="false")||(pText=$Char(0)) "S"
+	Set tEnds = $Extract(pText) _ $Extract(pText, *)
+	Quit:($Length(pText)<2)||((tEnds'="[]")&&(tEnds'="{}")) ""
+	Set tMark = ""
+	Try {
+		Set tObj = ##class(%DynamicAbstractObject).%FromJSON(pText)
+		Set:$IsObject(tObj) tMark = "S"
+	} Catch tEx {
+		Set tMark = ""
+	}
+	Quit tMark
+}
+
 
 /// The marker pOverrides as a $ListBuild of (leaf, kind) pairs sorted by leaf; pOverrides is that $ListBuild in any
 /// order, or a JSON object {"leaf": "kind", ...}. "" (or an empty object) is no marker. Throws on any other shape.

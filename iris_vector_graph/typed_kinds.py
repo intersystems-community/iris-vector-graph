@@ -155,6 +155,12 @@ def node_guard(stored: Any) -> bool:
 # ---------------------------------------------------------------------------------------------------------------------
 
 
+def node_value_sql(schema: str, typed: bool) -> str:
+    """The SQL an engine read of one rdf_props row's value selects (FROM the table, no alias): the row's typed read
+    (CY_TYPED_ID of its %ID, the value marked with its marker's kind) on a typed namespace, else CY_TYPED(val)."""
+    return f"{schema}.CY_TYPED_ID(%ID)" if typed else f"{schema}.CY_TYPED(val)"
+
+
 def rel_stored(kind: str, value: Any) -> str:
     """The JSON text of the leaf a 4.9.0 writer stores: an integer a JSON integer, a float a JSON number with a point or
     an exponent (`repr`), NaN and the infinities the strings "NAN", "INF", "-INF", anything else its JSON."""

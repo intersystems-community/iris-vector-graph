@@ -1,8 +1,8 @@
 """Spec 266 T017: the typed read path in the translator, behind `translator.TYPED_READS`.
 
 On, `RETURN n.p` and `ORDER BY n.p` read the rdf_props row by its %ID (CY_TYPED_ID, CY_SORT_ID), `properties(n)` reads
-through CY_PROPS_MAP_T, and `RETURN r.p` through CY_RPROP_T behind the leaf guard of iris_vector_graph.typed_kinds;
-off, the SQL is 4.8.0's, byte for byte. Filters are not part of T017.
+through CY_PROPS_MAP_T, and `RETURN r.p` through CY_RPROP_T for every row (spec 266 T038: it marks each leaf, and
+CY_REL_PROP, the reader a guard would fall back to, cannot read a JSON number such as 1e300); off, the SQL is 4.8.0's, byte for byte. Filters are not part of T017.
 """
 
 from __future__ import annotations
@@ -59,11 +59,11 @@ def test_filter_is_not_part_of_t017(monkeypatch):
     assert on[on.index("WHERE"):] == off[off.index("WHERE"):]
 
 
-def test_rel_return_reads_behind_the_leaf_guard(monkeypatch):
+def test_rel_return_reads_every_row_typed(monkeypatch):
     sql = _sql(SHAPES["rel"], True, monkeypatch)
-    assert tk.rel_guard_sql("e3.qualifiers", "p") in sql
+    assert tk.rel_guard_sql("e3.qualifiers", "p") not in sql
     assert "Graph_KG.CY_RPROP_T(e3.qualifiers, e3.graph_id, e3.s, e3.p, e3.o_id, e3.ekey, 'p')" in sql
-    assert "ELSE Graph_KG.CY_REL_PROP(e3.qualifiers, '$.p') END" in sql
+    assert "CY_REL_PROP(" not in sql
 
 
 def test_rel_key_without_a_guard_reads_every_row_typed(monkeypatch):
@@ -136,3 +136,38 @@ def test_marks_outside_an_as_of_read_change_nothing(monkeypatch):
     with translator.as_of_marks(True):
         marked = translator.translate_to_sql(parse_query(SHAPES["return"]), {}).sql
     assert marked == plain
+
+
+class _Engine:
+    """An engine whose namespace stores typed values (`_typed_storage`), which makes its translations typed, or not."""
+
+    def __init__(self, typed=True):
+        self._typed_storage = typed
+
+    def get_table_mapping(self, label):
+        return None
+
+
+TYPED_NS_SHAPES = {**SHAPES, "with": "MATCH (n:L)-[r:R]->(b) WITH n.a AS a, r.p AS p RETURN a, p"}
+
+
+@pytest.mark.parametrize("marks", [False, True], ids=["unmarked", "marked"])
+@pytest.mark.parametrize("shape", sorted(TYPED_NS_SHAPES))
+def test_a_typed_namespaces_as_of_read_reads_its_scratch_rows_not_the_live_markers(shape, marks, monkeypatch):
+    """A typed namespace's engine translates typed, and its as-of read still reads the scratch rows' own bytes and
+    markers: no reader of the live rows by %ID or the live markers (CY_TYPED_ID, CY_SORT_ID, CY_PKIND_T, CY_RPROP_T,
+    CY_PROPS_MAP_T) is named, and the SQL is the one an untyped engine's as-of read gets."""
+    monkeypatch.setattr(translator, "TYPED_READS", False)
+    with translator.data_schema("IVGASOF1"), translator.as_of_marks(marks):
+        typed = translator.translate_to_sql(parse_query(TYPED_NS_SHAPES[shape]), {}, engine=_Engine())
+        plain = translator.translate_to_sql(parse_query(TYPED_NS_SHAPES[shape]), {}, engine=_Engine(False))
+    sql = typed.sql if isinstance(typed.sql, str) else "\n".join(typed.sql)
+    for name in ("CY_TYPED_ID", "CY_SORT_ID", "CY_PKIND_T", "CY_RPROP_T", "CY_PROPS_MAP_T"):
+        assert name not in sql, (name, sql)
+    assert typed.sql == plain.sql
+
+
+def test_a_typed_namespaces_live_read_is_typed(monkeypatch):
+    monkeypatch.setattr(translator, "TYPED_READS", False)
+    sql = translator.translate_to_sql(parse_query(SHAPES["return"]), {}, engine=_Engine()).sql
+    assert "Graph_KG.CY_TYPED_ID(p2.%ID)" in sql

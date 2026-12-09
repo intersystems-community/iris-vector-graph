@@ -33,6 +33,8 @@ def _table_missing(exc: Exception) -> bool:
 
 #: "[SQLCODE: <-30>:..." (the DB-API driver) or "SQLCODE=-30"; not -300 to -309.
 _SQLCODE_MINUS_30 = re.compile(r"SQLCODE\s*[:=]\s*<?-30(?!\d)")
+#: import_rdf: the datatype of a literal that is a string, as a plain or language-tagged one is (spec 266)
+_XSD_STRING = "http://www.w3.org/2001/XMLSchema#string"
 
 
 def _raise_nkg_version(iris_obj, floor: int) -> None:
@@ -755,7 +757,14 @@ class SnapshotMixin:
         # so the batch is keyed on the pair, not the ID.
         batch_nodes: set = set()
         batch_edges: List = []
+        # (s, key, value, graph, the value as written: its text for a string literal, None for one whose datatype
+        # names another kind, which carries no marker (spec 266, typed_writes))
         batch_props: List = []
+        from iris_vector_graph.typed_writes import val_params, val_sql
+
+        typed = self._typed_writes()
+        prop_sql = (f'INSERT INTO {self._t("rdf_props")} (graph_id, s, "key", val) '
+                    f"VALUES (?, ?, ?, {val_sql(self._ivg_schema, typed)})")
 
         def _flush():
             nonlocal nodes_inserted, edges_inserted, props_inserted
@@ -781,16 +790,12 @@ class SnapshotMixin:
                         "import_rdf: edge %r -[%r]-> %r not written in graph %r: %s",
                         s, p, o, edge_graph, e,
                     )
-            for s, k, v, prop_graph in batch_props:
+            for s, k, v, prop_graph, written in batch_props:
                 try:
                     # FR-034: a property belongs to a node *in a graph*. Written
                     # unscoped, an import into one graph set the property of a node
                     # of the same ID in another.
-                    cursor.execute(
-                        f'INSERT INTO {self._t("rdf_props")} (graph_id, s, "key", val) '
-                        f"VALUES (?, ?, ?, ?)",
-                        [prop_graph or "", s, k, v],
-                    )
+                    cursor.execute(prop_sql, [prop_graph or "", s, k, *val_params(typed, prop_graph, s, k, written, v)])
                     props_inserted += 1
                 except Exception as e:
                     logger.warning(
@@ -843,18 +848,19 @@ class SnapshotMixin:
             if isinstance(o, RDFLiteral):
                 key = _literal_key(p_str)
                 val = str(o)
+                # a plain, language-tagged or xsd:string literal is a string; any other datatype's text is stored as
+                # it is, unmarked, and reads as 4.8.0 reads it
+                string = o.datatype is None or str(o.datatype) == _XSD_STRING
+                batch_props.append((s_id, key, val, effective_graph, val if string else None))
                 lang = getattr(o, "language", None)
                 if lang:
-                    batch_props.append((s_id, key, val, effective_graph))
-                    batch_props.append((s_id, f"{key}_lang", lang, effective_graph))
-                else:
-                    batch_props.append((s_id, key, val, effective_graph))
+                    batch_props.append((s_id, f"{key}_lang", lang, effective_graph, lang))
             elif isinstance(o, (URIRef, BNode)):
                 o_id = _node_id(o)
                 batch_nodes.add((o_id, effective_graph))
                 batch_edges.append((s_id, p_str, o_id, effective_graph))
             else:
-                batch_props.append((s_id, p_str, str(o), effective_graph))
+                batch_props.append((s_id, p_str, str(o), effective_graph, str(o)))
 
             if triple_count % batch_size == 0:
                 _flush()

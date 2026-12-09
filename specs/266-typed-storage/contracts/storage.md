@@ -28,10 +28,16 @@ unaffected. `initialize_schema()` creates the triggers idempotently; a 4.8.0 `in
 | `CY_PKIND_T`      | `graph_id, s, key`                                                                        | the marker letter of one node value, or `''`                     |
 | `CY_PROPS_MAP_T`  | as `CY_PROPS_MAP`                                                                         | the property map with each value's kind                          |
 | `CY_RPROP_T`      | `qualifiers, graph_id, s, p, o_id, ekey, leaf`                                            | one relationship leaf, marked as `CY_TYPED` marks                |
+| `CY_RPJSON_T`     | `qualifiers, graph_id, s, p, o_id, ekey, leaf`                                            | one relationship leaf as JSON, with its kind (`null` for none)   |
 | `CY_RPROPS_MAP_T` | `qualifiers, graph_id, s, p, o_id, ekey`                                                  | the relationship's properties with kinds                         |
 | `CY_SORT_T`       | `val, kind`                                                                               | a sort key that orders by openCypher's kind order, then value    |
 | `CY_JCMP_T`       | as `CY_JCMP`; each stored operand is the marked text `CY_TYPED_T` or `CY_RPROP_T` answers | typed comparison                                                 |
 | `CY_QSET_T`       | `qualifiers, leaf, text, kind`                                                            | qualifiers JSON with the leaf set natively                       |
+| `CY_QMERGE_T`     | `graph_id, s, p, o_id, ekey, writes, replace`                                             | the row's marker after a typed UPDATE writes `writes`            |
+| `CY_QCOPY_T`      | `qualifiers, leaf, source qualifiers, source leaf`                                        | qualifiers JSON with the leaf copied as the source stores it     |
+| `CY_JLEAF_T`      | `json, leaf`                                                                              | one leaf of a JSON object as its JSON text (`null` for none)     |
+| `CY_VLP_PATHS_T`  | as `CY_VLP_PATHS`                                                                         | its trails, each relationship's properties read by the marker    |
+| `CY_VLP_CHAIN_T`  | as `CY_VLP_CHAIN`                                                                         | its path, each relationship's properties read by the marker      |
 
 The marked-text encoding is `prop_values.py` clause 1's (`$Char(1)` + letter + text); "S" now also marks a string
 that a marker says is a string.
@@ -45,7 +51,38 @@ table's data global, and looks up `^IVG.PropType` only for text that can carry a
 `'true'`, `'false'`, `$Char(0)`, text starting `[`, `{` or `$Char(1)`). The query then reads no `val` column of its own,
 which is why the gate measured `RETURN n.a, n.b, n.c` faster than without typed reads (research.md R2).
 `properties(x)` reads through `CY_PROPS_MAP_T` (same arguments as `CY_PROPS_MAP`), and `RETURN r.k` through
-`CY_RPROP_T` behind the leaf guard `typed_kinds.rel_guard_sql`, `CY_REL_PROP` otherwise.
+`CY_RPROP_T` for every row: it marks each leaf (a JSON integer "N", any other JSON number "D", a boolean, list or
+map "J", a string by its marker, and a string with no marker by `typed_kinds.rel_reading_480`), so the column is a
+typed-value column with no text guess after it. No leaf guard sits in front: `CY_REL_PROP`, the reader it would fall
+back to for a non-string leaf, cannot read a JSON number such as `1e300`, and its body is 4.8.0's. A leaf inside
+`collect()`, a list or a map reads through `CY_RPJSON_T`. A `WITH` column of a leaf keeps 4.8.0's text, which a later
+filter compares, and carries the `CY_RPROP_T` read in `__t_<alias>` beside it; a `WITH` of the relationship carries
+the rest of the row's key (`__edge_<v>_g`, `_k`, `_ss`, `_so`). An undirected match's row reads its stored `s`, `p`
+and `o_id` (`_os`, `_p`, `_oo`) and `ekey`. A list element read from JSON spells the empty string `"\u0000"`, IRIS's
+own `''` ($Char(0)): `JSON_TABLE` answers a JSON `""` element as SQL `''`, which IRIS returns as NULL.
+
+A variable-length walk reads through `CY_VLP_PATHS_T` and `CY_VLP_CHAIN_T`: 4.8.0's bodies, made from them at setup
+(`schema.typed_walks`), reading `graph_id` and `ekey` beside each row and writing each relationship with
+`TypedProps.RelJson`, whose properties are `CY_RPROPS_MAP_T`'s map. `properties(x)` of a walked relationship reads that
+map as it is. IRIS reads a walk's relationships again as JSON (`JSON_TABLE` over the path), and its JSON has no NaN or
+infinity, so a float leaf the marker calls NaN or an infinity is its stored text there (`"NAN"`, `"INF"`, `"-INF"`).
+The Python walks (a variable-length pattern with a property map, `shortestPath`, the labelled-source route) read
+`CY_RPROPS_MAP_T`'s map in place of the stored qualifiers, with the same rule.
+A list of a path relationship's leaf (`[x IN relationships(p) | x.k]`, over a walk or a fixed path) lists
+`CY_JLEAF_T`'s JSON of the leaf in the relationship object, whose kinds the marker has already given.
+
+### The Cypher relationship writers
+
+A typed `CREATE` or `MERGE` of a relationship stores the leaves `typed_kinds.rel_write` gives for properties known
+before the query runs (a literal, a parameter, a `WITH` name bound to one), and sets the row's marker with
+`CY_SET_QUAL_T` on the rows the statement wrote, matched by their qualifiers text, in the same transaction. A typed
+`UPDATE` of `qualifiers` (`SET r.k`, `SET r = map`, `SET r += map`, `ON CREATE` / `ON MATCH SET`, `REMOVE r.k`)
+writes a known value through `CY_QSET_T` and wraps the new qualifiers in
+`CY_STAGE_QUAL_T(row key, CY_QMERGE_T(row key, writes, replace), new qualifiers)`. The AFTER UPDATE trigger kills the
+row's marker and installs the stage, so the marker keeps every leaf the statement did not write. `writes` is
+`{leaf: letter}`: the leaf's marker letter, `""` for none (a value with no marker, an expression, a removal), or `"=q"`
+for leaf `q`'s letter (`SET r.p = r.q`, which copies `q`'s stored JSON with `CY_QCOPY_T`). An expression's value is
+written as 4.8.0 writes it.
 
 **Layout dependency.** The readers find the slots in
 `Graph.KG.Cypher.TypedProps.RowLayout(table)`: the class that projects the table, its compiled `Default` storage, the
@@ -72,8 +109,9 @@ function in the "twin" column is applied to a stored property or qualifier leaf.
 | --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
 | `CY_TYPED`                                                                  | `CY_TYPED_ID` over a row, `CY_TYPED_T` where only the columns are at hand                     |
 | `CY_PROPS_MAP`                                                              | `CY_PROPS_MAP_T`                                                                              |
-| `CY_REL_PROP`, `CY_JSON_TYPE`, `JSON_VALUE` on qualifiers                   | `CY_RPROP_T`                                                                                  |
+| `CY_REL_PROP`, `CY_JSON_TYPE`, `JSON_VALUE` on qualifiers                   | `CY_RPROP_T`; `CY_RPJSON_T` for a list or map element                                         |
 | `CY_RETYPE_MAP`                                                             | `CY_RPROPS_MAP_T`                                                                             |
+| `CY_VLP_PATHS`, `CY_VLP_CHAIN` (each reads `CY_RETYPE_MAP`)                 | `CY_VLP_PATHS_T`, `CY_VLP_CHAIN_T`                                                            |
 | `CY_SORT_KEY`                                                               | `CY_SORT_ID` over a row, `CY_SORT_T` otherwise                                                |
 | `CY_JCMP`, `CY_CMP`, `number_spellings` filters                             | `CY_JCMP_T`, `CY_CMP_T`                                                                       |
 | `CY_VALUE_TYPE`                                                             | `CY_VALUE_TYPE_T`                                                                             |
@@ -95,6 +133,10 @@ ekey, overrides)`, `GetQual(...)`, `KillQual(...)`, `CheckDeployed()` (raises `<
 new classes, because a 4.8.0 redeploy replaces the bodies
 of existing classes and leaves unknown classes and functions in place. Existing names keep 4.8.0's
 behaviour (FR-026).
+
+`Graph.KG.Cypher.Exec` and `Graph.KG.Cypher.Gen` are the exception (spec Clarifications 2026-12-09): their value reads
+become typed in place, method signatures unchanged, and the static old-names test exempts them. The FR-017 tests that
+run the released 4.8.0 wheel's native queries against an upgraded namespace hold the exemption.
 
 ## Error
 

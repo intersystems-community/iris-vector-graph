@@ -20,9 +20,10 @@ outside a Cypher result (`get_node`, the embedding reads, a write's capture) dec
    text; null SQL's NULL. A value marked for decoding or for a comparison is TYPED_MARK ($Char(1)), a kind letter and
    text: "N" an IRIS integer's or decimal's text, "D" a $DOUBLE's text (CY_JSON_TYPED marks a decimal "D" too; "D"
    decodes as a float, "N" as a float when its text has a fraction or exponent, else an int), "S" a string that would
-   otherwise begin with $Char(1), "J" the JSON text of any value. No other letters. CY_JCMP (the comparison of two
-   typed values) takes each operand with a tag: "j" JSON text or a marked value, "n" a number, "s" a string, "b" a
-   boolean, "v" / "w" a CY_LIST_VAL value without a flag / with a 0 flag.
+   otherwise begin with $Char(1), or (spec 266) a stored string its marker says is a string, whatever its text spells,
+   "J" the JSON text of any value (a typed reader marks a boolean, list or map its marker types "J"). No other
+   letters. CY_JCMP (the comparison of two typed values) takes each operand with a tag: "j" JSON text or a marked
+   value, "n" a number, "s" a string, "b" a boolean, "v" / "w" a CY_LIST_VAL value without a flag / with a 0 flag.
 2. Who marks and who strips. A mark is made by a SQL function (CY_TYPED, CY_JSON_TYPED, CY_LIST_ELEM) or by the
    translator's `CHAR(1) || 'J' || <json>` around a RETURN column's JSON text, in a RETURN column, as a function's
    argument, or in a write's capture SELECT (its `__typed_` columns, decoded and dropped by the write path, never a

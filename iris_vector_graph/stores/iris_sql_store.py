@@ -845,6 +845,13 @@ class IRISGraphStore:
             return EmbeddedIRIS()
         return _iris.createIRIS(self.conn)
 
+    def _typed_writes(self) -> bool:
+        """Whether the store's namespace stores typed values (spec 266), as the engine's ``_typed_writes`` asks: read
+        once, again after ``initialize_schema()``; a connection that is not IRIS's writes as 4.8.0 does."""
+        from iris_vector_graph.typed_writes import cached_typed_on
+
+        return cached_typed_on(self)
+
     def _named_graph_with_edges(self) -> Optional[str]:
         """A graph other than the default one with an edge in ``^KG("out")``, or None: when there is one, ``^NKG``
         holds its edges merged with the default graph's, and the ``^NKG`` tiers below are skipped (4.6.0 R184)."""
@@ -1219,6 +1226,10 @@ class IRISGraphStore:
         _guard = getattr(self, "_ledger_guard", None)
         if _guard is not None:
             _guard.check_structural_write("store.write_nodes")
+        typed = self._typed_writes()
+        if typed:
+            from iris_vector_graph.schema import guard_from
+            from iris_vector_graph.typed_writes import val_params, val_sql
         cursor = self.conn.cursor()
         written = 0
         txn = write_txn(self.conn, self._ivg_schema, cursor)
@@ -1236,6 +1247,17 @@ class IRISGraphStore:
                     # 4.6.4: as create_node binds it (prop_value). A string was stored JSON-quoted ('"TP53"') and
                     # anything else as its JSON text, which get_nodes (CY_TYPED since 4.6.0 R307) read back as the
                     # quoted text and '30'
+                    if typed:
+                        # spec 266: the value marks itself as its row goes in (typed_writes); guarded, so a row
+                        # already there keeps its value and its marker
+                        cursor.execute(
+                            f'INSERT INTO {self._ivg_schema}.rdf_props (s, "key", val) SELECT ?, ?, '
+                            f"{val_sql(self._ivg_schema, True)} WHERE NOT EXISTS (SELECT 1 FROM "
+                            f"{guard_from(self._ivg_schema + '.rdf_props')} "
+                            "WHERE COALESCE(graph_id, '') = '' AND s = ? AND \"key\" = ?)",
+                            [nid, key, *val_params(True, "", nid, key, val, prop_value(val)), nid, key],
+                        )
+                        continue
                     _skip_duplicate(
                         cursor, f'INSERT INTO {self._ivg_schema}.rdf_props (s, "key", val) VALUES (?, ?, ?)',
                         [nid, key, prop_value(val)],
