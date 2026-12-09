@@ -237,3 +237,48 @@ def test_a_relationship_value_sorts_by_its_marked_form(q, leaf):
     sql, _ = _q(q)
     order = sql[sql.rindex("ORDER BY"):]
     assert "Graph_KG.CY_SORT_T(" in order and leaf in order and "JSON_VALUE" not in order, order
+
+
+def _q_as_of(cypher, params=None, marked=True):
+    """An as-of read's SQL (spec 265: the four data tables in a scratch schema), of a typed namespace (`marked`: its
+    scratch rows carry the revision's markers, rdf_props.vmark)."""
+    with translator.data_schema("IVGAsOf1"), translator.as_of_marks(marked):
+        return _q(cypher, params)
+
+
+VMARK = "COALESCE({p}.vmark, 'v')"
+
+
+@pytest.mark.parametrize("cypher, params", [
+    ("MATCH (n:L) WHERE n.p = 0.5 RETURN n.node_id", {}),
+    ("MATCH (n:L) WHERE n.p < $v RETURN n.node_id", {"v": 1.0}),
+    ("MATCH (n:L) WHERE n.p = -0.0 RETURN n.node_id", {}),
+    ("MATCH (n:L) WHERE n.p >= $v RETURN n.node_id", {"v": float("-inf")}),
+    ("MATCH (n:L {p: 0.5}) RETURN n.node_id", {}),
+    ("MATCH (n:L) WHERE n.p IN [0.5, 0.25] RETURN n.node_id", {}),
+])
+def test_an_as_of_comparison_reads_the_scratch_rows_marker(cypher, params):
+    """Inside an as-of read a ledger float is FloatText marked F in the scratch row's vmark: it compares through
+    CY_JCMP_T (TypedCmp.Cmp) with that marker as the tag, as on the live namespace; the live markers are not the
+    revision's, so CY_PKIND_T is not read."""
+    sql, binds = _q_as_of(cypher, params)
+    assert JCMP in sql and ".vmark, 'v')" in sql and "CY_PKIND_T" not in sql, sql
+    assert "IVGAsOf1.rdf_props" in sql, sql
+    assert sql.count("?") == len(binds), (sql, binds)
+
+
+@pytest.mark.parametrize("cypher", [
+    "MATCH (n:L) RETURN n.node_id ORDER BY n.p",
+    "MATCH (n:L) RETURN n.node_id ORDER BY n.p DESC LIMIT 3",
+])
+def test_an_as_of_sort_reads_the_scratch_rows_marker(cypher):
+    """ORDER BY of an as-of node value: CY_SORT_T of the scratch row's text and vmark (TypedCmp.SortKey: FloatText
+    nan, inf, -inf and -0.0 as the numbers), where CY_SORT_KEY sorted the FloatText as strings."""
+    sql, _ = _q_as_of(cypher)
+    order = sql[sql.rindex("ORDER BY"):]
+    assert "Graph_KG.CY_SORT_T(" in order and ".vmark, 'v')" in order and "CY_SORT_ID" not in order, order
+
+
+def test_an_untyped_namespaces_as_of_read_is_4_8_0s():
+    sql, _ = _q_as_of("MATCH (n:L) WHERE n.p = 0.5 RETURN n.node_id ORDER BY n.p", marked=False)
+    assert JCMP not in sql and "CY_SORT_T" not in sql and "vmark" not in sql, sql

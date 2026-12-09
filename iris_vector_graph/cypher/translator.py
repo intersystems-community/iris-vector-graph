@@ -88,6 +88,12 @@ def _as_of_marked() -> bool:
     return _as_of_marks.get() and _translation_data_schema.get() is not None
 
 
+def _typed_cmp_on() -> bool:
+    """Whether comparisons and sort keys of stored node values go through TypedCmp (CY_JCMP_T, CY_SORT_T): a typed
+    namespace's translation, or an as-of read of one (its node rows' markers are the scratch row's vmark)."""
+    return _translation_typed.get() or _as_of_marked()
+
+
 def _typed_return_sql(sql: str) -> str:
     """A RETURN column of a stored node value, `CY_TYPED(sql)`, or on a typed translation `CY_TYPED_ID` of its row. An
     as-of read whose rows carry markers passes the row's own (`vmark`) to CY_TYPED_AT."""
@@ -100,10 +106,13 @@ def _typed_return_sql(sql: str) -> str:
 
 
 def _typed_sort_key(expr: str) -> Optional[str]:
-    """Under TYPED_READS, the typed sort key of a stored node value `expr` (CY_SORT_ID of its row); None otherwise."""
-    alias = _typed_prop_alias(expr) if _typed_on() else None
+    """Under TYPED_READS, the typed sort key of a stored node value `expr` (CY_SORT_ID of its row), in an as-of read of
+    a typed namespace CY_SORT_T of the scratch row's text and marker (vmark); None otherwise."""
+    alias = _typed_prop_alias(expr) if _typed_on() or _as_of_marked() else None
     if alias is None:
         return None
+    if _as_of_marked():
+        return f"%EXACT({_fn('CY_SORT_T')}({alias}.val, {_typed_node_kind(alias)}))"
     return f"%EXACT({_fn('CY_SORT_ID')}({alias}.%ID))"
 
 
@@ -9294,7 +9303,7 @@ def _typed_sort_operand(e, expr: str, context) -> Tuple[str, str]:
     """(SQL, CY_SORT_T kind) of ORDER BY item `e`, read as `expr`, under TYPED_READS: a relationship leaf as CY_RPROP_T
     reads it, a WITH column by the marked form or the marker letter carried beside it (`__t_x`, `__k_x`,
     `_carry_value_kind`); else `expr` read as CY_SORT_KEY reads it ('x')."""
-    if not _typed_on():
+    if not (_typed_on() or _as_of_marked()):
         return expr, "'x'"
     if _is_rel_prop_ref(e, context):
         leaf = _typed_stored_operand(e, context)
@@ -9318,14 +9327,14 @@ def _sort_key(expr: str, kind: str = "'x'") -> str:
     (CY_RPROP_T's, a WITH column's) by its marker, a WITH column of a node value by its marker letter `kind`
     (unmarked, 'v': by its bytes), a computed value as CY_SORT_KEY reads it.
     """
-    if not _typed_on():
+    if not (_typed_on() or _as_of_marked()):
         return f"%EXACT({_fn('CY_SORT_KEY')}({expr}, 'x'))"
     if kind == "'x'" and _is_typed_reader_text(expr):
         kind = "'v'"
     return _typed_sort_key(expr) or f"%EXACT({_fn('CY_SORT_T')}({expr}, {kind}))"
 
 
-_TYPED_READER_CALL = re.compile(r"(?:Graph_KG\.)?CY_(?:TYPED|TYPED_ID|TYPED_T|RPROP_T)\(")
+_TYPED_READER_CALL = re.compile(r"(?:Graph_KG\.)?CY_(?:TYPED|TYPED_ID|TYPED_T|TYPED_AT|RPROP_T)\(")
 
 
 def _is_typed_reader_text(expr: str) -> bool:
@@ -20907,7 +20916,7 @@ def _typed_inline_eq(col_sql: str, v, val_sql: str, context) -> Optional[str]:
     The caller translated v already (`val_sql`): a string or list parameter is bound there once, and its marker is used
     here, as the `val = ?` prefilter of a string and the JSON operand of a list or map; a binding this cannot place
     leaves the comparison as it was."""
-    if not _translation_typed.get() or getattr(context, "optional_match_new_aliases", None):
+    if not _typed_cmp_on() or getattr(context, "optional_match_new_aliases", None):
         return None
     if not _NODE_VAL_RE.fullmatch(col_sql) or isinstance(v, str):
         return None
@@ -21778,7 +21787,7 @@ def _translate_boolean_expression(expr, context, direct: bool) -> str:
                 if isinstance(_rcoll, list) and len(_rcoll) == 0:
                     return "(1=0)"  # false
         return "NULL"
-    if _translation_typed.get() and not getattr(context, "_typed_cmp_off", False):
+    if _typed_cmp_on() and not getattr(context, "_typed_cmp_off", False):
         # spec 266 US3: a stored value against a known one, or two stored values, by kind (CY_JCMP_T); an OPTIONAL
         # MATCH's WHERE, which becomes an outer join's ON, keeps 4.8.0's (IRIS refuses a function there, -94)
         stored_cond = _typed_stored_comparison(op, left_expr, right_expr, context)
@@ -24398,6 +24407,8 @@ def _jcmp_cond(context, ls, rs, sym: str, fn: str = "CY_JCMP", prefilter: Option
 
 def _typed_node_kind(pa: str) -> str:
     """CY_JCMP_T tag of node property row `pa`'s value: its marker letter (CY_PKIND_T), "v" when it has none."""
+    if _as_of_marked():
+        return f"COALESCE({pa}.vmark, 'v')"
     return f"COALESCE({_fn('CY_PKIND_T')}({pa}.graph_id, {pa}.s, {pa}.\"key\"), 'v')"
 
 
@@ -35781,7 +35792,7 @@ def _translate_where_with_alias_expansion(expr, alias_to_expr: dict, context) ->
             def _expanded(e):
                 return alias_to_expr[e.name] if isinstance(e, ast.Variable) and e.name in alias_to_expr else e
 
-            if _translation_typed.get() and not getattr(context, "_typed_cmp_off", False):
+            if _typed_cmp_on() and not getattr(context, "_typed_cmp_off", False):
                 # spec 266 US3: as translate_boolean_expression compares a stored value (_typed_stored_comparison)
                 stored_cond = _typed_stored_comparison(op, _expanded(left_expr), _expanded(right_expr), context)
                 if stored_cond is not None:

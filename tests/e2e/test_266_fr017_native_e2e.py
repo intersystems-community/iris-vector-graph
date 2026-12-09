@@ -1,7 +1,6 @@
-"""Spec 266 FR-017 for the native executor, on which the FR-026 exemption of Graph.KG.Cypher.Exec and Gen rests
-(spec Clarifications 2026-12-09): the released 4.8.0 wheel's native queries keep their answers on an upgraded
-namespace, and a value with a marker answers by its kind, to the 4.8.0 wheel (as far as its own decoding lets it:
-WHEEL_480) and to this checkout alike.
+"""Spec 266 FR-017 for the native executor: on an upgraded namespace, values written before the upgrade read as before,
+and a marked value answers by its kind (spec 31486f20: an older IVG on an upgraded namespace is unsupported, so no 4.8.0
+client runs after the upgrade).
 
 1. The 4.8.0 wheel builds the namespace and writes label U (tests/e2e/helpers/legacy_480.py): one node per value,
    each linked from an anchor. Four strings share their bytes with another kind there ('[1, 2]' with the list,
@@ -12,13 +11,13 @@ WHEEL_480) and to this checkout alike.
 3. This checkout upgrades the namespace (initialize_schema) and writes label M with create_node: the same values, the
    four strings marked "S" (Graph.KG.TypedStore.SetProp, the marker a typed writer sets), and a float stored as its
    text with the marker "F" (as the typed ledger stores one).
-4. The 4.8.0 wheel runs the shapes again on U, and on M; this checkout runs them on M.
+4. This checkout runs the shapes on U and on M.
 
-The oracles: on U, 4.8.0's own answers before the upgrade. On M, a value without a marker answers as 4.8.0 answers
-the same bytes on U, and a marked value is the value written. Orders are checked against openCypher's order of kinds
-(map, list, string, boolean, number, null) over what each node holds; 4.8.0's executor files a stored '' with the
-nulls (ORDER BY reads it as Props.Get answers it, ""), which the oracle keeps for the 4.8.0 wheel's plans. This
-checkout's plans are typed, and its executor sorts '' with the strings.
+The oracles: a value 4.8.0 wrote (U, and M's unmarked values) answers as 4.8.0 answered it on U before the upgrade, a
+marked value is the value written, and a filter answers by openCypher's comparison of the value as it reads
+(tests/fixtures/cypher_compare.py). Orders are checked against openCypher's order of kinds (map, list, string, boolean,
+number, null) over what each node holds; this checkout's plans are typed, so its executor sorts a stored '' with the
+strings (4.8.0's filed it with the nulls).
 
     IVG_NS_IVG470TNX=IVG470N1 pytest tests/e2e/test_266_fr017_native_e2e.py
 """
@@ -61,12 +60,6 @@ U_IDS = [k for k in VALUES if k != "f"]
 MARKED = {k for k, (_v, m) in VALUES.items() if m}
 UNMARKED = [k for k in VALUES if k not in MARKED]
 TYPED = {"f": 0.25}  # a marked value's answer, when it is not the value written
-#: what the 4.8.0 wheel answers for a marked value where its own decoding differs from the value. The executor answers
-#: the marked string 'true' as "\x01Strue"; the wheel's SQL decoders, which it applies to a native answer too
-#: (bool_text_columns of its translation, after its typed decode), read the text 'true' as the boolean. That is the
-#: wheel's client code, which no server class changes: the executor groups, orders and filters the value as the string
-#: (one group of its own, a string's place in an order), and the 4.8.0 client prints that group's value as true.
-WHEEL_480 = {"strue": True}
 
 QUERIES = {
     "return": "MATCH (n:{L}) RETURN n.node_id AS id, n.p AS p",
@@ -81,9 +74,8 @@ QUERIES = {
     "hop_distinct": "MATCH (a:{A})-[:{R}]->(m) RETURN DISTINCT m.p AS p",
     "stage2": "MATCH (n:{L}) WITH n.p AS x, count(*) AS c RETURN x, c",
 }
-#: filters the native planner takes (string arguments): name -> (query, operator, argument). Without the plan key
-#: "typed" (the 4.8.0 wheel) the executor compares stored text as 4.8.0 does, a marked value included; this checkout
-#: sends "typed": 1 and compares by kind (Graph.KG.Cypher.TypedCmp, as CY_JCMP_T does).
+#: filters the native planner takes (string arguments): name -> (query, operator, argument). This checkout sends
+#: "typed": 1 and compares by kind (Graph.KG.Cypher.TypedCmp, as CY_JCMP_T does).
 FILTERS = {
     "filter_true": ("MATCH (n:{L}) WHERE n.p = 'true' RETURN n.node_id AS id", "=", "true"),
     "filter_list": ("MATCH (n:{L}) WHERE n.p = '[1, 2]' RETURN n.node_id AS id", "=", "[1, 2]"),
@@ -148,6 +140,18 @@ print(json.dumps(out))
 
 def _encode(v):
     return legacy_480.encode(v) if isinstance(v, (bool, int, float, str, list, tuple, dict, type(None))) else repr(v)
+
+
+def _decode(v):
+    """legacy_480.encode's form back to the value (the helper keeps its decoder in the child's source)."""
+    if isinstance(v, list):
+        return [_decode(x) for x in v]
+    if isinstance(v, dict):
+        if "$f" in v:
+            return float(v["$f"])
+        if "$m" in v:
+            return {k: _decode(x) for k, x in v["$m"].items()}
+    return v
 
 
 def tok(cell) -> str:
@@ -216,15 +220,10 @@ def world():
             markers = {k: str(nat.classMethodValue("Graph.KG.TypedStore", "GetProp", "", mid[k], "p") or "")
                        for k in VALUES}
             assert markers == {k: (m or "") for k, (_v, m) in VALUES.items()}, markers
-            here_classes = _exec_is_this_checkouts(nat)
-            assert here_classes, "this checkout's initialize_schema left 4.8.0's Graph.KG.Cypher.Exec in place"
-            after_u = _run_480(U, UA)
-            after_m = _run_480(M, MA)
-            # the 4.8.0 wheel reads with this checkout's executor (an upgraded namespace keeps the classes it got)
-            assert _exec_is_this_checkouts(nat), "the 4.8.0 wheel's runs redeployed its own Graph.KG.Cypher.Exec"
+            assert _exec_is_this_checkouts(nat), "this checkout's initialize_schema left 4.8.0's Exec in place"
+            here_u = _run_here(engine, U, UA)
             here_m = _run_here(engine, M, MA)
-            yield {"uid": uid, "mid": mid, "before": before, "after_u": after_u, "after_m": after_m,
-                   "here_m": here_m}
+            yield {"uid": uid, "mid": mid, "before": before, "here_u": here_u, "here_m": here_m}
         finally:
             conn.close()
     finally:
@@ -291,10 +290,8 @@ def _empty_rank(world, mode, name):
     return (5, 0) if last_is_empty else (2, "")
 
 
-def _typed_tok(k, side="here_m"):
-    """A marked node's answer: its value (TYPED), or to the 4.8.0 wheel what that wheel decodes it to (WHEEL_480)."""
-    if side == "after_m" and k in WHEEL_480:
-        return tok(legacy_480.encode(WHEEL_480[k]))
+def _typed_tok(k):
+    """A marked node's answer: its value (TYPED)."""
     return tok(legacy_480.encode(TYPED.get(k, VALUES[k][0])))
 
 
@@ -310,16 +307,31 @@ def _check_order(rows, ids, marked, desc, empty_rank, limit=None):
 
 @pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("name", sorted(QUERIES))
-def test_4_8_0s_native_answers_on_unmarked_values_survive_the_upgrade(world, name, mode):
+def test_values_written_before_the_upgrade_answer_as_before(world, name, mode):
     key = f"{mode}/{name}"
-    then, now = _answer(world["before"], key), _answer(world["after_u"], key)
+    then, now = _answer(world["before"], key), _answer(world["here_u"], key)
     if name in ID_ORDERED:
-        _check_order(now, world["uid"], set(), ID_ORDERED[name], _empty_rank(world, mode, name),
-                     3 if name in FULL else None)
+        _check_order(now, world["uid"], set(), ID_ORDERED[name], (2, ""), 3 if name in FULL else None)
+        then = _answer(world["before"], f"{mode}/{FULL.get(name, name)}")
+        assert {tok(r) for r in now} <= {tok(r) for r in then}, key
+        return
     if name == "hop_group_order":
         assert [tok(r) for r in now] == [tok(r) for r in then]
     else:
         assert Counter(tok(r) for r in now) == Counter(tok(r) for r in then)
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("name", GROUPED)
+def test_a_stored_empty_string_groups_under_the_empty_string(world, name, mode):
+    """openCypher: '' groups as ''. IRIS stores '' as $Char(0), so U's "empty" ('') and its unmarked "nul" ($Char(0))
+    are one stored value, and the compiled and interpreted plans both answer the group key ''. On M, "nul" is marked
+    a string and keeps its own group."""
+    key = f"{mode}/{name}"
+    u = {tok(r[0]): r[1] for r in _answer(world["here_u"], key)}
+    assert u.get(tok("")) == 2 and tok("\x00") not in u, (key, u)
+    m = {tok(r[0]): r[1] for r in _answer(world["here_m"], key)}
+    assert (m.get(tok("")), m.get(tok("\x00"))) == (1, 1), (key, m)
 
 
 def _u_groups(world, mode, name):
@@ -330,28 +342,25 @@ def _u_groups(world, mode, name):
     return rows
 
 
-@pytest.mark.parametrize("side", ["after_m", "here_m"], ids=["4.8.0 wheel", "this checkout"])
 @pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("name", sorted(QUERIES))
-def test_marked_values_answer_by_their_kind_and_unmarked_as_4_8_0(world, name, mode, side):
+def test_marked_values_answer_by_their_kind_and_unmarked_as_4_8_0(world, name, mode):
     key = f"{mode}/{name}"
-    rows = _answer(world[side], key)
+    rows = _answer(world["here_m"], key)
     if name in ("return", "hop_return") or name in ID_ORDERED:
         # by node: an unmarked one as 4.8.0 answers the same bytes on U in this shape, a marked one its value
         u = _by_id(_answer(world["before"], f"{mode}/{FULL.get(name, name)}"), world["uid"])
         want = {k: u[k] for k in UNMARKED}
-        want.update({k: _typed_tok(k, side) for k in MARKED})
+        want.update({k: _typed_tok(k) for k in MARKED})
         got = _by_id(rows, world["mid"])
         assert got == {k: want[k] for k in got}, key
         if name in ID_ORDERED:
             # this checkout's plans are typed: its executor sorts a stored '' with the strings, as CY_SORT_ID does
-            # and openCypher orders it; the 4.8.0 wheel's plans file it where 4.8.0 does
-            rank = (2, "") if side == "here_m" else _empty_rank(world, mode, name)
-            _check_order(rows, world["mid"], MARKED, ID_ORDERED[name], rank, 3 if name in FULL else None)
+            _check_order(rows, world["mid"], MARKED, ID_ORDERED[name], (2, ""), 3 if name in FULL else None)
         else:
             assert set(got) == set(VALUES)
         return
-    marked = [(_order_key(k, True, None), _typed_tok(k, side)) for k in sorted(MARKED)]
+    marked = [(_order_key(k, True, None), _typed_tok(k)) for k in sorted(MARKED)]
     if name in GROUPED:
         # U's groups once each (the value M's unmarked node holds), and one group per marked value
         u = _u_groups(world, mode, name)
@@ -376,19 +385,14 @@ def _ids(rows, ids):
 
 @pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("name", sorted(FILTERS))
-def test_4_8_0s_native_filters_survive_the_upgrade(world, name, mode):
+def test_a_filter_on_values_written_before_the_upgrade_compares_them_as_they_read(world, name, mode):
+    """A U node matches when openCypher's comparison of its value as it reads (4.8.0's RETURN of it before the
+    upgrade, which this checkout's reads keep) with the argument is true; 4.8.0's own filter compared the stored text."""
+    _q, op, arg = FILTERS[name]
     key = f"{mode}/{name}"
-    assert _ids(_answer(world["after_u"], key), world["uid"]) == _ids(_answer(world["before"], key), world["uid"])
-
-
-@pytest.mark.parametrize("mode", MODES)
-@pytest.mark.parametrize("name", sorted(FILTERS))
-def test_4_8_0s_native_filters_compare_a_marked_value_by_its_bytes(world, name, mode):
-    """The 4.8.0 wheel sends no "typed" key, so M's nodes, marked or not, match as U's nodes of the same bytes do
-    under 4.8.0 (each M node holds the bytes of the U node of its name). "f" has no U twin and is left out."""
-    key = f"{mode}/{name}"
-    got = [k for k in _ids(_answer(world["after_m"], key), world["mid"]) if k != "f"]
-    assert got == _ids(_answer(world["before"], key), world["uid"]), key
+    read = _by_id(_answer(world["before"], f"{mode}/return"), world["uid"])
+    want = sorted(k for k in U_IDS if cc.compare(op, _decode(json.loads(read[k])), arg) is True)
+    assert _ids(_answer(world["here_u"], key), world["uid"]) == want, key
 
 
 @pytest.mark.parametrize("mode", MODES)

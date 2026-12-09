@@ -96,8 +96,11 @@ read with SQL (`SELECT graph_id, s, "key", val ... WHERE %ID = ?`). A table rebu
 process that has already read it keeps the old slots until that process ends. `TypedPropWrite.SetValT` finds the
 row's natural key the same way.
 
-**Old names.** `CY_TYPED`, `CY_SORT_KEY` and every other existing function keep their 4.8.0 bodies (FR-026). A 4.8.0
-translator calling them answers as 4.8.0 does, and a 4.8.0 redeploy leaves the `_ID` and `_T` functions in place.
+**Old names.** `CY_SORT_KEY` and the other existing functions keep their 4.8.0 bodies (FR-026), with the exceptions
+`tests/unit/test_266_old_names_unchanged.py` lists in `CHANGED_IN_PLACE`, each with its reason (spec 31486f20: an
+older IVG on an upgraded namespace is unsupported). `CY_TYPED` is one: its `$DOUBLE` type test reads text up to 400
+characters, as `CY_TYPED_ID`, `CY_TYPED_T`, `CY_TYPED_AT` and the native `PushOut` do, because a `$DOUBLE` such as
+`1e300` spells about 310 digits. A 4.8.0 redeploy leaves the `_ID` and `_T` functions in place.
 
 ## Every reader has a twin or an exemption
 

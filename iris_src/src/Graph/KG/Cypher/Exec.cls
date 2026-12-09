@@ -1890,12 +1890,12 @@ ClassMethod Substring(pVal As %String, pFn As %List) As %String [ Private ]
 /// (CY_TYPED) answers 5.0: a $DOUBLE goes as CY_TYPED marks it, $Char(1) "D" and its text, and a string that begins
 /// with $Char(1) as $Char(1) "S" and itself (Typed reads it so); the engine decodes both (prop_values.decode_typed_text,
 /// the columns the SQL path reads through CY_TYPED). A value Typed read with its marker is pushed as CY_TYPED_T marks it
-/// (spec 266). Anything else is pushed untyped, as before. A value of 40 characters or more is a
-/// string (CY_TYPED's $ListBuild guard). Only rows written out use it: group keys and the second stage's rows compare
+/// (spec 266). Anything else is pushed untyped, as before. A value of 400 characters or more is a
+/// string (CY_TYPED's $ListBuild guard: a $DOUBLE's text runs to 310). Only rows written out use it: group keys and the second stage's rows compare
 /// the values themselves.
 ClassMethod PushOut(pRow As %Library.DynamicArray, pVal As %String) [ Private ]
 {
-	If $Length(pVal) < 40 {
+	If $Length(pVal) < 400 {
 		Set tT = $ASCII($ListBuild(pVal), 2)
 		If (tT = 8) || (tT = 9) {
 			Do pRow.%Push($Char(1)_"D"_pVal, "string")

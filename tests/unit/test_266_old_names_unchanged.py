@@ -86,7 +86,17 @@ EXEMPT_CLASSES = {
 }
 
 
+#: 4.8.0 names changed in place (spec 31486f20: an older IVG on an upgraded namespace is unsupported, so a fix may
+#: change an old name's body instead of adding a twin). Each entry says why.
+CHANGED_IN_PLACE = {
+    "sql:CY_TYPED": "a $DOUBLE's text runs to about 310 characters; the 40-character guard read a direct 1e300 as a "
+                    "string (the type test reads up to 400)",
+}
+
+
 def _exempt(name: str) -> bool:
+    if name in CHANGED_IN_PLACE:
+        return True
     return name.startswith("method:") and name[len("method:"):].rsplit(".", 1)[0] in EXEMPT_CLASSES
 
 
@@ -105,6 +115,12 @@ def test_every_480_name_keeps_its_body():
     )
 
 
+def test_names_changed_in_place_are_4_8_0_names_whose_body_did_change():
+    for name in CHANGED_IN_PLACE:
+        assert name in AT_480, name
+        assert CURRENT.get(name) not in (None, AT_480[name]), f"{name} is unchanged; drop it from CHANGED_IN_PLACE"
+
+
 def test_release_490_changes_before_266_are_listed_with_their_text():
     # each name release-4.9.0 changed is a 4.8.0 name, and its 4.9.0 text is recorded (no blanket exemption)
     assert set(BEFORE_266) <= set(AT_480)
@@ -112,7 +128,7 @@ def test_release_490_changes_before_266_are_listed_with_their_text():
 
 
 def test_the_exemption_is_exactly_the_two_native_executor_classes():
-    exempted = {n[len("method:"):].rsplit(".", 1)[0] for n in AT_480 if _exempt(n)}
+    exempted = {n[len("method:"):].rsplit(".", 1)[0] for n in AT_480 if _exempt(n) and n not in CHANGED_IN_PLACE}
     assert exempted == set(EXEMPT_CLASSES)
     assert all("Clarifications 2026-12-09" in why for why in EXEMPT_CLASSES.values())
 
