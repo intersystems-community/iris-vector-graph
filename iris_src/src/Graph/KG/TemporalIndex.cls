@@ -144,6 +144,8 @@ ClassMethod WriteStores(pGKey, pTs As %Integer, pS As %String, pP As %String, pO
 /// has no point or exponent (1.0 is stored 1, 1e20 100000000000000000000, -0.0 0), "B" a boolean (stored 1 or 0), "L"
 /// and "M" a list or map (stored as its JSON text). A null is no attribute. Any marker of an earlier value at the key
 /// goes first. The value comes from %Get, not the iterator: given the type, %GetNext answers a number's JSON text.
+/// ^IVG.EdgePropType is derived from ^KG("edgeprop") and is not in Graph.KG.GraphStores' inventory: every
+/// TemporalIndex kill of an edge's attributes (update, delete, erase, purge) kills its markers with them.
 ClassMethod PutEdgeProp(pGKey, pTs, pS, pP, pO, pKey As %String, pAttrs As %DynamicObject, pType As %String) [ Private ]
 {
 	Kill ^IVG.EdgePropType(pGKey, pTs, pS, pP, pO, pKey)
