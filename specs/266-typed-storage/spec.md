@@ -31,6 +31,10 @@ it ships in 4.9.0.
   unchanged, and typing them in place changes three stored forms 4.8.0 reads. What does 4.9.0 do with them? → A: They
   keep 4.8.0's typing in 4.9.0, documented in KNOWN_ISSUES and the UPGRADE notes; typing them moves to the release
   after (FR-002, Out of Scope).
+- Q: 5 of the 261 pinned ledger-bytes tests commit strings that spell numbers (`"1"`, `"2"`), which 4.9.0 records as
+  typed strings (contracts/ledger-format.md), so their records and exports change bytes. What happens to them? → A:
+  Repin those 5, each with the reason written beside it; the other 256 stay byte for byte, 4.8.0 chains still
+  verify, and the state-root oracle learns export version 3 (SC-007).
 
 ## Background
 
