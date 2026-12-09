@@ -2950,6 +2950,8 @@ class SchemaMixin:
                     GraphSchema.EKEY_TRIGGER, exc,
                 )
             typed_storage = self._install_typed_storage(cursor)
+            # spec 266 US1: the node writers mark what they write from now on (_typed_writes); the store asks again
+            self.__dict__["_typed_on"] = bool(typed_storage.get("on"))
             self._adjacency_indexed_cached = None
             self._native_executor_cached = None  # the deploy may just have brought Exec to PLAN_VERSION
             self._ekey_guard_cached = None  # spec 234's migration may just have added rdf_edges.ekey
@@ -2959,6 +2961,7 @@ class SchemaMixin:
             if store is not None:
                 if hasattr(store, "_arno_available"):
                     store._arno_available = None
+                vars(store).pop("_typed_on", None)
                 self._store_capabilities = store.capabilities()
                 arno_loaded = getattr(store, "_arno_available", None)
 
@@ -3678,12 +3681,17 @@ class SchemaMixin:
                 [reifier_id, edge_id],
             )
             if props:
+                from iris_vector_graph.typed_writes import val_params, val_sql
+
+                # spec 266: in a typed namespace each value marks itself as its row goes in (the default graph's)
+                typed = self._typed_writes()
                 for key, val in props.items():
                     cursor.execute(
                         f'INSERT INTO {self._t("rdf_props")} (s, "key", val) '
-                        f"SELECT ?, ?, ? WHERE NOT EXISTS "
+                        f"SELECT ?, ?, {val_sql(self._ivg_schema, typed)} WHERE NOT EXISTS "
                         f'(SELECT 1 FROM {self._t("rdf_props")} WHERE s = ? AND "key" = ?)',
-                        [reifier_id, key, prop_value(val), reifier_id, key],  # 4.6.4: a number as itself
+                        # 4.6.4: a number as itself
+                        [reifier_id, key, *val_params(typed, "", reifier_id, key, val, prop_value(val)), reifier_id, key],
                     )
             txn.commit()
             return reifier_id

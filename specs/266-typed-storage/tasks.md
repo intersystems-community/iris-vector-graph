@@ -232,6 +232,13 @@ n.b, n.c`, `properties(n)`, `ORDER BY n.p`, a filter, a relationship `RETURN r.p
 - [ ] T055 [US4] Typed replay, diff and export version 3 in `iris_vector_graph/ledger/replay.py`,
       `iris_vector_graph/ledger/diff_report.py`, `iris_vector_graph/ledger/export.py`,
       `iris_vector_graph/ledger/asof_scratch.py`; state root unchanged in `iris_vector_graph/ledger/state_root.py`
+- [ ] T055b [US4] Typed genesis (FR-019; found 2026-12-09): `ledger.enable()` on a namespace holding typed values
+      records each value's kind in the genesis revision, and adoption keeps it. New class
+      `iris_src/src/Graph/KG/TypedLedgerGenesis.cls` (typed `Capture` and `Adopt`) and a `TypedLedger.Enable` that
+      calls it; `import_graph_ndjson` reads ledger export version 3 (a typed `{type, value}` goes through the typed
+      writers). Tests first: as-of and reconstruct of a genesis revision answer a typed string `"2"` as a string, and
+      the spec 263 export, import, export round trip is byte-stable on a typed namespace (the fifth repinned case stays
+      a strict xfail until this lands)
 - [ ] T056 [US4] Phase gate: T047 unchanged and green; T048-T052 pass
 
 ## Phase 7: User Story 5 - Upgrade, status, and what an older IVG sees (P2)

@@ -132,6 +132,10 @@ ekey, overrides)`, `GetQual(...)`, `KillQual(...)`, `CheckDeployed()` (raises `<
 of existing classes and leaves unknown classes and functions in place. Existing names keep 4.8.0's
 behaviour (FR-026).
 
+`Graph.KG.Cypher.Exec` and `Graph.KG.Cypher.Gen` are the exception (spec Clarifications 2026-12-09): their value reads
+become typed in place, method signatures unchanged, and the static old-names test exempts them. The FR-017 tests that
+run the released 4.8.0 wheel's native queries against an upgraded namespace hold the exemption.
+
 ## Error
 
 A typed write when `CheckDeployed()` fails raises SQLCODE -400 with the text `ivg_typed_classes_not_deployed: run
