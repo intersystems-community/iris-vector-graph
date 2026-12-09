@@ -245,10 +245,12 @@ def test_i2_a_temporal_structural_row_carries_its_constant_and_no_marker(world, 
     u2.assert_row(w.conn, w.native, graph, a, REL, b, want, where="i2")
 
 
-#: i5, the attribute an edge's ^KG("edgeprop") holds for each case (T037): ``(ObjectScript value, marker)``. A number
-#: stays a number and a string a string, as 4.8.0 reads them; the marker ``$LB(kind, text)`` types a value whose 4.8.0
-#: reading is another kind (a float with an integral value, a boolean, a list or map stored as its JSON text).
-#: Storing null removes the attribute. NaN and the infinities reach the class as JSON, which cannot spell them.
+#: i5, the attribute a typed edge's ^KG("edgeprop") would hold for each case (T037): ``(ObjectScript value, marker)``.
+#: A number stays a number and a string a string, as 4.8.0 reads them; the marker ``$LB(kind, text)`` types a value
+#: whose 4.8.0 reading is another kind (a float with an integral value, a boolean, a list or map stored as its JSON
+#: text). Storing null removes the attribute. NaN and the infinities reach the class as JSON, which cannot spell them.
+#: T037 is deferred past 4.9.0 (spec 266 clarification 2026-12-08): these cells stay strict xfails, and
+#: test_a_temporal_attribute_reads_as_4_8_0_reads_it pins what 4.9.0 does instead.
 EDGEPROP_CASES = tuple(c for c in CASE_IDS if c not in ("float_nan", "float_inf", "float_ninf"))
 
 
@@ -291,6 +293,97 @@ def test_i5_a_temporal_attribute_keeps_its_kind(world, graph, case_id):
         else:  # an ObjectScript number: the marker, not the value, says integer or float
             assert not isinstance(got, str) and float(got) == float(stored_value), (got, stored_value)
     assert edgeprop_marker(w.native, gkey, ts, a, REL, b, "k") == marker
+
+
+#: The 4.8.0 child's half of the pin: it writes each case's twin edge with 4.8.0's create_edge_temporal, then reads
+#: both twins with 4.8.0's get_edge_attrs. A refusal is recorded as its class name, not raised.
+_PIN_480 = """
+from iris_vector_graph import IRISGraphEngine
+import iris
+conn = iris.connect("localhost", payload["port"], payload["ns"], "_SYSTEM", "SYS")
+eng = IRISGraphEngine(conn, embedding_dimension=768)
+graph, ts, rel = payload["graph"], payload["ts"], payload["rel"]
+out = {}
+for cid, e in payload["edges"].items():
+    try:
+        eng.create_edge_temporal(e["a480"], rel, e["b480"], timestamp=ts, attrs={"k": decode(e["value"])},
+                                 graph=graph)
+        error = None
+    except Exception as exc:
+        error = type(exc).__name__
+    out[cid] = {"error": error, **{"read" + side: json.dumps(eng.get_edge_attrs(ts, e["a" + side], rel, e["b" + side],
+                                                                            graph=graph))
+                                   for side in ("480", "490")}}
+conn.close()
+print(json.dumps(out))
+"""
+
+
+def _raw_edgeprop(native, gkey, ts, a, b):
+    """``(type, value)`` of the stored ^KG("edgeprop") attribute ``k``, None when it is not stored."""
+    if not int(native.isDefined("^KG", "edgeprop", gkey, ts, a, REL, b, "k") or 0):
+        return None
+    got = native.get("^KG", "edgeprop", gkey, ts, a, REL, b, "k")
+    return ("text", got) if isinstance(got, str) else ("number", float(got))
+
+
+@pytest.mark.parametrize("graph", [None, G], ids=["default", "named"])
+def test_a_temporal_attribute_reads_as_4_8_0_reads_it(world, graph):
+    """Spec 266 clarification 2026-12-08: temporal edge attributes keep 4.8.0's typing in 4.9.0 (T037 deferred).
+
+    Each case is written twice, by this checkout and by the released 4.8.0 wheel, and each edge is read by both. The
+    four reads, the stored ^KG("edgeprop") values and any refusal agree, and no attribute carries a marker. The
+    oracle is 4.8.0 itself, never this checkout's output.
+    """
+    from tests.e2e.helpers import legacy_480
+    from tests.e2e.helpers.typed_markers import edgeprop_marker
+
+    w = world.use(("pin480", graph))
+    ts = 1_700_000_000_000
+    edges, errors490 = {}, {}
+    for cid in EDGEPROP_CASES:
+        a480, b480 = w.ids("pin", _graph_id(graph), cid, "480")
+        a490, b490 = w.ids("pin", _graph_id(graph), cid, "490")
+        value = CASE_BY_ID[cid].value
+        try:
+            w.engine.create_edge_temporal(a490, REL, b490, timestamp=ts, attrs={"k": value}, graph=graph)
+            errors490[cid] = None
+        except Exception as exc:  # recorded: a refusal is compared with 4.8.0's, not hidden
+            errors490[cid] = type(exc).__name__
+        edges[cid] = {"a480": a480, "b480": b480, "a490": a490, "b490": b490, "value": legacy_480.encode(value)}
+    got480 = legacy_480._run(_PIN_480, {"ns": u2.NS, "port": u2.PORT, "graph": graph, "ts": ts, "rel": REL,
+                                        "edges": edges})
+    gkey = w.native.classMethodValue("Graph.KG.GraphKey", "ForIndex", graph or "")
+    wrong = []
+    for cid, e in edges.items():
+        old = got480[cid]
+        reads = {
+            "4.8.0 reads 4.8.0's": u2._tokens(old["read480"]),
+            "4.8.0 reads 4.9.0's": u2._tokens(old["read490"]),
+            "4.9.0 reads 4.8.0's": u2._tokens(json.dumps(
+                w.engine.get_edge_attrs(ts, e["a480"], REL, e["b480"], graph=graph))),
+            "4.9.0 reads 4.9.0's": u2._tokens(json.dumps(
+                w.engine.get_edge_attrs(ts, e["a490"], REL, e["b490"], graph=graph))),
+        }
+        oracle = reads["4.8.0 reads 4.8.0's"]
+        for who, read in reads.items():
+            if read != oracle:
+                wrong.append(f"{cid}: {who} {read!r}, 4.8.0 reads its own {oracle!r}")
+        if errors490[cid] != old["error"]:
+            wrong.append(f"{cid}: 4.9.0 refusal {errors490[cid]}, 4.8.0 refusal {old['error']}")
+        raw480 = _raw_edgeprop(w.native, gkey, ts, e["a480"], e["b480"])
+        raw490 = _raw_edgeprop(w.native, gkey, ts, e["a490"], e["b490"])
+        if raw490 != raw480:
+            wrong.append(f"{cid}: 4.9.0 stores {raw490!r}, 4.8.0 stores {raw480!r}")
+        for side in ("480", "490"):
+            marker = edgeprop_marker(w.native, gkey, ts, e["a" + side], REL, e["b" + side], "k")
+            if marker is not None:
+                wrong.append(f"{cid}: the {side} edge's attribute has marker {marker!r}")
+    assert not wrong, "\n".join(wrong)
+    # the reads are of real attributes: every value 4.8.0 accepted, null aside, is one it reads back
+    empty = [cid for cid in edges if CASE_BY_ID[cid].value is not None and got480[cid]["error"] is None
+             and got480[cid]["read480"] == "{}"]
+    assert not empty, empty
 
 
 # ----------------------------------------------------------------------------------- same text, other kind (FR-003)
