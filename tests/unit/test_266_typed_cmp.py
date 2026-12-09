@@ -43,9 +43,13 @@ def test_it_is_pure_objectscript_and_reads_no_global():
 
 def test_it_names_only_read_path_classes():
     named = set(re.findall(r"##class\(([%\w.]+)\)", _code(CMP)))
-    assert named <= {"Graph.KG.funcCYSORTKEY", "Graph.KG.funcCYDURATIONFIELD", "%Library.DynamicArray"}, named
+    assert named <= {"Graph.KG.Cypher.SortKey", "Graph.KG.funcCYDURATIONFIELD", "%Library.DynamicArray"}, named
     path = set(read_path_routines())
     assert {"CY_SORT_KEY", "CY_DURATION_FIELD", "CY_JCMP_T"} <= path
+    # Graph.KG.Cypher.SortKey is CY_SORT_KEY's body (test_257_sort_key_class.py): it reads no global either
+    sort_key = _code((SRC / "SortKey.cls").read_text())
+    assert "^" not in sort_key and "@" not in sort_key
+    assert set(re.findall(r"##class\(([%\w.]+)\)", sort_key)) <= {"%Library.DynamicArray"}
 
 
 def test_no_other_class_copies_the_comparison():
@@ -73,3 +77,11 @@ def test_the_executors_typed_sort_key_is_the_same_method():
     tkey = exec_cls[exec_cls.index("ClassMethod TKey("):]
     tkey = tkey[:tkey.index("\n}\n")]
     assert SORT_CALL + "pV, \"\")" in tkey and "SortKey).Key(" not in tkey, tkey
+
+
+def test_it_takes_the_sort_key_from_the_class_not_the_udfs_generated_class():
+    """Graph.KG.Cypher.SortKey.Key is CY_SORT_KEY's code (test_257_sort_key_class.py); through the UDF's generated class
+    one key costs 44.7 us against 1.8 us, and a typed ORDER BY computes one per row (SC-005, native_order_limit)."""
+    code = _code(CMP)
+    assert "funcCYSORTKEY" not in code
+    assert code.count("##class(Graph.KG.Cypher.SortKey).Key(") == 6

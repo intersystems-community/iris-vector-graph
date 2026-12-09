@@ -44,8 +44,8 @@ ClassMethod Cmp(pA As %String, pTA As %String, pB As %String, pTB As %String, pO
 		} ElseIf ka = "string" {
 			// a duration (unmarked duration text under tag "s", a temporal value's ISO text): equal to unmarked duration
 			// text with the same fields, unequal to any other string (marked S or JSON included), unordered
-			Set dx = ('sa) && ($Extract(##class(Graph.KG.funcCYSORTKEY).CYSORTKEY(x, "x")) = "k")
-			Set dy = ('sb) && ($Extract(##class(Graph.KG.funcCYSORTKEY).CYSORTKEY(y, "x")) = "k")
+			Set dx = ('sa) && ($Extract(##class(Graph.KG.Cypher.SortKey).Key(x, "x")) = "k")
+			Set dy = ('sb) && ($Extract(##class(Graph.KG.Cypher.SortKey).Key(y, "x")) = "k")
 			If (dx && (pTA = "s")) || (dy && (pTB = "s")) {
 				If dx && dy {
 					Set e = "T"
@@ -119,11 +119,11 @@ ClassMethod SortKey(pV As %String, pK As %String) As %String
 	Quit:pK="S" "l"_pV
 	Quit:pK="B" "m"_(pV = "true")
 	Quit:pK="M" "a"_pV
-	Quit:pK="L" ##class(Graph.KG.funcCYSORTKEY).CYSORTKEY(pV, "array")
-	Quit:pK="I" ##class(Graph.KG.funcCYSORTKEY).CYSORTKEY(pV, "number")
-	Quit:pK="F" ##class(Graph.KG.funcCYSORTKEY).CYSORTKEY($Select($ZConvert(pV, "L") [ "n": $Double(pV), 1: pV), "number")
+	Quit:pK="L" ##class(Graph.KG.Cypher.SortKey).Key(pV, "array")
+	Quit:pK="I" ##class(Graph.KG.Cypher.SortKey).Key(pV, "number")
+	Quit:pK="F" ##class(Graph.KG.Cypher.SortKey).Key($Select($ZConvert(pV, "L") [ "n": $Double(pV), 1: pV), "number")
 	Quit:(pK="v")&&($ASCII($ListBuild(pV), 2)<3)&&($IsValidNum(pV)||(pV="NaN")) "l"_pV
-	Quit ##class(Graph.KG.funcCYSORTKEY).CYSORTKEY(pV, "x")
+	Quit ##class(Graph.KG.Cypher.SortKey).Key(pV, "x")
 }
 
 /// The kind of operand pV under tag pT (null, number, boolean, string, array, object) and, in pX, its value: a
