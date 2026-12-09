@@ -132,9 +132,11 @@ writes have written to it.
 ## Validation (`verify()`, FR-016)
 
 - `marker_contradicts_value`: a marker kind the bytes cannot hold (`L` over text that is no JSON list, `I` over text
-  that is no number, `F` over text that is no number). Repair: kill the marker
-  (`engine.prune_type_markers(graph, dry_run=False)`).
+  that is no number, `F` over text that is neither a number nor `nan`, `inf` or `-inf`, the spellings a float's
+  non-finite values are stored as). Repair: kill the marker (`engine.prune_type_markers(graph, dry_run=False)`).
 - `marker_without_row`: a marker whose row is gone. Repair: kill it (the same call).
+- Each of the two is reported once per marker global that holds such markers: `store` is `^IVG.PropType` for node
+  markers and `^IVG.QualType` for relationship leaf markers, with that global's count.
 - `classes_not_typed`: `^IVG.Typed("fingerprint")` differs from the deployed classes. Repair: `initialize_schema()`.
 
 ## Ledger record (spec 213)
