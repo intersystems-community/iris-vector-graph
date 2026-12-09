@@ -346,8 +346,8 @@ def _fresh_setup(monkeypatch, grants_per_object=0):
 #: fake runs no class it loaded, so the install stops there; on a fresh namespace it goes on to three catalog reads,
 #: four trigger DDL and one more class call (tests/unit/test_266_typed_triggers.py counts its SQL). 578 with spec
 #: 266's 15 typed routines (the CY_*_T and CY_*_ID functions and Prop_SetT), one CREATE OR REPLACE each. 582 with
-#: spec 266's Graph.KG.TypedLedger, one more class loaded (four calls).
-FRESH_SETUP_ROUND_TRIPS = 582
+#: spec 266's Graph.KG.TypedLedger and 586 with Graph.KG.TypedLedgerRedact, one more class loaded each (four calls).
+FRESH_SETUP_ROUND_TRIPS = 586
 
 
 def test_a_fresh_setup_makes_a_fixed_number_of_round_trips(monkeypatch):

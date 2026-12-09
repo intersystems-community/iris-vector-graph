@@ -35,6 +35,9 @@ LEDGER_CLASS = "Graph.KG.Ledger"
 #: bodies (FR-026), so this class, new in 4.9.0, applies the typed ops (Graph.KG.TypedLedgerApply).
 TYPED_LEDGER_CLASS = "Graph.KG.TypedLedger"
 REDACT_CLASS = "Graph.KG.LedgerRedact"
+#: Spec 266: the redaction a namespace with typed storage on runs; its tombstones drop the type flags, and
+#: Graph.KG.LedgerRedact keeps its 4.8.0 body (FR-026).
+TYPED_REDACT_CLASS = "Graph.KG.TypedLedgerRedact"
 CHAIN_CLASS = "Graph.KG.LedgerChain"
 SHAPELOG_CLASS = "Graph.KG.LedgerShapeLog"
 CHAIN_PAGE = 200
@@ -860,6 +863,7 @@ class GraphLedger:
         content; the receipt's ``out_of_reach`` says so.
         """
         self._refuse_in_caller_transaction("ledger.redact()")
+        redact_cls = TYPED_REDACT_CLASS if _typed_on(self._iris()) else REDACT_CLASS
         resp = self._call_json(
             "Redact",
             "" if graph is None else str(graph),
@@ -869,7 +873,7 @@ class GraphLedger:
             int(batch_size),
             int(max_batches),
             self._schema(),
-            cls=REDACT_CLASS,
+            cls=redact_cls,
         )
         if not resp.get("ok", False):
             raise from_commit_error(resp)
@@ -1328,4 +1332,5 @@ __all__ = [
     "CHUNK_CHARS",
     "LEDGER_CLASS",
     "REDACT_CLASS",
+    "TYPED_REDACT_CLASS",
 ]
