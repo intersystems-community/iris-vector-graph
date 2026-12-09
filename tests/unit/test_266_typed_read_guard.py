@@ -76,3 +76,18 @@ def test_rel_filter_keeps_json_value(monkeypatch):
     on = _sql("MATCH (a:L)-[r:R]->(b) WHERE r.p = 1 RETURN a.id", True, monkeypatch)
     off = _sql("MATCH (a:L)-[r:R]->(b) WHERE r.p = 1 RETURN a.id", False, monkeypatch)
     assert on[on.index("WHERE"):] == off[off.index("WHERE"):]
+
+
+@pytest.mark.parametrize("shape", sorted(SHAPES))
+def test_an_as_of_translation_reads_as_off(shape, monkeypatch):
+    """Spec 266 T055: an as-of read's rows are the scratch tables' (spec 265), and the typed row readers read the live
+    rdf_props by %ID and the live markers, which are not the graph as of a revision. Its SQL is the off SQL over the
+    scratch tables: the readers type a value from the bytes the scratch row holds."""
+    monkeypatch.setattr(translator, "TYPED_READS", True)
+    with translator.data_schema("IVGASOF1"):
+        on = translator.translate_to_sql(parse_query(SHAPES[shape]), {})
+    monkeypatch.setattr(translator, "TYPED_READS", False)
+    with translator.data_schema("IVGASOF1"):
+        off = translator.translate_to_sql(parse_query(SHAPES[shape]), {})
+    assert on.sql == off.sql
+    assert "IVGASOF1.rdf_props" in on.sql or "IVGASOF1.rdf_edges" in on.sql

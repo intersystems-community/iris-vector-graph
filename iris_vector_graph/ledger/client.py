@@ -31,6 +31,9 @@ from .errors import (
 logger = logging.getLogger("iris_vector_graph.ledger")
 
 LEDGER_CLASS = "Graph.KG.Ledger"
+#: Spec 266: the entry a changeset commits at on a namespace with typed storage on. Graph.KG.Ledger keeps 4.8.0's
+#: bodies (FR-026), so this class, new in 4.9.0, applies the typed ops (Graph.KG.TypedLedgerApply).
+TYPED_LEDGER_CLASS = "Graph.KG.TypedLedger"
 REDACT_CLASS = "Graph.KG.LedgerRedact"
 CHAIN_CLASS = "Graph.KG.LedgerChain"
 SHAPELOG_CLASS = "Graph.KG.LedgerShapeLog"
@@ -261,6 +264,13 @@ _REJECTION_COLUMNS = (
 )
 
 
+def _typed_on(iris_obj) -> bool:
+    """Whether the namespace has typed storage on (spec 266, ``^IVG.Typed("on")``)."""
+    from iris_vector_graph.schema_name import TYPED_STATE
+
+    return str(iris_obj.get(TYPED_STATE, "on") or "") == "1"
+
+
 def _class_value(iris_obj, cls: str, method: str, *args):
     """``classMethodValue`` on a Native API object, or ``call`` on a host (iris_vector_graph.host)."""
     from iris_vector_graph.host import Host
@@ -396,7 +406,25 @@ class GraphLedger:
         the server, holding the head lock, refuses with ``shapes_registered`` when one has been registered since
         (spec 265 FR-030).
         """
-        payload = changeset.canonical_json()
+        iris_obj = self._iris() if via is None else via
+        try:
+            typed = kind != "adoption" and _typed_on(iris_obj)
+        except Exception as exc:
+            return _CommitWireResult(
+                ok=False, revision_id=None, replayed=False, stmt_ids={},
+                error_code="inconsistent", reason=str(exc),
+                raw_resp={"ok": False, "error": "inconsistent", "reason": str(exc)},
+            )
+        if typed or kind == "adoption":
+            payload = changeset.canonical_json()
+        else:
+            payload, refused = changeset.untyped_json()
+            if refused is not None:
+                resp = {"ok": False, "error": "failed_op", "op_index": refused[0], "reason": refused[1]}
+                return _CommitWireResult(
+                    ok=False, revision_id=None, replayed=False, stmt_ids={},
+                    error_code="failed_op", reason=refused[1], raw_resp=resp,
+                )
         meta = {
             "fingerprint": changeset.fingerprint(),
             "expected_head": changeset.expected_head,
@@ -408,13 +436,14 @@ class GraphLedger:
         if unshaped:
             meta["unshaped"] = True
         entry = "CommitAdoption" if kind == "adoption" else "Commit"
+        # an untyped namespace is called as 4.8.0 called it (Graph.KG.Ledger, _call's default class)
+        entry_kw = {"cls": TYPED_LEDGER_CLASS} if typed else {}
         try:
             if len(payload) <= CHUNK_CHARS:
-                raw = self._call(entry, payload, json.dumps(meta), via=via)
+                raw = self._call(entry, payload, json.dumps(meta), via=iris_obj, **entry_kw)
             else:
                 token = uuid.uuid4().hex
                 # the stage is process-private (^||IVG.LedgerStage): on the process that commits
-                iris_obj = self._iris() if via is None else via
                 idx = 0
                 for start in range(0, len(payload), CHUNK_CHARS):
                     idx += 1
@@ -422,7 +451,7 @@ class GraphLedger:
                         iris_obj, LEDGER_CLASS, "StageChunk", token, idx, payload[start : start + CHUNK_CHARS]
                     )
                 meta["staged"] = True
-                raw = self._call(entry, token, json.dumps(meta), via=via)
+                raw = self._call(entry, token, json.dumps(meta), via=iris_obj, **entry_kw)
         except Exception as exc:
             return _CommitWireResult(
                 ok=False, revision_id=None, replayed=False, stmt_ids={},
@@ -596,6 +625,7 @@ class GraphLedger:
         from .changeset import REVISION_ID_SENTINEL
 
         from iris_vector_graph._write_txn import WriteTxn
+        from iris_vector_graph.typed_kinds import _kind_of, node_marker, node_stored
 
         schema = self._schema()
         graph = DEFAULT_GRAPH
@@ -605,6 +635,7 @@ class GraphLedger:
         ptxn = WriteTxn(self._engine.conn, schema, cur)
         try:
             ptxn.begin()
+            typed = _typed_on(self._iris())
             for nid, props in pcp.items():
                 for k, v in props.items():
                     actual_v = revision_id if v == REVISION_ID_SENTINEL else v
@@ -613,10 +644,21 @@ class GraphLedger:
                         f'AND "key" = ?',
                         [graph, nid, k],
                     )
+                    marker = None
+                    if typed:
+                        # spec 266: bound as a 4.9.0 node writer binds it, its marker set beside the INSERT on the
+                        # same cursor, in the same transaction; a null is no row
+                        value_kind = _kind_of(actual_v)
+                        marker = node_marker(value_kind, actual_v)
+                        actual_v = node_stored(value_kind, actual_v)
+                        if actual_v is None:
+                            continue
                     cur.execute(
                         f'INSERT INTO {schema}.rdf_props (graph_id, s, "key", val) VALUES (?, ?, ?, ?)',
                         [graph, nid, k, actual_v],
                     )
+                    if marker:
+                        cur.execute(f"SELECT {schema}.CY_SET_PROP_T(?, ?, ?, ?)", [graph, nid, k, marker])
             ptxn.commit()
             return True, None
         except Exception as pcp_err:

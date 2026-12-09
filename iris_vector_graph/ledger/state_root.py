@@ -21,6 +21,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
+from .record_types import KINDS
+
 # --------------------------------------------------------------------------- #
 # the construction's constants (docs/ledger-state-root.md, "Hashes")
 # --------------------------------------------------------------------------- #
@@ -34,8 +36,9 @@ BUCKET_LEVELS = 4
 
 #: The export format this module reads (spec 263).
 EXPORT_FORMAT = "ivg-ledger-export"
-#: Version 2 is a file that carries items that could not be read (spec 265 FR-015); version 1 is every other file.
-EXPORT_VERSIONS = (1, 2)
+#: Version 2 is a file that carries items that could not be read (spec 265 FR-015); version 3 one that carries typed
+#: values (spec 266), with or without such items; version 1 is every other file.
+EXPORT_VERSIONS = (1, 2, 3)
 
 
 class _Unreadable:
@@ -367,8 +370,9 @@ def state_root_from_export(path: str) -> str:
     The header line is optional (4.7.x files have none) and a ``stmt_id`` on a ``rel`` line is ignored. A header of
     another format or a version this module does not know is refused, as the importer refuses it (263 FR-006). Version 2
     marks an item that could not be read as ``{"unreadable":true}`` where its value would be (a property or qualifier
-    value, a label set), or ``"unreadable":true`` on a node or ``rel`` line; a file that is not version 2 has no
-    markers, and a marker in it is refused.
+    value, a label set), or ``"unreadable":true`` on a node or ``rel`` line; a file that is not version 2 or 3 has no
+    markers, and a marker in it is refused. Version 3 (spec 266) may also write a value as ``{"type", "value"}``,
+    read here as its text: the root hashes text only (rule L2).
     """
     nodes: Dict[str, Any] = {}
     rels: Dict[RelKey, Any] = {}
@@ -426,6 +430,10 @@ def state_root_from_export(path: str) -> str:
     return state_root_hex(nodes, rels)
 
 
+#: The export versions that may mark an item that could not be read (spec 265; 266's version 3 too).
+_MARKED_VERSIONS = (2, 3)
+
+
 def _is_marker(v: Any) -> bool:
     return isinstance(v, dict) and list(v) == ["unreadable"] and v["unreadable"] is True
 
@@ -434,8 +442,8 @@ def _marked(line: Dict[str, Any], version: Any, where: str) -> bool:
     """Whether a node or rel line is itself an unreadable item (``"unreadable":true``)."""
     if "unreadable" not in line:
         return False
-    if version != 2:
-        raise ValueError(f"{where}: an unreadable marker in a file that is not export version 2")
+    if version not in _MARKED_VERSIONS:
+        raise ValueError(f"{where}: an unreadable marker in a file that is not export version 2 or 3")
     if line["unreadable"] is not True:
         raise ValueError(f"{where}: 'unreadable' must be true, got {line['unreadable']!r}")
     return True
@@ -443,8 +451,8 @@ def _marked(line: Dict[str, Any], version: Any, where: str) -> bool:
 
 def _labels_of(v: Any, version: Any, where: str) -> Any:
     if _is_marker(v):
-        if version != 2:
-            raise ValueError(f"{where}: an unreadable marker in a file that is not export version 2")
+        if version not in _MARKED_VERSIONS:
+            raise ValueError(f"{where}: an unreadable marker in a file that is not export version 2 or 3")
         return UNREADABLE
     if v is not None and not isinstance(v, list):
         raise ValueError(f"{where}: labels must be a list or the unreadable marker, got {v!r}")
@@ -453,11 +461,14 @@ def _labels_of(v: Any, version: Any, where: str) -> Any:
 
 def _value(v: Any, version: Any, where: str) -> Any:
     if isinstance(v, dict):
-        if version == 2 and _is_marker(v):
+        if version in _MARKED_VERSIONS and _is_marker(v):
             return UNREADABLE
-        if version != 2 and "unreadable" in v:
-            raise ValueError(f"{where}: an unreadable marker in a file that is not export version 2")
-        raise ValueError(f"{where}: a value must be a string or the unreadable marker, got {v!r}")
+        if version not in _MARKED_VERSIONS and "unreadable" in v:
+            raise ValueError(f"{where}: an unreadable marker in a file that is not export version 2 or 3")
+        if version == 3 and set(v) == {"type", "value"} and isinstance(v["value"], str) and v["type"] in KINDS:
+            return v["value"]  # spec 266: a typed value; the root hashes its text (rule L2)
+        raise ValueError(f"{where}: a value must be a string, a typed value (version 3) or the unreadable marker, "
+                         f"got {v!r}")
     return _text(v)
 
 

@@ -46,7 +46,7 @@ def classify(entry: DiffEntry) -> Optional[str]:
     the item is the same at both ends (a value kept, absent both times, or unreadable both times).
     """
     before, after = entry.before, entry.after
-    if before == after:
+    if not entry.changes():
         return None
     if after is UNREADABLE:
         return "unreadable"

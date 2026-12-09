@@ -356,7 +356,8 @@ def test_an_export_file_with_a_header_and_without_stmt_id_reads_the_same(tmp_pat
 
 def test_an_export_of_a_format_version_it_does_not_know_is_refused(tmp_path):
     path = tmp_path / "g.ndjson"
-    path.write_text(json.dumps({"format": "ivg-ledger-export", "type": "header", "version": 3}) + "\n", encoding="utf-8")
+    # version 3 is spec 266's typed export; 4 is a version no release has written
+    path.write_text(json.dumps({"format": "ivg-ledger-export", "type": "header", "version": 4}) + "\n", encoding="utf-8")
     with pytest.raises(ValueError, match="version"):
         SR.state_root_from_export(str(path))
 

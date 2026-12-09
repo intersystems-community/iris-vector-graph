@@ -17,7 +17,10 @@ import json
 import re
 from typing import Any, Dict, List, Tuple
 
+from iris_vector_graph.typed_kinds import node_stored
+
 from .errors import AsOfUnsupportedError
+from .record_types import REL_FLOAT_LEAVES, kind_of, value_of
 from .state_root import UNREADABLE
 
 #: The scratch schema. Its tables are created once per namespace.
@@ -67,12 +70,32 @@ def _graph(g) -> str:
     return "" if g is None else str(g)
 
 
+def _node_value(val: Any) -> Tuple[Any, str]:
+    """``(val, val_key)`` of a node value's row. A value with a recorded kind (spec 266) is stored as the typed node
+    writer binds it (typed_kinds.node_stored: an integer an IRIS integer, a float a ``$DOUBLE``), so the readers type
+    it as they type the live row; an untyped one is its text, as 4.8.0 stored it."""
+    if val is UNREADABLE:
+        return MARKER, MARKER[:128]
+    kind = kind_of(val)
+    if kind is None:
+        v = "" if val is None else str(val)
+        return v, v[:128]
+    stored = node_stored(kind, value_of(str(val), kind))
+    return stored, (stored if isinstance(stored, str) else str(val))[:128]
+
+
 def _qualifier_value(text: Any) -> Any:
-    """A qualifier's text as the JSON value it names. The ledger holds a qualifier as text (a number and the string of
-    its digits are one state), so the type is read from the text: ``true`` and ``false``, a JSON number, a JSON object
-    or array; anything else is a string."""
+    """A qualifier's text as the JSON value it names. A value with a recorded kind (spec 266) is the leaf the typed
+    relationship writer stores (a string of digits stays a string; NaN and the infinities are the words). The ledger
+    holds an untyped (4.8.0) qualifier as text (a number and the string of its digits are one state), so its type is
+    read from the text: ``true`` and ``false``, a JSON number, a JSON object or array; anything else is a string."""
     if text is UNREADABLE:
         return MARKER
+    kind = kind_of(text)
+    if kind is not None:
+        if kind == "float" and str(text) in REL_FLOAT_LEAVES:
+            return REL_FLOAT_LEAVES[str(text)]
+        return value_of(str(text), kind)
     t = str(text)
     if t in ("true", "false"):
         return t == "true"
@@ -111,8 +134,7 @@ def state_rows(state) -> Dict[str, List[Tuple]]:
         if ns.labels_unreadable:
             labels.append((graph, nid, MARKER))
         for key, val in sorted(ns.props.items()):
-            v = MARKER if val is UNREADABLE else ("" if val is None else str(val))
-            props.append((graph, nid, key, v, v[:128]))
+            props.append((graph, nid, key, *_node_value(val)))
 
     for nid, ns in state.nodes.items():
         add_node("", nid, ns)

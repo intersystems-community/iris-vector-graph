@@ -67,6 +67,11 @@ class FakeServer:
         }
         self.verify_adopt_calls = 0
 
+    def get(self, name, *subs):
+        """A namespace without typed storage (spec 266): commits go to Graph.KG.Ledger.Commit, untyped."""
+        assert (name, subs) == ("^IVG.Typed", ("on",)), (name, subs)
+        return ""
+
     def classMethodValue(self, cls, method, *args):
         self.calls.append((cls, method, args))
         if cls == "%SYSTEM.OBJ" and method == "Exists":
@@ -134,7 +139,7 @@ class TestTransport:
         srv = FakeServer()
         led = CL.GraphLedger(_engine(srv))
         cs = _cs(n_ops=CL.CHUNK_CHARS // 40 + 10)  # comfortably > 1 chunk
-        payload = cs.canonical_json()
+        payload, _ = cs.untyped_json()  # FakeServer is a namespace without typed storage
         assert len(payload) > CL.CHUNK_CHARS
         led.commit(cs)
         stages = [c for c in srv.calls if c[1] == "StageChunk"]

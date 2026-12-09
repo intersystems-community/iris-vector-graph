@@ -57,6 +57,13 @@ _unwind_by_index: contextvars.ContextVar = contextvars.ContextVar("ivg_unwind_by
 #: SC-005 benchmark (scripts/bench/typed_read_spike.py) turns it on and off.
 TYPED_READS: bool = os.environ.get("IVG_TYPED_READS", "") == "1"
 
+
+def _typed_reads() -> bool:
+    """TYPED_READS for the translation in progress. Off for an as-of read (spec 265): the typed row readers read the live
+    rdf_props by %ID and the live markers, and an as-of read's rows are the scratch tables', so it reads as off and the
+    readers type each value from the bytes its scratch row holds."""
+    return TYPED_READS and _translation_data_schema.get() is None
+
 _PROP_VAL_COL = re.compile(r"^%EXACT\((p\d+)\.val\)$|^(p\d+)\.val$")
 
 
@@ -68,7 +75,7 @@ def _typed_prop_alias(sql: str) -> Optional[str]:
 
 def _typed_return_sql(sql: str) -> str:
     """A RETURN column of a stored node value, `CY_TYPED(sql)`, or under TYPED_READS `CY_TYPED_ID` of its row."""
-    alias = _typed_prop_alias(sql) if TYPED_READS else None
+    alias = _typed_prop_alias(sql) if _typed_reads() else None
     if alias is None:
         return f"{_fn('CY_TYPED')}({sql})"
     return f"{_fn('CY_TYPED_ID')}({alias}.%ID)"
@@ -76,7 +83,7 @@ def _typed_return_sql(sql: str) -> str:
 
 def _typed_sort_key(expr: str) -> Optional[str]:
     """Under TYPED_READS, the typed sort key of a stored node value `expr` (CY_SORT_ID of its row); None otherwise."""
-    alias = _typed_prop_alias(expr) if TYPED_READS else None
+    alias = _typed_prop_alias(expr) if _typed_reads() else None
     if alias is None:
         return None
     return f"%EXACT({_fn('CY_SORT_ID')}({alias}.%ID))"
@@ -96,7 +103,7 @@ def _typed_rel_prop_sql(alias: str, key: str, plain: str) -> str:
 
 def _typed_props_map(sql: str) -> str:
     """Under TYPED_READS, every CY_PROPS_MAP call of a translated statement as CY_PROPS_MAP_T (same arguments)."""
-    if not TYPED_READS or not isinstance(sql, str):
+    if not _typed_reads() or not isinstance(sql, str):
         return sql
     return sql.replace(f"{_fn('CY_PROPS_MAP')}(", f"{_fn('CY_PROPS_MAP_T')}(")
 
@@ -7723,7 +7730,7 @@ def translate_to_sql(
                 result.sql = _prune_vlp_columns(result.sql)
             elif isinstance(result.sql, list):
                 result.sql = [_prune_vlp_columns(s) if isinstance(s, str) else s for s in result.sql]
-        if TYPED_READS:
+        if _typed_reads():
             result.sql = (_typed_props_map(result.sql) if isinstance(result.sql, str)
                           else [_typed_props_map(s) for s in result.sql] if isinstance(result.sql, list) else result.sql)
         return result
@@ -25034,7 +25041,7 @@ def _expr_propref_edge_alias(expr, context, alias):
     if is_edgescan:
         return "NULL"
     read = f"{_rel_prop_fn(context)}({alias}.qualifiers, '$.{_jsonpath_key(expr.property_name)}')"
-    if TYPED_READS and _rel_prop_fn(context) == _fn("CY_REL_PROP") and getattr(context, "_typed_rel_prop", False):
+    if _typed_reads() and _rel_prop_fn(context) == _fn("CY_REL_PROP") and getattr(context, "_typed_rel_prop", False):
         read = _typed_rel_prop_sql(alias, expr.property_name, read)
     return f"CASE WHEN {alias}.qualifiers IS NULL THEN NULL ELSE {read} END"
 

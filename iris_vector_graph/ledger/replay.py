@@ -16,6 +16,7 @@ from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Set,
 
 from .append_only import RedactionAccount
 from .errors import LedgerVerificationReadError, ReconstructionTooLargeError
+from .record_types import REL_FLOAT_LEAVES, kind_of, record_kinds, typed
 from . import state_root as _state_root
 from .state_root import UNREADABLE, _Unreadable
 
@@ -63,6 +64,21 @@ class MutationRecord:
     @property
     def redacted(self) -> bool:
         return self.op == REDACTED_OP
+
+    @property
+    def prior_kind(self) -> Optional[str]:
+        """Spec 266: the kind of the prior value a typed (version 2) record carries in its flags; None untyped."""
+        return record_kinds(self.flags)[0]
+
+    @property
+    def new_kind(self) -> Optional[str]:
+        """Spec 266: the kind of the new value a typed record carries; None for a version 1 record."""
+        return record_kinds(self.flags)[1]
+
+    @property
+    def version(self) -> int:
+        """2 for a record with type flags (``rv=2``), 1 for every other (4.8.0's canonical bytes)."""
+        return record_kinds(self.flags)[2]
 
     @property
     def is_unreadable_mark(self) -> bool:
@@ -390,7 +406,7 @@ class GraphState:
                     if not node.labels_unreadable:
                         node.labels.discard(r.attr)
                 elif op == "set_prop":
-                    node.props[r.attr] = r.new if r.new is not None else ""
+                    node.props[r.attr] = typed(r.new, r.new_kind) if r.new is not None else ""
                 elif op == "remove_prop":
                     node.props.pop(r.attr, None)
                 if node.implicit and not node.labels and not node.props:
@@ -425,7 +441,7 @@ class GraphState:
             if st is None:
                 return
             if op == "set_qual":
-                st.quals[r.attr] = r.new if r.new is not None else ""
+                st.quals[r.attr] = typed(r.new, r.new_kind) if r.new is not None else ""
             elif op == "remove_qual":
                 st.quals.pop(r.attr, None)
 
@@ -673,6 +689,20 @@ class DiffEntry:
         return DiffEntry(self.entity_kind, self.entity_id, self.attr, self.after, self.before, self.graph)
 
     @property
+    def before_kind(self) -> Optional[str]:
+        """Spec 266: the kind the record of the ``before`` value carried; None for an untyped value or none."""
+        return kind_of(self.before)
+
+    @property
+    def after_kind(self) -> Optional[str]:
+        """Spec 266: the kind the record of the ``after`` value carried; None for an untyped value or none."""
+        return kind_of(self.after)
+
+    def changes(self) -> bool:
+        """Whether the two sides differ: in text, or (spec 266) in the kind their records carry."""
+        return self.before != self.after or self.before_kind != self.after_kind
+
+    @property
     def rel_info(self) -> Optional[Dict[str, Any]]:
         """For relationship diff entries, return the parsed (s, p, o, graph) tuple.
 
@@ -707,6 +737,11 @@ class DiffEntry:
         }
         if self.graph is not None:
             wire["graph"] = self.graph
+        # spec 266: a side's kind, only when its record carried one, so an untyped diff's wire is 4.8.0's
+        if self.before_kind is not None:
+            wire["before_kind"] = self.before_kind
+        if self.after_kind is not None:
+            wire["after_kind"] = self.after_kind
         return wire
 
 
@@ -866,8 +901,8 @@ def compute_diff(records: Iterable[MutationRecord]) -> Diff:
             if r.prior_unreadable and lc.existed_before:
                 lc.attrs_before[ak] = UNREADABLE
             else:
-                lc.attrs_before[ak] = r.prior if lc.existed_before else None
-        lc.attrs_after[ak] = UNREADABLE if r.is_unreadable_mark else r.new
+                lc.attrs_before[ak] = typed(r.prior, r.prior_kind) if lc.existed_before else None
+        lc.attrs_after[ak] = UNREADABLE if r.is_unreadable_mark else typed(r.new, r.new_kind)
 
     # flush live lifecycles
     for (kind, eid, graph), lc in live.items():
@@ -887,9 +922,9 @@ def compute_diff(records: Iterable[MutationRecord]) -> Diff:
                     entries.append(DiffEntry(kind, eid, ak, None, after, graph))
         else:
             for ak, after in lc.attrs_after.items():
-                before = lc.attrs_before.get(ak)
-                if before != after:
-                    entries.append(DiffEntry(kind, eid, ak, before, after, graph))
+                entry = DiffEntry(kind, eid, ak, lc.attrs_before.get(ak), after, graph)
+                if entry.changes():
+                    entries.append(entry)
     entries.sort(key=_sort_key)
     return Diff(entries, redacted)
 
@@ -1030,6 +1065,9 @@ def _json_equal(a: Any, b: Any) -> bool:
 def _qual_same(ledger: Optional[str], table: Optional[str]) -> bool:
     """Whether the ledger's qualifier text and the tables' name the same value."""
     if ledger == table:
+        return True
+    # spec 266: a relationship float NaN or infinity is stored as the JSON string "NAN", "INF" or "-INF"
+    if kind_of(ledger) == "float" and table == REL_FLOAT_LEAVES.get(str(ledger)):
         return True
     if ledger is None or not isinstance(table, _TableValue):
         return False
