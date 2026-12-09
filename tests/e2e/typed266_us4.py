@@ -34,9 +34,9 @@ WHY = {
     "T054": "spec 266 T054: TypedLedgerApply writes typed values, records their kinds and skips only same-kind no-ops",
     "T055": "spec 266 T055: replay, diff and export carry the recorded kinds",
     # what still fails after T053-T055, for a reason outside this branch
-    "L-asof-decode": "the as-of SQL answers the scratch row's marked text ($Char(1) S, CY_TYPED_AT / CY_RPROP_AT), and "
-                     "this branch's result decoding reads a node's 'true' as the boolean and leaves a relationship's "
-                     "mark on; the US1 readers' result decoding (266-typed-storage ad0583e5) reads it as the string",
+    "L-asof-nonfinite": "an as-of read of a relationship NaN or infinity answers CY_RPROP_AT's marked text "
+                        "('\\x01DNAN', '\\x01DINF'): the column is a relationship text column, whose decoding reads "
+                        "a marked string and no marked float (measured 2026-12-09)",
     "L-asof-neg0": "an as-of read of a relationship -0.0 answers 0.0 (measured 2026-12-09); IRIS JSON keeps the text "
                    "-0.0 and CY_RPROP_AT answers it, so the sign is lost after the SQL (not found yet)",
 }

@@ -115,9 +115,6 @@ def _scratch_rows(w):
 # --------------------------------------------------------------------------- #
 
 
-@pytest.mark.xfail(strict=True, reason="spec 266: the as-of SQL answers the marked text of a string qualifier "
-                   "('\\x01S1', CY_RPROP_AT), which the US1 readers' result decoding (266-typed-storage ad0583e5) reads "
-                   "as the string; this branch's leaves the mark on")
 def test_1_the_same_statements_as_of_three_revisions_and_the_head_give_the_hand_worked_answers(w):
     _, ra, rb, rc = _history(w)
     before = w.tables()

@@ -135,7 +135,7 @@ def test_a_reconstruct_of_the_genesis_answers_each_value_with_its_kind(genesis):
 
 
 @pytest.mark.parametrize("value", [
-    "2", 2, pytest.param("true", marks=pytest.mark.xfail(strict=True, reason=u4.WHY["L-asof-decode"])), True, 0.5,
+    "2", 2, "true", True, 0.5,
 ], ids=["str 2", "int 2", "str true", "true", "0.5"])
 def test_an_as_of_read_of_the_genesis_answers_the_value_with_its_kind(world, value):
     w = world
