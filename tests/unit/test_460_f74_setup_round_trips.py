@@ -353,9 +353,10 @@ def _fresh_setup(monkeypatch, grants_per_object=0):
 #: 590 with spec 266 US1's routine CY_MARK_PROP_T and the class Graph.KG.TypedNodeWrite at four round trips.
 #: 604 with spec 266 US4's Graph.KG.TypedLedger and Graph.KG.TypedLedgerRedact (four calls each), its as-of readers
 #: CY_TYPED_AT and CY_RPROP_AT (one CREATE OR REPLACE each) and Graph.KG.TypedLedgerGenesis (four calls).
-#: 608 with US3's class Graph.KG.Cypher.TypedCmp (typed comparison and sort key, which CY_JCMP_T, CY_SORT_T and
-#: the native executor call).
-FRESH_SETUP_ROUND_TRIPS = 608
+#: 612 with US3's class Graph.KG.Cypher.TypedCmp (typed comparison and sort key, which CY_JCMP_T, CY_SORT_T and
+#: the native executor call) and US5's Graph.KG.TypedAdmin (status, verify and the marker repair); each class is four
+#: calls, and setup asks neither anything.
+FRESH_SETUP_ROUND_TRIPS = 612
 
 
 def test_a_fresh_setup_makes_a_fixed_number_of_round_trips(monkeypatch):

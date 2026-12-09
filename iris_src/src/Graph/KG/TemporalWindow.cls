@@ -257,7 +257,7 @@ ClassMethod RangeSafe(pPrefix As %String) As %Boolean [ Private ]
 	Quit $Translate(pPrefix, "0123456789-.") '= ""
 }
 
-/// One row's JSON. pAttrs adds "a", the edge's attributes as GetEdgeAttrs builds them ({} when it has none).
+/// One row's JSON. pAttrs adds "a", the edge's attributes as GetEdgeAttrs answers them ({} when it has none).
 /// $ZConvert(, "O", "JSON") escapes exactly what TemporalIndex.jsonEsc escapes (checked on 2026.3, including
 /// control characters, quotes, backslashes and non-ASCII text) at a fraction of its cost, which was most of a row's.
 ClassMethod Row(pG, pTs, pS As %String, pP As %String, pO As %String, pW, pAttrs As %Boolean) As %String [ Private ]
@@ -265,25 +265,8 @@ ClassMethod Row(pG, pTs, pS As %String, pP As %String, pO As %String, pW, pAttrs
 	Set tRow = "{""s"":"""_$ZConvert(pS, "O", "JSON")_""",""p"":"""_$ZConvert(pP, "O", "JSON")
 	Set tRow = tRow_""",""o"":"""_$ZConvert(pO, "O", "JSON")_""",""ts"":"_pTs_",""w"":"_##class(Graph.KG.TemporalIndex).jsonNum(pW)
 	If pAttrs {
-		// The object GetEdgeAttrs builds, without building one (a %DynamicObject per row was half a row's cost).
-		// %Set with no type makes an ObjectScript number a JSON number and anything else a string, and a value
-		// read back from a global keeps the type it was set with; $ListBuild encodes that type, so a value is a
-		// number exactly when it encodes as its own numeric form. "237" written as a string stays "237".
-		// A string whose numeric prefix is out of range ("5e4797cc...", a hash) throws <MAXNUMBER> at +tV; no
-		// stored number can, so that value is a string.
-		Set tA = "", tK = ""
-		For {
-			Set tK = $Order(^KG("edgeprop", pG, pTs, pS, pP, pO, tK), 1, tV)
-			Quit:tK=""
-			Try { Set tIsNum = ($ListBuild(tV) = $ListBuild(+tV)) } Catch { Set tIsNum = 0 }
-			If tIsNum {
-				Set tV = ##class(Graph.KG.TemporalIndex).jsonNum(tV)
-			} Else {
-				Set tV = """"_$ZConvert(tV, "O", "JSON")_""""
-			}
-			Set tA = tA_$Select(tA = "": "", 1: ",")_""""_$ZConvert(tK, "O", "JSON")_""":"_tV
-		}
-		Set tRow = tRow_",""a"":{"_tA_"}"
+		// The text GetEdgeAttrs answers, each attribute as the kind it was written as (spec 266)
+		Set tRow = tRow_",""a"":"_##class(Graph.KG.TemporalIndex).AttrsJson(pG, pTs, pS, pP, pO)
 	}
 	Quit tRow_"}"
 }

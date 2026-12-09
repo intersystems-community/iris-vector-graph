@@ -1,8 +1,10 @@
 """Spec 266 FR-026 (T012): every SQL function, procedure and Graph.KG.* method 4.8.0 shipped keeps 4.8.0's body.
 
 A 4.8.0 ``initialize_schema()`` reinstalls 4.8.0's classes and ``CREATE OR REPLACE``s its functions under every
-shared name, and leaves names it does not know in place. So typed storage lives behind new names only: a changed body
-under an old name would answer one way until a 4.8.0 engine redeploys and another way after.
+shared name, and leaves names it does not know in place. So typed storage lives behind new names: a changed body
+under an old name would answer one way until a 4.8.0 engine redeploys and another way after. FR-026 (2026-12-09) lets
+typed behaviour change an existing name in place where that is simpler; each such name is in ``IN_PLACE_266`` with
+the task that changed it, and no other name may change.
 
 The 4.8.0 fingerprints are in ``tests/fixtures/bodies_480.json`` (``scripts/dev/gen_bodies_480.py`` from the tag).
 Release-4.9.0 had already changed eight method bodies before spec 266 (item 11's adjacency triggers, the BM25
@@ -48,6 +50,22 @@ CY_VALUE_TYPE_480 = (
 
 CURRENT = gen.bodies(*gen.sources_in_tree(REPO))
 
+#: 4.8.0 names spec 266 changes in place (FR-026, 2026-12-09), each with why.
+IN_PLACE_266 = {
+    "method:Graph.KG.TemporalIndex.WriteStores": "T037: stores each temporal edge attribute with its kind",
+    "method:Graph.KG.TemporalIndex.RemoveTemporalRow": "T037: a removed temporal edge takes its attribute markers",
+    "method:Graph.KG.TemporalIndex.EraseGraph": "T037: an erased graph takes its attribute markers",
+    "method:Graph.KG.TemporalIndex.EraseAll": "T037: erasing every graph takes every attribute marker",
+    "method:Graph.KG.TemporalIndex.PurgeBefore": "T037: a purged temporal edge takes its attribute markers",
+    "method:Graph.KG.TemporalIndex.PurgeRawBefore": "T037: a purged temporal edge takes its attribute markers",
+    "method:Graph.KG.TemporalIndex.GetEdgeAttrs": "T037: answers each attribute as the kind it was written as",
+    "method:Graph.KG.TemporalWindow.Row": "T037: answers each attribute as the kind it was written as",
+    "method:Graph.KG.GraphVerify.VerifyGraph": "US5 (FR-016): verify_graph() reports the type-marker drift kinds",
+    "method:Graph.KG.GraphVerify.Checked": "US5 (FR-016): verify_graph() checks the two marker globals",
+    "sql:CY_TYPED": "US3: a $DOUBLE's text runs to about 310 characters; the 40-character guard read a direct 1e300 "
+                    "as a string (the type test reads up to 400)",
+}
+
 
 def test_known_480_bodies_are_in_the_file():
     assert AT_480["sql:CY_TYPED"] == [gen.fingerprint(CY_TYPED_480)]
@@ -86,16 +104,9 @@ EXEMPT_CLASSES = {
 }
 
 
-#: 4.8.0 names changed in place (spec 31486f20: an older IVG on an upgraded namespace is unsupported, so a fix may
-#: change an old name's body instead of adding a twin). Each entry says why.
-CHANGED_IN_PLACE = {
-    "sql:CY_TYPED": "a $DOUBLE's text runs to about 310 characters; the 40-character guard read a direct 1e300 as a "
-                    "string (the type test reads up to 400)",
-}
-
 
 def _exempt(name: str) -> bool:
-    if name in CHANGED_IN_PLACE:
+    if name in IN_PLACE_266:
         return True
     return name.startswith("method:") and name[len("method:"):].rsplit(".", 1)[0] in EXEMPT_CLASSES
 
@@ -115,10 +126,10 @@ def test_every_480_name_keeps_its_body():
     )
 
 
-def test_names_changed_in_place_are_4_8_0_names_whose_body_did_change():
-    for name in CHANGED_IN_PLACE:
+def test_each_name_changed_in_place_is_a_480_name_that_changed():
+    for name in IN_PLACE_266:
         assert name in AT_480, name
-        assert CURRENT.get(name) not in (None, AT_480[name]), f"{name} is unchanged; drop it from CHANGED_IN_PLACE"
+        assert CURRENT.get(name) not in (None, BEFORE_266.get(name, AT_480[name])), f"{name} no longer differs"
 
 
 def test_release_490_changes_before_266_are_listed_with_their_text():
@@ -128,7 +139,7 @@ def test_release_490_changes_before_266_are_listed_with_their_text():
 
 
 def test_the_exemption_is_exactly_the_two_native_executor_classes():
-    exempted = {n[len("method:"):].rsplit(".", 1)[0] for n in AT_480 if _exempt(n) and n not in CHANGED_IN_PLACE}
+    exempted = {n[len("method:"):].rsplit(".", 1)[0] for n in AT_480 if _exempt(n) and n not in IN_PLACE_266}
     assert exempted == set(EXEMPT_CLASSES)
     assert all("Clarifications 2026-12-09" in why for why in EXEMPT_CLASSES.values())
 
@@ -152,3 +163,8 @@ def test_an_exempt_class_keeps_every_4_8_0_signature_and_adds_only_private_metho
     added = {k: v for k, v in now.items() if k not in then}
     public = sorted(k for k, v in added.items() if "Private" not in v.rsplit("[", 1)[-1])
     assert public == [], f"{cls}: new methods must be [ Private ] (no new public entry point): {public}"
+
+
+def test_a_name_changed_in_place_is_a_480_name_that_still_exists():
+    assert set(IN_PLACE_266) <= set(AT_480)
+    assert all(CURRENT.get(name) for name in IN_PLACE_266), "a name changed in place was removed"

@@ -80,7 +80,7 @@ ClassMethod InsertEdge(graphId As %String = "", source As %String, predicate As 
 ClassMethod WriteStores(pGKey, pTs As %Integer, pS As %String, pP As %String, pO As %String, pW As %Double, pSuppR As %Boolean = 0, pMode As %String = "insert", pAttrs = "", ByRef pNodes) As %Integer [ Private ]
 {
 	If pMode = "update" {
-		Kill ^KG("edgeprop", pGKey, pTs, pS, pP, pO)
+		Kill ^KG("edgeprop", pGKey, pTs, pS, pP, pO), ^IVG.EdgePropType(pGKey, pTs, pS, pP, pO)
 	} ElseIf $Data(^KG("tout", pGKey, pTs, pS, pP, pO)) {
 		Return $Select(pMode = "skip": 0, 1: -1)
 	}
@@ -126,8 +126,8 @@ ClassMethod WriteStores(pGKey, pTs As %Integer, pS As %String, pP As %String, pO
 		Do ..UpdateHLL(pGKey, tBucket, pS, pP, pO)
 		If $IsObject(pAttrs) {
 			Set iter = pAttrs.%GetIterator()
-			While iter.%GetNext(.key, .val) {
-				Set ^KG("edgeprop", pGKey, pTs, pS, pP, pO, key) = val
+			While iter.%GetNext(.key, .tSpelled, .tType) {
+				Do ..PutEdgeProp(pGKey, pTs, pS, pP, pO, key, pAttrs, tType)
 			}
 		}
 	} Catch tEx {
@@ -136,6 +136,79 @@ ClassMethod WriteStores(pGKey, pTs As %Integer, pS As %String, pP As %String, pO
 	}
 	Lock -^KG("tagg", pGKey, tBucket, pS)
 	Return 1
+}
+
+/// Spec 266 (FR-002): store attribute pKey of pAttrs, whose JSON type is pType, in ^KG("edgeprop"), with its kind in
+/// ^IVG.EdgePropType(g, ts, s, p, o, key) = $ListBuild(kind, stored text) when the value's reading by its bytes (an
+/// ObjectScript number as a number, anything else as its text) is another kind: "F" a float whose ObjectScript number
+/// has no point or exponent (1.0 is stored 1, 1e20 100000000000000000000, -0.0 0), "B" a boolean (stored 1 or 0), "L"
+/// and "M" a list or map (stored as its JSON text). A null is no attribute. Any marker of an earlier value at the key
+/// goes first. The value comes from %Get, not the iterator: given the type, %GetNext answers a number's JSON text.
+/// ^IVG.EdgePropType is derived from ^KG("edgeprop") and is not in Graph.KG.GraphStores' inventory: every
+/// TemporalIndex kill of an edge's attributes (update, delete, erase, purge) kills its markers with them.
+ClassMethod PutEdgeProp(pGKey, pTs, pS, pP, pO, pKey As %String, pAttrs As %DynamicObject, pType As %String) [ Private ]
+{
+	Kill ^IVG.EdgePropType(pGKey, pTs, pS, pP, pO, pKey)
+	If pType = "null" {
+		Kill ^KG("edgeprop", pGKey, pTs, pS, pP, pO, pKey)
+		Quit
+	}
+	Set tVal = pAttrs.%Get(pKey), tKind = $Case(pType, "array": "L", "object": "M", "boolean": "B", : "")
+	If (tKind = "L") || (tKind = "M") {
+		Set tVal = tVal.%ToJSON()
+	} ElseIf tKind = "B" {
+		Set tVal = +tVal
+	} ElseIf pType = "number" {
+		Set tJson = pAttrs.%Get(pKey, , "json")
+		If ($Translate(tJson, ".eE") '= tJson) && ($Translate(tVal, ".E") = (tVal _ "")) {
+			Set tKind = "F"
+		}
+	}
+	Set ^KG("edgeprop", pGKey, pTs, pS, pP, pO, pKey) = tVal
+	If tKind '= "" {
+		Set ^IVG.EdgePropType(pGKey, pTs, pS, pP, pO, pKey) = $ListBuild(tKind, tVal _ "")
+	}
+}
+
+/// Spec 266 (FR-002): the attributes of one temporal edge as JSON text ({} when it has none), each as the kind it was
+/// written as. A value with a marker (PutEdgeProp) whose text is the stored value's is its kind: "F" a number with a
+/// fraction (1.0), "B" true or false, "L" and "M" the stored JSON. Any other value reads as 4.8.0 read it: a value is a
+/// number exactly when it encodes as its own numeric form ($ListBuild keeps the type a global value was set with, so
+/// "237" written as a string stays "237"); a string whose numeric prefix is out of range throws <MAXNUMBER> at +tV,
+/// which no stored number can, so that value is a string. GetEdgeAttrs and Graph.KG.TemporalWindow answer this.
+ClassMethod AttrsJson(pG, pTs, pS As %String, pP As %String, pO As %String) As %String [ Internal ]
+{
+	Set tTyped = $Data(^IVG.EdgePropType(pG, pTs, pS, pP, pO))
+	Set tA = "", tK = ""
+	For {
+		Set tK = $Order(^KG("edgeprop", pG, pTs, pS, pP, pO, tK), 1, tV)
+		Quit:tK=""
+		Set tJ = ""
+		If tTyped {
+			Set tM = $Get(^IVG.EdgePropType(pG, pTs, pS, pP, pO, tK))
+			If (tM '= "") && ($ListGet(tM, 2) = (tV _ "")) {
+				Set tJ = ..TypedJson($ListGet(tM, 1), tV)
+			}
+		}
+		If tJ = "" {
+			Try { Set tIsNum = ($ListBuild(tV) = $ListBuild(+tV)) } Catch { Set tIsNum = 0 }
+			Set tJ = $Select(tIsNum: ..jsonNum(tV), 1: """" _ $ZConvert(tV, "O", "JSON") _ """")
+		}
+		Set tA = tA _ $Select(tA = "": "", 1: ",") _ """" _ $ZConvert(tK, "O", "JSON") _ """:" _ tJ
+	}
+	Quit "{" _ tA _ "}"
+}
+
+/// The JSON of stored value pV whose marker kind is pKind (AttrsJson), "" for a kind this release does not know.
+ClassMethod TypedJson(pKind As %String, pV) As %String [ Private ]
+{
+	If pKind = "B" { Quit $Select(+pV: "true", 1: "false") }
+	If (pKind = "L") || (pKind = "M") { Quit pV }
+	If pKind = "F" {
+		Set tN = ..jsonNum(pV)
+		Quit $Select($Translate(tN, ".eE") = tN: tN _ ".0", 1: tN)
+	}
+	Quit ""
 }
 
 /// The lock a bucket's counters are changed under: one source's edges in one bucket of one graph, exclusive, so
@@ -386,7 +459,7 @@ ClassMethod RemoveTemporalRow(pGKey, pTs As %Integer, pSource As %String, pPredi
 {
 	Kill ^KG("tout", pGKey, pTs, pSource, pPredicate, pTarget)
 	Kill ^KG("tin", pGKey, pTs, pTarget, pPredicate, pSource)
-	Kill ^KG("edgeprop", pGKey, pTs, pSource, pPredicate, pTarget)
+	Kill ^KG("edgeprop", pGKey, pTs, pSource, pPredicate, pTarget), ^IVG.EdgePropType(pGKey, pTs, pSource, pPredicate, pTarget)
 	Set tBucketDiv = $Select(..#TSUNIT="ms": ..#BUCKETMS, 1: ..#BUCKET)
 	Set tBucket = pTs \ tBucketDiv
 	// A zero counter is not neutral: it still claims the source was active in this
@@ -421,7 +494,7 @@ ClassMethod EraseGraph(pGraph As %String) As %Status
 	Kill ^KG("tin", tGKey)
 	Kill ^KG("bucket", tGKey)
 	Kill ^KG("tagg", tGKey)
-	Kill ^KG("edgeprop", tGKey)
+	Kill ^KG("edgeprop", tGKey), ^IVG.EdgePropType(tGKey)
 	Kill ^KG("tlast", tGKey)
 	Quit tSC
 }
@@ -435,7 +508,7 @@ ClassMethod EraseAll() As %Status
 	Kill ^KG("tin")
 	Kill ^KG("bucket")
 	Kill ^KG("tagg")
-	Kill ^KG("edgeprop")
+	Kill ^KG("edgeprop"), ^IVG.EdgePropType
 	Kill ^KG("tlast")
 	Quit tSC
 }
@@ -888,7 +961,7 @@ ClassMethod PurgeBefore(tsEnd As %Integer, pRetireNodes As %Boolean = 0) As %Int
 					Quit:o=""
 					Kill ^KG("tout", tGKey, ts, s, p, o)
 					Kill ^KG("tin",  tGKey, ts, o, p, s)
-					Kill ^KG("edgeprop", tGKey, ts, s, p, o)
+					Kill ^KG("edgeprop", tGKey, ts, s, p, o), ^IVG.EdgePropType(tGKey, ts, s, p, o)
 				}
 			}
 		}
@@ -958,7 +1031,7 @@ ClassMethod PurgeRawBefore(graphId As %String = "", tsEnd As %Integer, tsStart A
 					Quit:o=""
 					Kill ^KG("tout", tGKey, ts, s, p, o)
 					Kill ^KG("tin",  tGKey, ts, o, p, s)
-					Kill ^KG("edgeprop", tGKey, ts, s, p, o)
+					Kill ^KG("edgeprop", tGKey, ts, s, p, o), ^IVG.EdgePropType(tGKey, ts, s, p, o)
 					Set deleted = deleted + 1
 				}
 			}
@@ -1686,16 +1759,7 @@ ClassMethod GetBucketGroupTargets(graphId As %String = "", source As %String, pr
 /// with each edge's attributes in one call, use Graph.KG.TemporalWindow (spec 255), which builds them the same way.
 ClassMethod GetEdgeAttrs(graphId As %String = "", ts As %Integer, source As %String, predicate As %String, target As %String) As %String
 {
-	Set tGKey = ##class(Graph.KG.GraphKey).ForIndex(graphId)
-	Set ts = +ts
-	Set result = ##class(%DynamicObject).%New()
-	Set key = ""
-	While 1 {
-		Set key = $Order(^KG("edgeprop", tGKey, ts, source, predicate, target, key), 1, val)
-		If key = "" Quit
-		Do result.%Set(key, val)
-	}
-	Return result.%ToJSON()
+	Quit ..AttrsJson(##class(Graph.KG.GraphKey).ForIndex(graphId), +ts, source, predicate, target)
 }
 
 }

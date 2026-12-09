@@ -63,6 +63,10 @@ class _Native:
             return "\x00"
         if (cls, method) == ("Graph.KG.TypedStore", "MarkTyped"):
             return 1
+        if (cls, method) == ("Graph.KG.TypedStore", "Deployed"):  # spec 266: typed storage was not on before
+            return 0
+        if (cls, method) == ("Graph.KG.TypedAdmin", "PruneOrphans"):  # spec 266: no marker without a row
+            return 0
         raise RuntimeError(f"<CLASS DOES NOT EXIST> *{cls}")
 
     def classMethodVoid(self, cls, method, *args):

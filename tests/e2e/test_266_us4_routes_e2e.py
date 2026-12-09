@@ -118,6 +118,23 @@ def test_an_as_of_read_answers_each_qualifier_with_its_kind(w, case_id):
     assert u4.same(_kind_of(got), got, value), f"as of r1 r.k is {got!r}, committed {value!r}"
 
 
+@pytest.mark.parametrize("leaf", ["\x01D5", "\x01Sx", "\x01N5"])
+def test_an_unmarked_leaf_that_begins_with_char_1_reads_as_the_string_as_of(w, leaf):
+    """A leaf with no marker (an untyped 4.8.0 record: the row's qmarks is NULL) whose text begins with $Char(1) is
+    the user's string: CY_RPROP_AT marks it "S", so the as-of column's decoding reads no mark of its own into it."""
+    from iris_vector_graph._engine.query import _finish_sql_result
+    from iris_vector_graph.cypher import translator
+    from iris_vector_graph.cypher.parser import parse_query
+    from iris_vector_graph.result import IVGResult
+
+    schema = w.engine._ivg_schema
+    ((raw,),) = w.sql(f"SELECT {schema}.CY_RPROP_AT(?, NULL, '$.k')", [json.dumps({"k": leaf})])
+    assert raw == "\x01S" + leaf
+    with translator.data_schema("IVGASOF1"), translator.as_of_marks(True):
+        sq = translator.translate_to_sql(parse_query(f"MATCH (a)-[r:{REL}]->(b) RETURN r.k AS k"), {})
+    assert _finish_sql_result(IVGResult(columns=["k"], rows=[[raw]]), sq).rows == [[leaf]]
+
+
 _ASOF_FILTER = pytest.mark.xfail(strict=True, reason=u4.WHY["L-asof-filter"])
 
 

@@ -411,7 +411,7 @@ class TestExportGraphNdjson:
         eng, conn, cursor = _make_eng()
         cursor.fetchall.side_effect = [
             [("a",), ("b",)],
-            [("a", "KNOWS", "b", '{"since": 2020}'), ("b", "KNOWS", "a", None)],
+            [("a", "KNOWS", "b", '{"since": 2020}', None), ("b", "KNOWS", "a", None, None)],  # spec 266: ekey
         ]
         with patch.object(eng, "get_node", side_effect=[
             {"id": "a", "labels": ["P"]},
