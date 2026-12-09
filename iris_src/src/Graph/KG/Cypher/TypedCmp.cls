@@ -12,9 +12,10 @@
 /// Numbers compare by value whatever their kind (1 = 1.0, -0.0 = 0.0); NaN equals nothing and every ordering of it
 /// against a number is false; strings by code point; false before true; lists element by element; maps only for
 /// equality; values of two kinds are unequal and unordered; a null makes the answer null, unless another element pair
-/// of a list or map is unequal. Against a duration under tag "s" (a temporal value is its ISO text in SQL), unmarked
-/// text that is a duration (Graph_KG.CY_SORT_KEY's "k" key) equals one with the same months, days and nanoseconds, and
-/// nothing orders; any other string, and a string marked S always, compares as a string.
+/// of a list or map is unequal. A duration is unmarked duration text (Graph_KG.CY_SORT_KEY's "k" key) under tag "s" (a
+/// temporal value is its ISO text in SQL): against it, unmarked duration text equals it when months, days and
+/// nanoseconds agree, any other string (a string marked S or JSON included, whatever it spells) is unequal, and nothing
+/// orders. Strings with no duration under "s" on either side compare as strings.
 /// A new class, so a 4.8.0 redeploy leaves it in place (FR-026).
 Class Graph.KG.Cypher.TypedCmp Extends %RegisteredObject [ Final ]
 {
@@ -41,9 +42,8 @@ ClassMethod Cmp(pA As %String, pTA As %String, pB As %String, pTB As %String, pO
 		} ElseIf ka = "boolean" {
 			Set o = $Select(x < y: "<", x > y: ">", 1: "="), e = $Select(o = "=": "T", 1: "F")
 		} ElseIf ka = "string" {
-			// a duration's text against a temporal value (tag "s", the translator's for a temporal value's ISO text): as
-			// durations, where unmarked text of either side that is a duration's is the duration. Anything else, and a
-			// string marked S always, compares as a string.
+			// a duration (unmarked duration text under tag "s", a temporal value's ISO text): equal to unmarked duration
+			// text with the same fields, unequal to any other string (marked S or JSON included), unordered
 			Set dx = ('sa) && ($Extract(##class(Graph.KG.funcCYSORTKEY).CYSORTKEY(x, "x")) = "k")
 			Set dy = ('sb) && ($Extract(##class(Graph.KG.funcCYSORTKEY).CYSORTKEY(y, "x")) = "k")
 			If (dx && (pTA = "s")) || (dy && (pTB = "s")) {
