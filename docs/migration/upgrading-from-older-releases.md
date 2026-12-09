@@ -13,7 +13,8 @@ it would do without writing.
 
 | The namespace runs | Do                                                                                                     |
 | ------------------ | ------------------------------------------------------------------------------------------------------ |
-| 4.7.0 to 4.7.2     | [To 4.8.0](#to-480-the-ledgers-hash-chain-and-the-seal)                                                |
+| 4.8.0              | [To 4.9.0](#to-490-typed-storage)                                                                      |
+| 4.7.0 to 4.7.2     | [To 4.8.0](#to-480-the-ledgers-hash-chain-and-the-seal), then 4.9.0                                    |
 | 4.6.0 to 4.6.3     | [To 4.6.4](#to-464-numbers-the-python-api-writes)                                                      |
 | 4.5.x              | [To 4.6.0](#to-460-the-ivg-schema), then 4.6.4                                                         |
 | 4.3.x or 4.4.x     | [To 4.4 and 4.5](#to-44-and-45-redeploy-the-classes), then 4.6.0                                       |
@@ -53,6 +54,97 @@ Answers that change in 4.6.0, with no action needed beyond the redeploy:
 
 `initialize_schema()` also builds the new index `idx_edges_graph_oid` on `rdf_edges` (a single pass, 0.3 s for
 300,000 rows when measured).
+
+## To 4.9.0: typed storage
+
+4.9.0 stores each property value with its type: null, boolean, integer, float, string, list or map. A value reads back,
+filters, sorts and computes as the type it was written with, on nodes and relationships, as openCypher has it. Each
+namespace needs one step: `pip install -U iris-vector-graph`, then `engine.initialize_schema()` once, outside a
+transaction.
+
+1. `engine.initialize_schema(dry_run=True)` writes nothing. Its `typed_storage` key says
+   `{"on": False, "step": "would install"}` for a namespace 4.8.0 set up.
+2. `engine.initialize_schema()` compiles the typed classes, declares four triggers on `rdf_props` and `rdf_edges`
+   (they drop a row's type markers when the row is updated or deleted outside a typed write), turns typed storage on
+   for every graph in the namespace, and records the deployed classes' fingerprint. It writes no type marker and
+   changes no stored value. On the enterprise container it took TODO(T076) per million property values. An
+   interrupted run is finished by the next one, and a second run reports `"step": "present"` and changes nothing.
+3. `engine.status().typed_storage` answers `{"on": True, "classes_typed": True, "markers": {}}`. `markers` counts the
+   type markers per graph (`""` is the default graph); the upgrade writes none, so it starts empty and 4.9.0's writes
+   add them. `report()` prints `Typed storage:   on · 0 markers`.
+
+### What a caller sees after the upgrade
+
+- **Existing values keep their reading.** A value written before the upgrade reads, filters and sorts as 4.8.0's
+  `RETURN x.p` read it, until it is written again. A string 4.8.0 stored that spells another kind therefore still
+  reads as that kind: `'true'` as a boolean, `'[1, 2]'` as a list, a relationship's `'0.95'` as the number. To give
+  such a value its type, write it again with 4.9.0 (`SET n.flag = toString(n.flag)`, or `SET n.text = $s`). Known
+  issues has both cases: "A string written before 4.9.0 that spells a boolean, a list or a map reads as one" and "A
+  relationship string written before 4.9.0 reads as the number it spells".
+- **A stored string reads as a string.** A string 4.9.0 writes reads back as that string through every writer and
+  reader: `'true'`, `'[1, 2]'`, `'{"a": 1}'`, `"\u0000"`, and on a relationship `'0.95'`, where 4.8.0 answered
+  `True`, `[1, 2]`, `{'a': 1}`, `''` and `0.95`. A filter, `ORDER BY`, `+` and `size()` read it as the string too.
+  Code that stored a boolean, a list or a map as its text and relied on reading it back decoded now gets the text:
+  store the value itself (`True`, `[1, 2]`) instead.
+- **`= true` no longer matches `'1'` or `'True'`.** An equality with a boolean (`n.p = true`, `{p: true}`, `= $b`, an
+  `UNWIND` element) matches only a stored boolean. IVG before 4.1.0 stored booleans as `'1'`/`'0'` (Cypher) or
+  `'True'`/`'False'` (the Python API), and 4.8.0 matched those rows; 4.9.0 reads them as the strings they hold, so a
+  `WHERE n.active = true` over such rows stops matching them. `engine.retype_legacy_booleans(["active"])` counts them
+  without writing (`{"would_change": {"active": 120}, "graph": None}`), and
+  `engine.retype_legacy_booleans(["active"], dry_run=False)` writes: it rewrites those values of the named node
+  property keys as booleans, in one graph per call (`graph=`, the default graph when omitted), and commits. It
+  refuses inside an open transaction. Only text is retyped; an integer `1` stays an integer.
+- **A string `'inf'` is no infinity.** A node string `'inf'`, `'-inf'`, `'Infinity'` or `'-Infinity'` is a string to
+  every filter, so `n.p >= $v` with `v = float('inf')` no longer matches it. That includes a NaN or an infinity the
+  Python API stored, which is its text: write those with a Cypher parameter (`SET n.p = $v`) to store the number
+  (Known issues, "A node NaN or infinity the Python API writes is stored as text").
+- **A relationship float keeps its type and sign.** A Cypher `CREATE`, `SET` or `MERGE` stores a relationship number
+  as a JSON number, so `1.0`, `1e+20` and `1e-07` read back as floats, and NaN and the infinities as NaN and the
+  infinities, not as strings. `-0.0` reads back as `-0.0` from `RETURN r.w` and `properties(r)`; 4.8.0's `RETURN r.w`
+  answered `0.0`.
+- **Temporal edge attributes are typed.** The `attrs` of `create_edge_temporal`, `bulk_create_edges_temporal`, an
+  NDJSON `temporal_edge` line and a changeset's `create_temporal_edge` read back with their types from
+  `get_edge_attrs`, `iter_edges_in_window`, `get_latest_edges` and `export_temporal_edges_ndjson`: a string `'0.95'`
+  as the string. An attribute written before the upgrade reads as 4.8.0 read it: an ObjectScript number as a number,
+  anything else as its text.
+- **Reads are slower for a caller without `%All`.** Each typed read checks that the caller holds SELECT on the table
+  the value belongs to (`rdf_props` for a node value, `rdf_edges` for a relationship's), as 4.6.0's functions do. A
+  passing check is cached for the process for at most 1 second, so a REVOKE takes effect on a live connection within
+  1 second; a refusal is never cached. The read benchmark ran TODO(T075)% slower than 4.9.0 without typed storage for
+  a caller holding `%All` and TODO(T075)% for one holding only SELECT on the tables (budgets: 5% and 15%).
+- **The ledger records types.** A changeset writes each value with its Python type (`int`, `float`, `bool`, `str`,
+  `list`, `dict`, `None`), and each revision record carries it: `RevisionRecord.new_kind` and `.prior_kind`, `None`
+  for a record 4.8.0 wrote. Setting `30` over a stored string `'30'` is a change, recorded and written. Every chain
+  4.8.0 committed verifies, and its revisions keep their bytes and hashes; a chain holding both versions verifies,
+  diffs, replays and exports. A changeset holding a value that is not a string has a new fingerprint, so reusing an
+  idempotency key 4.8.0 committed with for it raises `IdempotencyConflictError` (`idempotency_conflict`).
+- **Exports carry types.** An NDJSON export writes a value whose type differs from its 4.8.0 reading as
+  `{"$ivg_type": "<kind>", "value": <json>}`, and every other value as 4.8.0 did, so an export of 4.8.0-era data is
+  byte-identical to 4.8.0's. 4.9.0 imports both forms; a file 4.8.0 wrote imports with 4.8.0's reading. A snapshot
+  adds the marker globals (`^IVG.PropType`, `^IVG.QualType`, `^IVG.EdgePropType`); a 4.8.0 snapshot restores with no
+  markers.
+
+### Type markers, and writes outside IVG
+
+A value whose bytes already say its type (a number, a boolean, a list, most strings) has no marker; a string that
+4.8.0 would read as another kind has one, held beside the value in `^IVG.PropType` (node properties) or
+`^IVG.QualType` (relationships), never inside its bytes. A relationship's markers cover its whole row: an SQL `UPDATE`
+of a node property row or a relationship row that is not a 4.9.0 typed write (your own SQL, or an older IVG) drops
+that row's markers, and every value in it then reads by its text, as 4.8.0 read it. A write that runs no SQL statement
+at all keeps them: `create_edge(on_exists="skip")` over an existing edge, or a write of identical bytes that IVG
+skips. Do property writes through IVG, or write the affected values again with 4.9.0 afterwards.
+
+`engine.verify_graph()` reports three new drift kinds: `marker_contradicts_value` and `marker_without_row` (repair:
+`engine.prune_type_markers(graph, dry_run=False)`, which drops those markers so the values read by their bytes) and
+`classes_not_typed` (repair: `initialize_schema()`).
+
+### An older IVG on an upgraded namespace is unsupported
+
+Do not point IVG 4.8.0 or earlier at a namespace 4.9.0 upgraded; no test holds it to its answers. Values it writes
+carry no marker and read by 4.8.0's rules, and its `initialize_schema()` puts 4.8.0's classes back. 4.9.0 then refuses
+every typed write with `ivg_typed_classes_not_deployed: run initialize_schema()` until its own `initialize_schema()`
+runs again, and `status()` reports `classes_typed: False` (`other classes deployed: typed writes refuse until
+initialize_schema()`). To go back to 4.8.0, restore a snapshot taken before the upgrade.
 
 ## To 4.8.0: the ledger's hash chain and the seal
 

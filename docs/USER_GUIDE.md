@@ -624,7 +624,7 @@ with the type it is stored with: a Cypher `CREATE` or `SET` stores a number as a
 `create_node`, `bulk_create_nodes`, `store_node` and the other Python writers, so `{"age": 34}` reads back as 34. A
 number one of them stored under 4.6.3 or earlier is its text and reads back as the string `'34'`. Filters and
 `ORDER BY` treat both as the number; read one with `toFloat()` or `toInteger()` to get a number whichever wrote it
-(see [Known issues](KNOWN_ISSUES.md), "A property cannot tell a number from a string that spells it").
+(see [Known issues](KNOWN_ISSUES.md), "A relationship string written before 4.9.0 reads as the number it spells").
 
 A list or map property reads back as the list or map, from every writer and on every read: `RETURN n.p`, `WITH`,
 `DISTINCT`, `collect()`, a map projection, `properties(n)` and a whole node carry `['a', 'b']`, not the text
