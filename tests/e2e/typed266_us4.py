@@ -37,6 +37,9 @@ WHY = {
     "L-asof-nonfinite": "an as-of read of a relationship NaN or infinity answers CY_RPROP_AT's marked text "
                         "('\\x01DNAN', '\\x01DINF'): the column is a relationship text column, whose decoding reads "
                         "a marked string and no marked float (measured 2026-12-09)",
+    "L-asof-filter": "an as-of read's scratch row holds a ledger float as its FloatText with marker F, as the ledger "
+                     "stores it, and the as-of translation is untyped, so a filter compares the text (ORDER BY "
+                     "orders number text by value); the typed comparison is spec 266 US3's (its SC-002 matrix)",
     "L-asof-neg0": "an as-of read of a relationship -0.0 answers 0.0 (measured 2026-12-09); IRIS JSON keeps the text "
                    "-0.0 and CY_RPROP_AT answers it, so the sign is lost after the SQL (not found yet)",
 }

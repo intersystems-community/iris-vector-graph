@@ -2,6 +2,7 @@
 "cells": {
 "test_an_as_of_read_answers_each_qualifier_with_its_kind[float_inf]": "L-asof-nonfinite",
 "test_an_as_of_read_answers_each_qualifier_with_its_kind[float_nan]": "L-asof-nonfinite",
-"test_an_as_of_read_answers_each_qualifier_with_its_kind[float_neg0]": "L-asof-neg0"
+"test_an_as_of_read_answers_each_qualifier_with_its_kind[float_neg0]": "L-asof-neg0",
+"test_an_as_of_read_answers_each_qualifier_with_its_kind[float_ninf]": "L-asof-nonfinite"
 }
 }

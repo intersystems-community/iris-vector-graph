@@ -36,6 +36,7 @@ LIMITS = (
     ("test_an_as_of_read_answers_each_qualifier", "float_neg0", "L-asof-neg0"),
     ("test_an_as_of_read_answers_each_qualifier", "float_nan", "L-asof-nonfinite"),
     ("test_an_as_of_read_answers_each_qualifier", "float_inf", "L-asof-nonfinite"),
+    ("test_an_as_of_read_answers_each_qualifier", "float_ninf", "L-asof-nonfinite"),
 )
 
 
