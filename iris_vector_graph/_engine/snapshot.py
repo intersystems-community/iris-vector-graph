@@ -498,6 +498,33 @@ def _export_line_values(event: Dict[str, Any]):
     return values if isinstance(values, dict) else None
 
 
+#: The column save_snapshot adds to its read of rdf_props: CY_TYPED(val), the value marked with its stored kind.
+_VAL_KIND = "ivg_val_kind"
+
+
+def _stored_kind(val: Any, typed: Any) -> Any:
+    """``val`` as the kind ``CY_TYPED`` says it is stored as: ``\\x01N`` an IRIS number (an integer when it has no
+    fraction or exponent), ``\\x01D`` an IEEE double, ``\\x01S`` escaped text; anything else is ``val`` itself."""
+    if isinstance(typed, str) and typed.startswith("\x01"):
+        tag, text = typed[1:2], typed[2:]
+        if tag == "S":
+            return text
+        if tag == "N":
+            return int(text) if re.fullmatch(r"-?\d+", text) else float(text)
+        if tag == "D":
+            return float(text)
+    return val
+
+
+def _stored_kind_rows(rows, at_val: int, at_kind: int) -> list:
+    out = []
+    for row in rows:
+        row = list(row)
+        row[at_val] = _stored_kind(row[at_val], row[at_kind])
+        out.append(tuple(row))
+    return out
+
+
 def _check_typed_export(path: str) -> None:
     """Raise ``ValueError`` naming the line when a version 3 ledger export (spec 266) holds what the tables cannot:
     an item marked unreadable (as version 2 does, spec 265) or a value that is no typed value
@@ -967,13 +994,21 @@ class SnapshotMixin:
             cursor = self.conn.cursor()
             for table in SQL_TABLES_EXPORT:
                 try:
-                    cursor.execute(f"SELECT * FROM {table}")
+                    if table == "Graph_KG.rdf_props":
+                        # spec 266: each value with the kind it is stored as (CY_TYPED, 4.8.0's own reading), so the
+                        # archive does not depend on what the driver makes of an IRIS number in a VARCHAR column
+                        cursor.execute(f"SELECT *, Graph_KG.CY_TYPED(val) AS {_VAL_KIND} FROM {table}")
+                    else:
+                        cursor.execute(f"SELECT * FROM {table}")
                     all_desc = cursor.description
                     rows = cursor.fetchall()
+                    names = [d[0].lower() for d in all_desc]
+                    if _VAL_KIND in names and "val" in names:
+                        rows = _stored_kind_rows(rows, names.index("val"), names.index(_VAL_KIND))
                     # Row ids and computed columns: restore writes neither (IRIS refuses a value for a computed field).
-                    _ROWID_NAMES = {"edge_id", "reification_id", "label_id", "prop_id", "val_key"}
-                    skip = {i for i, d in enumerate(all_desc) if d[0].lower() in _ROWID_NAMES}
-                    cols = [d[0].lower() for i, d in enumerate(all_desc) if i not in skip]
+                    _ROWID_NAMES = {"edge_id", "reification_id", "label_id", "prop_id", "val_key", _VAL_KIND}
+                    skip = {i for i, name in enumerate(names) if name in _ROWID_NAMES}
+                    cols = [name for i, name in enumerate(names) if i not in skip]
                     lines = []
                     for row in rows:
                         lines.append(
