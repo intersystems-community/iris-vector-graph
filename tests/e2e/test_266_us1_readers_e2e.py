@@ -68,7 +68,30 @@ def _graphql_reader(world: mx.World, writer: mx.Writer, graph, ids) -> Dict[str,
     return out
 
 
-READERS = list(mx.READERS["node"]) + [mx.Reader("graphql", "node", "GraphQL cypher, RETURN n.p", _graphql_reader)]
+def _cypher_api_reader(world, writer, graph, ids):
+    """REST as inventory 1c names it: cypher_api's POST /api/cypher, which answers `execute_cypher`'s rows, on this
+    run's engine. (api.main's router runs the translated SQL itself and answers the raw rows, marks and all, on any
+    namespace: outside spec 266, in the findings.)"""
+    from fastapi.testclient import TestClient
+
+    from iris_vector_graph import cypher_api
+
+    client = TestClient(cypher_api.app)
+    with cypher_api._engine_lock:
+        before, cypher_api._engine_cache = cypher_api._engine_cache, world.sql_engine
+    world.rest = lambda: client
+    try:
+        return mx._rest("node")(world, writer, graph, ids)
+    finally:
+        del world.rest
+        with cypher_api._engine_lock:
+            cypher_api._engine_cache = before
+
+
+READERS = list(mx.READERS["node"]) + [
+    mx.Reader("graphql", "node", "GraphQL cypher, RETURN n.p", _graphql_reader),
+    mx.Reader("cypher_api", "node", "REST POST /api/cypher (cypher_api), RETURN n.p", _cypher_api_reader),
+]
 
 
 def _connect():
@@ -83,8 +106,10 @@ def _connect():
 
 @pytest.fixture(scope="module")
 def world():
+    import tests.e2e.test_266_matrix_e2e as matrix_e2e
     from tests.e2e.test_266_matrix_e2e import _bolt_driver_factory
 
+    matrix_e2e.NS = NS  # the Bolt server's engines open the namespace that module names; this run's is IVG_NS_IVG470TUS
     conn, engine, sql_engine = _connect()
     assert engine._typed_storage, f"{NS} does not store typed values: run initialize_schema() there"
     w = mx.World(ns=NS, conn=conn, tag=mx.run_id(), engine=engine, sql_engine=sql_engine)
@@ -121,13 +146,30 @@ def _answer(world: mx.World, reader: mx.Reader, graph, case_id: str):
     return answers[key].get(mx.entity(world.tag, WRITER, graph, case_id), mx.NO_ROW)
 
 
+#: Cells that fail for a reason outside this task, each a strict xfail naming it (a cell that starts to pass fails).
+_NOT_STRINGS = ("str_nul", "str_empty", "bool_true", "bool_false", "list_12", "list_empty", "map_a1", "map_empty",
+                "float_1_0", "float_0_95")
+KNOWN = {
+    **{("list_element", c): "`[n.p][0]` reads its element through JSON_TABLE's VARCHAR column: a boolean as 1 / 0, a "
+       "list or map as null, '' as null (outside spec 266: the findings file)" for c in _NOT_STRINGS},
+    **{(r, "str_nul"): "a list or map's \"\\u0000\" reads as '' (_decode_empty_json_strings, 4.6.0 R274), and on a typed "
+       "namespace it is the marked string NUL: open design question for the lead" for r in ("collect", "properties",
+                                                                                            "map_element")},
+    **{("store_get_nodes", c): "IRISGraphStore.get_nodes reads CY_TYPED(val), not the row's typed read (asked of "
+       "t266-store, T025)" for c in ("str_true", "str_false", "str_list", "str_map", "str_nul", "str_40_list")},
+}
+
+
 def _cells():
     for reader in READERS:
         for graph in GRAPHS:
             if graph not in reader.graphs:
                 continue
             for case_id in CASES:
-                yield pytest.param(reader, graph, case_id, id=f"{reader.id}-{case_id}-{'named' if graph else 'default'}")
+                why = KNOWN.get((reader.id, case_id))
+                marks = [pytest.mark.xfail(strict=True, reason=why)] if why else []
+                yield pytest.param(reader, graph, case_id, marks=marks,
+                                   id=f"{reader.id}-{case_id}-{'named' if graph else 'default'}")
 
 
 @pytest.mark.parametrize("reader, graph, case_id", list(_cells()))

@@ -30,6 +30,7 @@ from iris_vector_graph.cypher.count_create import plan_count_create
 from iris_vector_graph.result import IVGResult
 from iris_vector_graph.prop_values import (
     decode_json_value,
+    decode_typed_text,
     number_spellings,
     parse_prop_text,
     parse_rel_prop_text,
@@ -341,6 +342,7 @@ def _finish_sql_result(result, sql_query, bolt_types: bool = True) -> IVGResult:
     """The typing and naming every translated statement's raw rows go through (the SQL path's, and the native path's
     for the same statement, spec 253 FR-002): internal columns dropped, values decoded, columns renamed."""
     _drop_internal_columns(result)
+    marked = _marked_strings(result, sql_query)
     _decode_typed_value_columns(result, sql_query)
     _decode_bool_text_columns(result, sql_query)
     _decode_rel_prop_text_columns(result, sql_query)
@@ -348,6 +350,10 @@ def _finish_sql_result(result, sql_query, bolt_types: bool = True) -> IVGResult:
     _decode_map_text_columns(result, sql_query)
     _decode_mixed_expr_columns(result, sql_query)
     _decode_empty_json_strings(result)
+    if marked:
+        result.rows = [list(row) for row in result.rows]
+        for (r, i), text in marked.items():
+            result.rows[r][i] = text
     _strip_node_graphs(result, sql_query)
     _decode_json_value_columns(result, sql_query)
     _decode_graph_json_values(result, sql_query)
@@ -1140,6 +1146,27 @@ def _drop_internal_columns(result) -> None:
     bolt = getattr(result, "bolt_column_types", None)
     if bolt and len(bolt) == len(columns):
         result.bolt_column_types = [bolt[i] for i in keep]
+
+
+def _marked_strings(result, sql_query) -> dict:
+    """{(row, column): string} for each value of a typed or relationship-text column whose mark says it is a string
+    ("S", or "J" over a JSON string; spec 266). The text passes after the typed decoding read a bare 'true' or '1' 4.8.0's
+    way, so _finish_sql_result puts these strings back after them."""
+    rows = getattr(result, "rows", None)
+    if not rows:
+        return {}
+    names = {n.strip('"').lower() for n in getattr(sql_query, "typed_value_columns", None) or []}
+    idx = {i for i, c in enumerate(result.columns or []) if str(c).strip('"').lower() in names}
+    idx.update(getattr(sql_query, "rel_prop_text_columns", None) or [])
+    out = {}
+    for r, row in enumerate(rows):
+        for i in idx:
+            v = row[i] if i < len(row) else None
+            if isinstance(v, str) and v[:2] in ("\x01S", "\x01J"):
+                text = decode_typed_text(v)
+                if isinstance(text, str):
+                    out[(r, i)] = text
+    return out
 
 
 def _decode_typed_value_columns(result, sql_query) -> None:
@@ -2213,6 +2240,11 @@ class QueryMixin:
         parameters = parameters or {}
         plan = native_plan.plan_query(parsed, parameters)
         if plan is None or native_plan.native_gate(self) is not None or self._names_mapped_label(parsed):
+            return None
+        if self._typed_storage and native_plan.reads_stored_values(plan):
+            # spec 266 T029 (c): the executor reads stored bytes with no marker; the SQL path reads them typed
+            self._typed_rerouted_sql = getattr(self, "_typed_rerouted_sql", 0) + 1
+            logger.debug("typed namespace: a native plan that reads stored values runs on the SQL path")
             return None
         sql_query = None
         if "columns" not in plan:

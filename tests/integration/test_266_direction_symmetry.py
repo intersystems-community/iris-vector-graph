@@ -63,9 +63,21 @@ FORMS = {
 }
 
 
-@pytest.mark.parametrize("form", sorted(FORMS))
-def test_a_typed_read_is_the_same_both_ways_and_the_value_written(eng, pair, form):
+NUL_IN_A_MAP = pytest.mark.xfail(
+    strict=True, reason="a map's \"\\u0000\" reads as '' (_decode_empty_json_strings, 4.6.0 R274), and on a typed namespace "
+    "it is the marked string NUL: open design question for the lead")
+
+
+@pytest.mark.parametrize("route", ["sql", "native"])
+@pytest.mark.parametrize("form", [pytest.param(f, marks=NUL_IN_A_MAP) if f == "properties" else f for f in sorted(FORMS)])
+def test_a_typed_read_is_the_same_both_ways_and_the_value_written(eng, pair, form, route):
+    """Each form on the SQL route (native_cypher=False) and on the engine's default, which runs a plan it compiled
+    natively where it has one."""
+    from iris_vector_graph.engine import IRISGraphEngine
+
     a, _b = pair
+    if route == "sql":
+        eng = IRISGraphEngine(eng.conn, embedding_dimension=4, native_cypher=False)
     tail = FORMS[form]
     canonical = _rows(eng, "MATCH (a {node_id: $a})-[:DS266R]->(b) " + tail, a)
     mirror = _rows(eng, "MATCH (b)<-[:DS266R]-(a {node_id: $a}) " + tail, a)

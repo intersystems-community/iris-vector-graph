@@ -118,7 +118,8 @@ def _carry_value_kind(expr, sql, alias, prev_kinds, has_agg, context) -> None:
 
 def _typed_stage_value_sql(expr, sql, context) -> Optional[tuple]:
     """`(read, companion)` for a RETURN of a WITH column that carries its marker (`_carry_value_kind`): a marked "S"
-    as that string, anything else through CY_TYPED as 4.8.0 reads it. None for any other item."""
+    as that string, anything else through CY_TYPED as 4.8.0 reads it. None for any other item. SQL's `||` drops a
+    $Char(0), the bytes of the marked string NUL, so that one is its JSON text marked "J"."""
     if not isinstance(expr, ast.Variable):
         return None
     col = (context.__dict__.get("value_kind_cols") or {}).get(expr.name)
@@ -126,7 +127,8 @@ def _typed_stage_value_sql(expr, sql, context) -> Optional[tuple]:
     if col is None or not stage:
         return None
     kind = f"{stage}.{col}"
-    return f"CASE WHEN {kind} = 'S' THEN CHAR(1) || 'S' || {sql} ELSE {_fn('CY_TYPED')}({sql}) END", kind
+    return (f"CASE WHEN {kind} = 'S' AND {sql} = '' THEN CHAR(1) || 'J' || '\"\\u0000\"' "
+            f"WHEN {kind} = 'S' THEN CHAR(1) || 'S' || {sql} ELSE {_fn('CY_TYPED')}({sql}) END"), kind
 
 
 def _typed_rel_prop_sql(alias: str, key: str, plain: str) -> str:
@@ -6810,7 +6812,8 @@ def _tts_select_result(cypher_query, context, metadata, order_by_items):
     if fetch_first_unsafe and order_by_items and (_has_skip or _has_limit):
         import re as _re_sort
 
-        _join_alias_re = _re_sort.compile(r"\b(?:%EXACT\()?(?:p\d+\.val|_r\.p\d+__val)\)?")
+        # spec 266: a typed sort key reads its row, CY_SORT_ID(pN.%ID)
+        _join_alias_re = _re_sort.compile(r"\b(?:%EXACT\()?(?:p\d+\.val|_r\.p\d+__val)\)?|\bp\d+\.%ID\b")
         # Aggregates and bare node/edge/label aliases only exist inside the
         # derived table that apply_pagination wraps; project them too.
         _inner_scope_re = _re_sort.compile(
@@ -26090,11 +26093,28 @@ def _collected_node_id(var_name, context) -> Optional[str]:
     return None
 
 
-def _edge_props_sql(qualifiers: str) -> str:
+def _edge_props_sql(qualifiers: str, context=None) -> str:
     """A relationship's properties as the JSON object of a returned relationship value (`RETURN r`, `[r]`, a path's
     relationships): each value with its type, as properties(r) reads it (4.6.0 R301: a Cypher CREATE stores 7 as the
-    text "7", which `RETURN r` showed as it is stored; the stored qualifiers are not changed)."""
-    return f"COALESCE({_fn('CY_RETYPE_MAP')}({qualifiers}), '{{}}')"
+    text "7", which `RETURN r` showed as it is stored; the stored qualifiers are not changed). On a typed namespace a
+    row of rdf_edges itself reads with its marker (`_typed_rel_map_sql`)."""
+    return f"COALESCE({_typed_rel_map_sql(qualifiers, context)}, '{{}}')"
+
+
+def _typed_rel_map_sql(qualifiers: str, context=None) -> str:
+    """CY_RETYPE_MAP of `qualifiers`, or spec 266's CY_RPROPS_MAP_T when this translation is typed and `qualifiers` is
+    an rdf_edges row's own column (`eN.qualifiers`, not an undirected match's UNION row or a stage's copy), whose key
+    columns it reads the row marker by."""
+    m = re.fullmatch(r"(e\d+)\.qualifiers", qualifiers)
+    if (
+        m is None
+        or not _translation_typed.get()
+        or context is None
+        or m.group(1) in getattr(context, "_undirected_aliases", set())
+    ):
+        return f"{_fn('CY_RETYPE_MAP')}({qualifiers})"
+    a = m.group(1)
+    return f"{_fn('CY_RPROPS_MAP_T')}({a}.qualifiers, {a}.graph_id, {a}.s, {a}.p, {a}.o_id, {a}.ekey)"
 
 
 def _graph_value_sql(var_name, context):
@@ -26120,7 +26140,7 @@ def _graph_value_sql(var_name, context):
         p_col = "_p" if alias in getattr(context, "_undirected_aliases", set()) else "p"
         return (
             f"'{{\"type\":\"' || {alias}.{p_col} || '\",\"props\":' || "
-            f"{_edge_props_sql(f'{alias}.qualifiers')} || '}}'"
+            f"{_edge_props_sql(f'{alias}.qualifiers', context)} || '}}'"
         )
     nid = f"{alias}.node_id"
     return (
@@ -26771,9 +26791,19 @@ def _expr_property_access(expr, context, segment):
         _node = base_sql if node_id else (
             f"(SELECT val FROM {_table('rdf_props')} WHERE s = {base_sql} AND \"key\" = '{prop}')"
         )
+        _map_read = f"{_fn('JSON_VALUE')}({base_sql}, '$.{_jsonpath_key(expr.property_name)}')"
+        if not node_id and _translation_typed.get() and getattr(context, "_typed_path_prop", None) is expr:
+            # spec 266: the element node's value as its JSON with its marker, marked "J"; the column is a typed-value
+            # column, so a map's or relationship's text that begins with $Char(1) is marked "S" as that string
+            _node = (
+                f"(SELECT CHAR(1) || 'J' || {_fn('CY_PJSON_T')}(val, graph_id, s, \"key\") FROM {_table('rdf_props')} "
+                f"WHERE s = {base_sql} AND \"key\" = '{prop}')"
+            )
+            _map_read = f"CASE WHEN {_map_read} %STARTSWITH CHAR(1) THEN CHAR(1) || 'S' || {_map_read} ELSE {_map_read} END"
+            context._typed_path_done = expr
         return (
             f"CASE WHEN ({base_sql}) IS NULL THEN NULL{_graph_whens}"
-            f" WHEN SUBSTRING({base_sql}, 1, 1) = '{{' THEN {_fn('JSON_VALUE')}({base_sql}, '$.{_jsonpath_key(expr.property_name)}')"
+            f" WHEN SUBSTRING({base_sql}, 1, 1) = '{{' THEN {_map_read}"
             f" ELSE {_node} END"
         )
     temporal = _temporal_field_of(expr.expression, base_sql, expr.property_name, context)
@@ -31735,7 +31765,7 @@ def _vlp_path_sql(context, path_var, what):
             else:
                 part = (
                     f"'[{{\"type\":\"' || {a}.{col} || '\",\"props\":' || "
-                    f"{_edge_props_sql(f'{a}.qualifiers')} || '}}]'"
+                    f"{_edge_props_sql(f'{a}.qualifiers', context)} || '}}]'"
                 )
         acc = part if acc is None else f"{_fn('LIST_CONCAT')}({acc}, {part})"
     return acc
@@ -31814,7 +31844,7 @@ def _expr_fn_path_funcs(fn, expr, context):
             # Each relationship as an object, inside a comprehension or list predicate (_fixed_path_relationships)
             objs = [
                 f"'{{\"type\":\"' || {a}.{'_p' if a in undirected_aliases else 'p'} || '\",\"props\":' || "
-                f"{_edge_props_sql(f'{a}.qualifiers')} || '}}'"
+                f"{_edge_props_sql(f'{a}.qualifiers', context)} || '}}'"
                 for a in aliases
             ]
             return "('[' || " + " || ',' || ".join(objs) + " || ']')"
@@ -32849,7 +32879,7 @@ def _expr_function_body(expr, context, segment):
                 if is_current_edge:
                     return (
                         f"CASE WHEN {alias}.p IS NULL THEN NULL "
-                        f"ELSE COALESCE({_fn('CY_RETYPE_MAP')}({alias}.qualifiers), '{{}}') END"
+                        f"ELSE COALESCE({_typed_rel_map_sql(f'{alias}.qualifiers', context)}, '{{}}') END"
                     )
                 if is_stage_edge:
                     return (
@@ -34013,7 +34043,7 @@ def translate_return_clause(ret, context):
                 q_col = f"{alias_name}.qualifiers"
                 edge_json = (
                     f'\'{{"type":"\' || {p_col} || \'","props":\' || '
-                    f"{_edge_props_sql(q_col)} || '}}'"
+                    f"{_edge_props_sql(q_col, context)} || '}}'"
                 )
                 context.select_items.append(f"{edge_json} AS {_safe_alias(prefix)}")
                 _add_json_value_alias(context, _safe_alias(prefix))  # 4.6.0 R314: the dict, as [r] answers it
@@ -34098,6 +34128,8 @@ def translate_return_clause(ret, context):
         context._typed_list_elem = item.expression if _is_row_list_elem(item.expression, context) else None
         context._typed_list_elem_done = False
         context._typed_coalesce = item.expression if _is_typed_coalesce(item.expression, context) else None
+        # spec 266: the RETURN item that is a list element's property reads a node element typed (_expr_prop_access)
+        context._typed_path_prop = item.expression if isinstance(item.expression, ast.PropertyAccessExpression) else None
         # 4.6.0 R314: a RETURN's collect(r) lists the relationships, not their types (a WITH's keeps the types, which
         # the stages after it read)
         context._rel_collect = {
@@ -34127,6 +34159,7 @@ def translate_return_clause(ret, context):
         finally:
             context._rel_collect = None
             context._typed_coalesce = None
+            context._typed_path_prop = None
             context._graph_value_elems = False
             context._typed_rel_prop = False
             context._typed_arith = None
@@ -34276,8 +34309,8 @@ def translate_return_clause(ret, context):
                 # SQL; the engine answers the list, map or dict
                 _add_json_value_alias(context, safe)
             _sum_typed = getattr(context, "_typed_sum_done", None) == id(item.expression)
-            if _sum_typed:
-                context.typed_value_aliases.append(safe)  # R250: the CY_TYPED sum carries its own mark
+            if _sum_typed or getattr(context, "_typed_path_done", None) is item.expression:
+                context.typed_value_aliases.append(safe)  # R250: the CY_TYPED sum carries its own mark; spec 266's path read
             if _is_bool_valued(item.expression, context):
                 context.bool_expr_aliases.append(safe)
             if _is_bool_list_valued(item.expression, context):

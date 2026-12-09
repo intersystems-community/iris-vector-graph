@@ -100,3 +100,36 @@ def test_every_engine_read_of_a_node_value_goes_through_node_value_sql():
     for mod in ("iris_vector_graph._engine.nodes_edges", "iris_vector_graph._engine.query"):
         assert not [s for s in _code.module_strings(mod) if ".CY_TYPED(val)" in s], mod
         assert "node_value_sql" in _code.module_names(mod), mod
+
+
+class _Cursor:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def execute(self, sql, params):
+        self.sql = sql
+
+    def fetchall(self):
+        return self.rows
+
+    def close(self):
+        pass
+
+
+@pytest.mark.parametrize(
+    "typed, want",
+    [(True, [True, False, [1, 2], {"a": 1}, "true", 7, "x"]),
+     (False, ["true", "false", "[1, 2]", '{"a": 1}', "true", 7, "x"])],
+)
+def test_the_property_scans_read_a_typed_namespaces_value_as_its_row_says(typed, want):
+    """On a typed namespace an unmarked 'true' or list text is that boolean or list (a string spelled so carries the
+    "S" marker), so get_property_pairs / _values / _pairs_like read each value as get_node does; 4.8.0's scans answer
+    the stored text."""
+    stored = ["true", "false", "[1, 2]", '{"a": 1}', "\x01Strue", "\x01N7", "x"]
+    eng = IRISGraphEngine.__new__(IRISGraphEngine)
+    eng.__dict__["_typed_on"] = typed
+    eng.conn = type("C", (), {"cursor": lambda self: _Cursor([(f"n{i}", v) for i, v in enumerate(stored)])})()
+    assert [v for _, v in eng.get_property_pairs("p")] == want
+    assert [v for _, v in eng.get_property_pairs_like("p", "%")] == want
+    eng.conn = type("C", (), {"cursor": lambda self: _Cursor([(v,) for v in stored])})()
+    assert eng.get_property_values("p") == want

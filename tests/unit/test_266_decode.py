@@ -81,3 +81,43 @@ def test_unmarked_text_reads_as_4_8_0_reads_it(stored, node_reading):
 @pytest.mark.parametrize("value", [None, 5, 2.5, True, [1], {"a": 1}, "plain", ""])
 def test_a_value_without_a_mark_passes_decode_typed_text_unchanged(value):
     assert decode_typed_text(value) == value
+
+
+@pytest.mark.parametrize("text", ["\x01N5", "\x01Strue", "\x01J1"])
+def test_a_relationship_leaf_that_begins_with_char_1_is_the_users_string(text):
+    """CY_REL_PROP answers a leaf's own text: a string that begins with $Char(1) is the user's (the T010 matrix's
+    `str_char1`, '\x01N5'), not a mark. A typed read of a leaf (CY_RPROP_T) is a typed-value column instead."""
+    from iris_vector_graph.prop_values import parse_rel_prop_text
+
+    assert parse_rel_prop_text(text) == text
+
+
+class _TypedEngine:
+    _typed_storage = True
+
+    def get_table_mapping(self, label):
+        return None
+
+
+@pytest.mark.parametrize(
+    "cypher",
+    [
+        "MATCH (n:L) RETURN n.p AS x",
+        "MATCH (n:L) WITH n.p AS x RETURN x",
+        "MATCH p = (n:L)-[:R]->() RETURN nodes(p)[0].p AS x",
+    ],
+)
+@pytest.mark.parametrize("stored, want", [("\x01Strue", "true"), ("\x01S1", "1"), ("\x01S[1, 2]", "[1, 2]"),
+                                          ('\x01J"false"', "false"), ("\x01S{}", "{}")])
+def test_a_value_its_mark_says_is_a_string_stays_that_string_through_the_result_decoding(cypher, stored, want):
+    """The later passes of _finish_sql_result (bool text, relationship text, numbers, map text, mixed) read text
+    4.8.0's way; a value a mark already typed as a string is not read again."""
+    from iris_vector_graph._engine.query import _finish_sql_result
+    from iris_vector_graph.cypher import translator
+    from iris_vector_graph.cypher.parser import parse_query
+    from iris_vector_graph.result import IVGResult
+
+    sq = translator.translate_to_sql(parse_query(cypher), {}, engine=_TypedEngine())
+    out = _finish_sql_result(IVGResult(columns=["x"], rows=[[stored], ["true"]]), sq)
+    assert out.rows[0] == [want] and type(out.rows[0][0]) is str
+    assert out.rows[1] == [True], "an unmarked 'true' still reads as 4.8.0 reads it"

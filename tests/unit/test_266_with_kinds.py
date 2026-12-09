@@ -33,7 +33,17 @@ def _sql(cypher, typed=True):
 
 
 def _read(col):
-    return f"CASE WHEN {col.rsplit('.', 1)[0]}.__k_{col.rsplit('.', 1)[1]} = 'S' THEN CHAR(1) || 'S' || {col} ELSE Graph_KG.CY_TYPED({col}) END"
+    k = f"{col.rsplit('.', 1)[0]}.__k_{col.rsplit('.', 1)[1]}"
+    return (f"CASE WHEN {k} = 'S' AND {col} = '' THEN CHAR(1) || 'J' || '\"\\u0000\"' "
+            f"WHEN {k} = 'S' THEN CHAR(1) || 'S' || {col} ELSE Graph_KG.CY_TYPED({col}) END")
+
+
+def test_a_marked_nul_string_reads_as_its_json():
+    """SQL's `||` drops a $Char(0), the bytes of the marked one-character string NUL, so that string is spelled as
+    its JSON, "\\u0000", marked "J"."""
+    from iris_vector_graph.prop_values import read_prop_value
+
+    assert read_prop_value("\x01J" + '"\\u0000"') == "\x00"
 
 
 @pytest.fixture(autouse=True)
@@ -75,3 +85,26 @@ def test_a_with_star_drops_the_companion():
     star stage may not have."""
     sql = _sql("MATCH (n:L) WITH n.p AS x WITH * RETURN x")
     assert "__k_x = 'S'" not in sql.split("\n)\n")[-1]
+
+
+PATH_READ = "(SELECT CHAR(1) || 'J' || Graph_KG.CY_PJSON_T(val, graph_id, s, \"key\") FROM Graph_KG.rdf_props WHERE s = "
+
+
+def test_a_path_elements_property_in_a_return_is_its_typed_json():
+    """`RETURN nodes(p)[0].k` reads the element node's row as CY_PJSON_T's JSON, marked "J", in a typed-value column
+    (a string '1' stays the string), not the stored bytes the column guessed from. The column's other branches (a
+    map's or a relationship's JSON) answer their text, a text that begins with $Char(1) marked "S" as that string."""
+    r = translator.translate_to_sql(parse_query("MATCH p = (n:L)-[:R]->() RETURN nodes(p)[0].k"), {},
+                                    engine=_Engine(True))
+    sql = r.sql if isinstance(r.sql, str) else r.sql[-1]
+    assert PATH_READ in sql
+    assert "SELECT val FROM Graph_KG.rdf_props" not in sql
+    assert "%STARTSWITH CHAR(1) THEN CHAR(1) || 'S' || " in sql
+    assert r.typed_value_columns == ["_nodes_p__0__k"] or len(r.typed_value_columns) == 1
+
+
+def test_a_path_elements_property_elsewhere_reads_the_stored_bytes():
+    """A WHERE or a WITH compares and carries the bytes, as 4.8.0's does; only the RETURN item itself is typed."""
+    assert PATH_READ not in _sql("MATCH p = (n:L)-[:R]->() WHERE nodes(p)[0].k = 'a' RETURN n")
+    assert PATH_READ not in _sql("MATCH p = (n:L)-[:R]->() WITH nodes(p)[0].k AS x RETURN x")
+    assert PATH_READ not in _sql("MATCH p = (n:L)-[:R]->() RETURN nodes(p)[0].k", typed=False)
