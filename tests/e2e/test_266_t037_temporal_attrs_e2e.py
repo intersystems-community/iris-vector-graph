@@ -318,13 +318,15 @@ def test_erasing_a_node_takes_the_markers_of_its_edges(world):
 # --------------------------------------------------------------------------- written before the upgrade (FR-017)
 
 #: What 4.8.0's TemporalIndex stored for an attribute, as the Native API sets it: the value of ``%GetNext``, which is
-#: an ObjectScript number for a JSON number or boolean and the text of a string (and of an object reference for a
-#: list or map). 4.8.0 read it back as a JSON number when it is a number and as a string otherwise.
+#: an ObjectScript number for a JSON number, the text '1' or '0' for a boolean, a string's text, and the text of an
+#: object reference for a list or map (each measured on 0ea6d924's TemporalIndex, the 4.8.0 body). 4.8.0 read it back
+#: as a JSON number when it is a number and as a string otherwise.
 LEGACY = {
     "int": (1, 1),
     "double": (0.95, 0.95),  # a $DOUBLE, as the Native API sets a Python float: a number
     "decimal": ("0.95", "0.95"),  # set as text, as %GetNext of a JSON string gives it: it stays text
-    "bool_as_1": (0, 0),
+    "bool_text": ("1", "1"),
+    "number_0": (0, 0),
     "oref_text": ("5@%Library.DynamicArray", "5@%Library.DynamicArray"),
     "text_true": ("true", "true"),
     "text_list": ("[1,2]", "[1,2]"),

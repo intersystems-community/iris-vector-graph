@@ -956,7 +956,8 @@ class TemporalMixin:
                 edge["ts"], edge["s"], edge["p"], edge["o"]
             )
 
-        Returns an empty dict when no attrs were stored for this edge.
+        Returns an empty dict when no attrs were stored for this edge. Each value is the kind it was written as
+        (spec 266): ``1.0`` a float, ``True`` a boolean, ``[1, 2]`` a list, ``'1'`` a string.
         """
         result = self._iris_obj().classMethodValue(
             "Graph.KG.TemporalIndex", "GetEdgeAttrs",
