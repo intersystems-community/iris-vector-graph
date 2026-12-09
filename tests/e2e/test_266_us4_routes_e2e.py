@@ -38,7 +38,7 @@ POST_CASES = ["bool_true", "bool_false", "int_1", "float_0_95", "float_1_0", "st
               "list_12", "map_a1", "str_empty"]
 ASOF_CASES = ["int_1", "float_0_95", "float_1_0", "float_1e20", "float_1e300", "float_nan", "float_inf", "float_ninf",
               "float_neg0", "bool_true", "bool_false", "str_1", "str_0_95", "str_true", "str_list", "str_p1d", "list_12",
-              "list_nested", "map_a1", "str_empty"]
+              "list_nested", "map_a1", "str_empty", "str_char1"]
 #: as-of cases beside the shared fixture's: a float past what a 64-bit integer holds, which a $DOUBLE keeps
 EXTRA_VALUES = {"float_1e300": 1e300}
 

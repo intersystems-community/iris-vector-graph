@@ -37,7 +37,7 @@ def _model_history(w, seed=265, revisions=60):
     led = w.engine.ledger
     led.enable()
     # the changesets write each weight as its text: 4.8.0 reads a relationship's digit text back as the number, and a
-    # typed namespace (spec 266) as the string it was written as
+    # typed namespace as the string it was written as (spec 266 US1: a string stays a string)
     typed = w.engine._typed_storage
     nodes, rels, out, serial = {}, {}, [], 0
     for _ in range(revisions):

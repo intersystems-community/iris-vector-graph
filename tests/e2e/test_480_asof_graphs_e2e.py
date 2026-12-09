@@ -163,7 +163,8 @@ def test_asked_for_the_marker_each_kind_comes_back_as_the_unreadable_value_where
         unreadable="marker",
     )
     # the qualifier that could not be read is the unreadable value, and its neighbour is its own value: the text
-    # "2020" it was written as, which 4.8.0 reads as the number and a typed namespace (spec 266) as the string
+    # "2020" it was written as, which 4.8.0 reads as the number and a typed namespace as the string (spec 266 US1: a
+    # string stays a string)
     assert _rows(res) == [(UNREADABLE, "2020" if e._typed_storage else 2020)]
     res = e.execute_cypher(
         f"MATCH (n {{id: '{a}'}}) RETURN labels(n) AS labels", as_of=rev.seq, unreadable="marker"

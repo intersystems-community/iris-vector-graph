@@ -171,3 +171,51 @@ def test_a_typed_namespaces_live_read_is_typed(monkeypatch):
     monkeypatch.setattr(translator, "TYPED_READS", False)
     sql = translator.translate_to_sql(parse_query(SHAPES["return"]), {}, engine=_Engine()).sql
     assert "Graph_KG.CY_TYPED_ID(p2.%ID)" in sql
+
+
+def test_an_as_of_return_of_a_relationship_leaf_is_an_as_of_marked_column(monkeypatch):
+    """The RETURN column of an as-of leaf read through CY_RPROP_AT is listed (SQLQuery.as_of_rel_columns), so the
+    result decoding reads its marks; a live read lists none."""
+    monkeypatch.setattr(translator, "TYPED_READS", False)
+    cypher = "MATCH (a:L)-[r:R]->(b) RETURN a.id AS a, r.p AS p"
+    with translator.data_schema("IVGASOF1"), translator.as_of_marks(True):
+        marked = translator.translate_to_sql(parse_query(cypher), {})
+    with translator.data_schema("IVGASOF1"), translator.as_of_marks(False):
+        unmarked = translator.translate_to_sql(parse_query(cypher), {})
+    live = translator.translate_to_sql(parse_query(cypher), {})
+    assert (marked.as_of_rel_columns, unmarked.as_of_rel_columns, live.as_of_rel_columns) == ([1], [], [])
+
+
+@pytest.mark.parametrize("raw, want", [
+    ("\x01DNAN", "nan"), ("\x01DINF", float("inf")), ("\x01D-INF", float("-inf")), ("\x01D-0.0", -0.0),
+    ("\x01S1", "1"), ("\x01S\x01N5", "\x01N5"), ("5", 5), ("2.5", 2.5),
+])
+def test_an_as_of_marked_relationship_column_reads_each_mark(raw, want):
+    """CY_RPROP_AT's answer: a leaf its row's marker types is marked (a float "D", NaN and the infinities as the
+    words a relationship stores, "NAN", "INF", "-INF"; a string "S", and so is a string that begins with $Char(1));
+    any other leaf is 4.8.0's text, read as 4.8.0 reads it. The decoding is prop_values.decode_typed_text, the one
+    every typed column uses."""
+    import math
+
+    from iris_vector_graph._engine.query import _finish_sql_result
+    from iris_vector_graph.result import IVGResult
+
+    with translator.data_schema("IVGASOF1"), translator.as_of_marks(True):
+        sq = translator.translate_to_sql(parse_query("MATCH (a:L)-[r:R]->(b) RETURN r.p AS p"), {})
+    (got,) = _finish_sql_result(IVGResult(columns=["p"], rows=[[raw]]), sq).rows[0]
+    if want == "nan":
+        assert isinstance(got, float) and math.isnan(got)
+    else:
+        assert (got, type(got)) == (want, type(want))
+        if isinstance(want, float):
+            assert math.copysign(1, got) == math.copysign(1, want)
+
+
+def test_a_live_relationship_column_keeps_a_users_char_1_string():
+    """Off an as-of read a relationship text column is CY_REL_PROP's leaf text, and a string that begins with
+    $Char(1) and D is the user's (tests/unit/test_266_decode.py's rule for N)."""
+    from iris_vector_graph._engine.query import _finish_sql_result
+    from iris_vector_graph.result import IVGResult
+
+    sq = translator.translate_to_sql(parse_query("MATCH (a:L)-[r:R]->(b) RETURN r.p AS p"), {})
+    assert _finish_sql_result(IVGResult(columns=["p"], rows=[["\x01D5"]]), sq).rows[0] == ["\x01D5"]

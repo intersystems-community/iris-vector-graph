@@ -38,6 +38,10 @@ A writer stores each kind in a form whose bytes already say it, so markers stay 
 - a node float the ledger applies (`Graph.KG.TypedLedgerApply`) is its FloatText, Python's `repr` (`0.5`, `-0.0`,
   `1e+300`, `nan`, `inf`, `-inf`), with the marker `F`: the bytes 4.8.0's own ledger writes, so 4.8.0's `verify()`
   reads the stored text as its record's, on every driver, and 4.8.0 reads the value by its own rule (a string);
+- a node float in an as-of read's scratch rows (`asof_scratch`, spec 265) is stored the same way, its recorded
+  FloatText with `vmark` `F`, whoever wrote it: the scratch column hands `CY_TYPED_AT` IRIS's text of a `$DOUBLE`,
+  which spells `1e300` as 301 digits and `-0.0` as `0` (measured on driver 5.4.1). An as-of filter then compares the
+  text, and the typed comparison is US3's; `ORDER BY` orders number text by its value;
 - a relationship float is a JSON number spelled with a point or an exponent (`1.0`, `1e+20`), written by IVG's own
   JSON builder (`CY_QSET_T`), which splices the number's text into the qualifiers: `%Set(key, text, "number")` stores
   `1.0` as `1`, while `%FromJSON` and `%ToJSON` keep a number token byte for byte (research.md R4), so 4.8.0 reads
