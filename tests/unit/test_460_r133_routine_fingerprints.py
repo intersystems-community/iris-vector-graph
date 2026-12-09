@@ -116,9 +116,9 @@ def test_a_second_run_re_creates_nothing():
     result = _run(ns)
     assert ns.created == []
     # every routine setup declares (57 through 4.6.5; 4.7.0 adds CY_LIST_KINDS; spec 266 adds the 15 typed routines, CY_PJSON_T and
-    # CY_RPJSON_T, and the walks CY_VLP_PATHS_T and CY_VLP_CHAIN_T)
+    # CY_RPJSON_T, the walks CY_VLP_PATHS_T and CY_VLP_CHAIN_T, and US1 CY_MARK_PROP_T)
     every = len({routine_name(s) for s in GraphSchema.get_procedures_sql_list() if routine_name(s)})
-    assert every == 80
+    assert every == 81
     assert result == {"created": [], "unchanged": every, "failed": {}}
 
 

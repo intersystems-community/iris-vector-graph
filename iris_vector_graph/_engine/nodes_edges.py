@@ -25,6 +25,7 @@ from iris_vector_graph.routing import graph_scope_predicate
 from iris_vector_graph.schema import GraphSchema, guard_from
 from iris_vector_graph.typed_kinds import REL_FLOAT_WORDS, rel_marked_text, rel_marker, rel_write
 from iris_vector_graph.schema_name import rewrite_schema_text
+from iris_vector_graph.typed_writes import node_mark, val_params, val_sql
 
 logger = logging.getLogger(__name__)
 
@@ -296,15 +297,18 @@ def _check_create_nodes(nodes: List[Any]) -> None:
             check_width("bulk_create_nodes", "property key", key, KEY_WIDTH, where)
 
 
-def _server_loader_node(node: Dict[str, Any]) -> Dict[str, Any]:
+def _server_loader_node(node: Dict[str, Any], typed: bool = False) -> Dict[str, Any]:
     """One node of `Graph.KG.EdgeScan.BulkIngestNodesSQL`'s JSON: `id`, `labels`, `props` and, when a value is a
     float, `doubles`, the keys whose value (sent as the float's repr text) the class stores as a $DOUBLE.
 
     Every value is `prop_value`'s (4.6.4): an int a JSON integer, which the class stores as an IRIS integer; a
     boolean, list, map or string its text. A class deployed before 4.6.4 ignores `doubles` and stores each value's
-    text, as it always did."""
+    text, as it always did. In a typed namespace (spec 266) `markers` maps each key whose value carries a marker to
+    its letter (typed_writes.node_mark); the class marks every row it inserts from it, killing the marker of a key it
+    does not name. Without `markers` it writes as 4.8.0 does."""
     props: Dict[str, Any] = {}
     doubles = []
+    markers: Dict[str, str] = {}
     for k, v in {"id": node["id"], **(node.get("properties") or {})}.items():
         if v is None:
             continue
@@ -313,9 +317,13 @@ def _server_loader_node(node: Dict[str, Any]) -> Dict[str, Any]:
             doubles.append(k)
             bound = repr(bound)
         props[k] = bound
+        if typed and (mark := node_mark(v)):
+            markers[k] = mark
     out = {"id": node["id"], "labels": node.get("labels", []), "props": props}
     if doubles:
         out["doubles"] = doubles
+    if typed:
+        out["markers"] = markers
     return out
 
 
@@ -419,6 +427,14 @@ class NodesEdgesMixin:
     def _bulk_sql(self, kind: str) -> str:
         """`GraphSchema.get_bulk_insert_sql(kind)`, written for Graph_KG, in this engine's IVG Schema (spec 262)."""
         return rewrite_schema_text(GraphSchema.get_bulk_insert_sql(kind), getattr(self, "_schema_prefix", "Graph_KG"))
+
+    def _typed_writes(self) -> bool:
+        """Whether this engine's namespace stores typed values (spec 266: ``^IVG.Typed("on")``), so its node writers
+        mark what they write (iris_vector_graph/typed_writes.py). Read once per engine, and set by
+        ``initialize_schema()``; a connection that is not IRIS's has no namespace and writes as 4.8.0 does."""
+        from iris_vector_graph.typed_writes import cached_typed_on
+
+        return cached_typed_on(self)
 
     def bulk_load_session(
         self, max_retries: int = 3, rebuild_indexes: bool = True, incremental: bool = True
@@ -1152,6 +1168,8 @@ class NodesEdgesMixin:
                 props["id"] = node_id
             # spec 214 FR-019: __graph pseudo-property no longer written; graph_id is a real column
 
+            # spec 266: in a typed namespace each value marks itself as the row goes in (typed_writes)
+            typed = _children_scoped and self._typed_writes()
             prop_data = []
             for k, v in props.items():
                 if v is None:
@@ -1159,7 +1177,8 @@ class NodesEdgesMixin:
                 # 4.6.4: the value as a Cypher write binds it (a number as the number; it was its text)
                 val_str = prop_value(v)
                 if _children_scoped:
-                    prop_data.append([graph_id, node_id, k, val_str, graph_id, node_id, k])
+                    prop_data.append([graph_id, node_id, k, *val_params(typed, graph_id, node_id, k, v, val_str),
+                                      graph_id, node_id, k])
                 else:
                     prop_data.append([node_id, k, val_str, node_id, k])
 
@@ -1177,7 +1196,7 @@ class NodesEdgesMixin:
                 # and skips the write, and create_node still returns True.
                 prop_sql = (
                     f'INSERT INTO {self._t("rdf_props")} (graph_id, s, "key", val) '
-                    f"SELECT ?, ?, ?, ? WHERE NOT EXISTS ("
+                    f"SELECT ?, ?, ?, {val_sql(self._ivg_schema, typed)} WHERE NOT EXISTS ("
                     f'SELECT 1 FROM {guard_from(self._t("rdf_props"))} '
                     f'WHERE graph_id = ? AND s = ? AND "key" = ?)'
                 )
@@ -1239,9 +1258,11 @@ class NodesEdgesMixin:
         present = self._registered_endpoints(cursor, wanted, scoped)
         node_sql = self._bulk_sql("nodes_with_graph" if scoped else "nodes")
         props = self._t("rdf_props")
+        typed = children_scoped and with_id and self._typed_writes()
         if children_scoped:
             id_sql = (
-                f'INSERT INTO {props} (graph_id, s, "key", val) SELECT ?, ?, ?, ? WHERE NOT EXISTS ('
+                f'INSERT INTO {props} (graph_id, s, "key", val) SELECT ?, ?, ?, {val_sql(self._ivg_schema, typed)} '
+                "WHERE NOT EXISTS ("
                 f"SELECT 1 FROM {guard_from(props)} WHERE COALESCE(graph_id, '') = COALESCE(?, '') AND s = ? "
                 f'AND "key" = ?)'
             )
@@ -1268,7 +1289,8 @@ class NodesEdgesMixin:
                 continue
             value = prop_value(node_id)
             if children_scoped:
-                cursor.execute(id_sql, [graph_id, node_id, "id", value, graph_id, node_id, "id"])
+                cursor.execute(id_sql, [graph_id, node_id, "id", *val_params(typed, graph_id, node_id, "id", node_id, value),
+                                        graph_id, node_id, "id"])
             else:
                 cursor.execute(id_sql, [node_id, "id", value, node_id, "id"])
 
@@ -2063,15 +2085,18 @@ class NodesEdgesMixin:
                 # 4.6.4: each value as create_node binds it (`prop_value`), so a number is stored as the number and
                 # reads back as one; it was its text. JSON cannot tell 2.0 from 2, so a float is sent as its repr and
                 # named in `doubles`, which the class stores as a $DOUBLE (what a Cypher write of a float stores).
-                normalized = [_server_loader_node(n) for n in nodes if n.get("id")]
+                typed = self._typed_writes()  # spec 266: the class marks the rows it inserts (_server_loader_node)
+                # FR-026: in a typed namespace the twin runs the 4.8.0 loader and marks the rows it inserted
+                loader = (("Graph.KG.TypedNodeWrite", "BulkIngestNodesSQLT") if typed
+                          else ("Graph.KG.EdgeScan", "BulkIngestNodesSQL"))
+                normalized = [_server_loader_node(n, typed) for n in nodes if n.get("id")]
                 created = []
                 for i in range(0, len(normalized), _BULK_CHUNK_SIZE):
                     chunk = normalized[i : i + _BULK_CHUNK_SIZE]
                     count = int(
                         _call_classmethod_large(
                             iris_obj,
-                            "Graph.KG.EdgeScan",
-                            "BulkIngestNodesSQL",
+                            *loader,
                             _json.dumps(chunk),
                         )
                     )
@@ -2118,8 +2143,10 @@ class NodesEdgesMixin:
             label_sql = self._bulk_sql(
                 "rdf_labels_with_graph" if _children_scoped else "rdf_labels"
             )
+            # spec 266: in a typed namespace each value marks itself as the row goes in (typed_writes)
+            typed = _children_scoped and self._typed_writes()
             prop_sql = self._bulk_sql(
-                "rdf_props_with_graph" if _children_scoped else "rdf_props"
+                ("rdf_props_with_graph_typed" if typed else "rdf_props_with_graph") if _children_scoped else "rdf_props"
             )
 
             # 3. Collect and prepare data
@@ -2164,9 +2191,10 @@ class NodesEdgesMixin:
                         continue
                     val_str = prop_value(v)  # 4.6.4: a number as the number, as create_node binds it
                     if _children_scoped:
-                        # params: [graph_id, s, key, val, graph_id, s, key]
+                        # params: [graph_id, s, key, val, graph_id, s, key], val as typed_writes.val_params has it
                         all_props.append(
-                            (node_graph, node_id, k, val_str, node_graph, node_id, k)
+                            (node_graph, node_id, k, *val_params(typed, node_graph, node_id, k, v, val_str),
+                             node_graph, node_id, k)
                         )
                     else:
                         # params: [s, key, val, s, key]
@@ -2426,14 +2454,17 @@ class NodesEdgesMixin:
                 # Inside a caller's transaction the loader runs on the cursor's own server process (see
                 # bulk_create_nodes)
                 iris_obj = txn.native() if txn.joined else self._iris_obj()
+                # spec 266 US1 (route N5, FR-026): in a typed namespace the twin runs the 4.8.0 loader and marks the
+                # id rows of the endpoints it registered
+                loader = (("Graph.KG.TypedNodeWrite", "BulkIngestEdgesSQLT") if self._typed_writes()
+                          else ("Graph.KG.EdgeScan", "BulkIngestEdgesSQL"))
                 n = 0
                 for i in range(0, len(normalized), _BULK_CHUNK_SIZE):
                     chunk = normalized[i : i + _BULK_CHUNK_SIZE]
                     n += int(
                         _call_classmethod_large(
                             iris_obj,
-                            "Graph.KG.EdgeScan",
-                            "BulkIngestEdgesSQL",
+                            *loader,
                             _json.dumps(chunk),
                             predicate,
                         )
@@ -2795,6 +2826,7 @@ class NodesEdgesMixin:
         graph_id = graph if graph is not None else ""
         _scoped = getattr(self, "_nodes_has_graph_id", True)
         _children_scoped = getattr(self, "_children_have_graph_id", True)
+        typed = _children_scoped and self._typed_writes()
         cursor = self.conn.cursor()
         txn = WriteTxn(self.conn, self._ivg_schema, cursor)
         try:
@@ -2834,10 +2866,11 @@ class NodesEdgesMixin:
                         [graph_id, node_id, k],
                     )
                     if v is not None:
+                        # spec 266: the DELETE's trigger took the old marker; the value sets its own (typed_writes)
                         cursor.execute(
                             f'INSERT INTO {self._t("rdf_props")} (graph_id, s, "key", val) '
-                            "VALUES (?, ?, ?, ?)",
-                            [graph_id, node_id, k, prop_value(v)],
+                            f"VALUES (?, ?, ?, {val_sql(self._ivg_schema, typed)})",
+                            [graph_id, node_id, k, *val_params(typed, graph_id, node_id, k, v, prop_value(v))],
                         )
                 else:
                     cursor.execute(
@@ -2855,9 +2888,10 @@ class NodesEdgesMixin:
                 if _children_scoped:
                     cursor.execute(
                         f'INSERT INTO {self._t("rdf_props")} (graph_id, s, "key", val) '
-                        f'SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM {guard_from(self._t("rdf_props"))} '
-                        'WHERE graph_id = ? AND s = ? AND "key" = ?)',
-                        [graph_id, node_id, "id", node_id, graph_id, node_id, "id"],
+                        f"SELECT ?, ?, ?, {val_sql(self._ivg_schema, typed)} WHERE NOT EXISTS (SELECT 1 FROM "
+                        f'{guard_from(self._t("rdf_props"))} WHERE graph_id = ? AND s = ? AND "key" = ?)',
+                        [graph_id, node_id, "id", *val_params(typed, graph_id, node_id, "id", node_id, node_id),
+                         graph_id, node_id, "id"],
                     )
                 else:
                     cursor.execute(

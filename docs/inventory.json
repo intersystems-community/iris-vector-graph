@@ -349,6 +349,7 @@
         "CY_QMERGE_T",
         "CY_QCOPY_T",
         "CY_JLEAF_T",
+        "CY_MARK_PROP_T",
         "Prop_SetT"
       ],
       "present": "setup",

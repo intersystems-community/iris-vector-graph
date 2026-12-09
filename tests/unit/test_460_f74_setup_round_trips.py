@@ -350,7 +350,8 @@ def _fresh_setup(monkeypatch, grants_per_object=0):
 #: as JSON with its marker). 582 with CY_VLP_PATHS_T and CY_VLP_CHAIN_T (US2: the walks, reading each relationship's
 #: properties by its marker). 585 with CY_QMERGE_T, CY_QCOPY_T and CY_JLEAF_T (US2: a typed relationship SET's
 #: marker and copy, and a typed path relationship's leaf in a list).
-FRESH_SETUP_ROUND_TRIPS = 585
+#: 590 with spec 266 US1's routine CY_MARK_PROP_T and the class Graph.KG.TypedNodeWrite at four round trips.
+FRESH_SETUP_ROUND_TRIPS = 590
 
 
 def test_a_fresh_setup_makes_a_fixed_number_of_round_trips(monkeypatch):
