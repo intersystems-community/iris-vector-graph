@@ -1132,6 +1132,26 @@ def _typed_same(ledger: Optional[str], table: Optional[str]) -> bool:
     return a == b and math.copysign(1.0, a) == math.copysign(1.0, b)
 
 
+def _prop_same(ledger: Optional[str], table: Optional[str]) -> bool:
+    """Whether a node value the ledger records is the value the tables hold.
+
+    Spec 266: a value the driver answers as a float (``read_canonical``) is a ``$DOUBLE``: driver 5.4.0 reads it as a
+    Python float and 5.4.1 as IRIS's text (``.80000000000000004441``), the text 4.8.0's genesis records in a version 1
+    record. So an untyped record's number text equals it by value, a typed string record names no number, and every
+    other untyped record keeps 4.8.0's comparison of texts."""
+    double = table.value if isinstance(table, _TableValue) and isinstance(table.value, float) else None
+    if double is not None:
+        kind = kind_of(ledger)
+        if kind == "string":
+            return False
+        if kind is None and ledger is not None and math.isfinite(double) and _NUMBER_TEXT.fullmatch(ledger):
+            try:
+                return float(ledger) == double and math.copysign(1.0, float(ledger)) == math.copysign(1.0, double)
+            except (OverflowError, ValueError):
+                return False
+    return ledger == table or _typed_same(ledger, table)
+
+
 def _plain(text: Optional[str]) -> Optional[str]:
     """A difference reports plain text, not the comparison's :class:`_TableValue`."""
     return None if text is None else str(text)
@@ -1191,7 +1211,10 @@ def read_canonical(
         for s, key, val, graph_id in cur.fetchall():
             if key in RESERVED_PROPERTIES:
                 continue
-            node_of(graph_id, s).props[key] = "" if val is None else str(val)
+            # spec 266: a value the driver answers as a float is a $DOUBLE (driver 5.4.0; 5.4.1 answers IRIS's text)
+            node_of(graph_id, s).props[key] = (
+                "" if val is None else _TableValue(str(val), val) if isinstance(val, float) else str(val)
+            )
         cur.execute(sql["rdf_edges"])
         for s, p, o, g, quals in cur.fetchall():
             g = _graph_key(g)
@@ -1290,7 +1313,7 @@ def compare(replayed: GraphState, canonical: GraphState) -> Tuple[List[DiffEntry
             for lbl in sorted(nb["labels"]):
                 entries.append(DiffEntry("node", nid, f"label:{lbl}", None, "", graph))
             for k, v in sorted(nb["props"].items()):
-                entries.append(DiffEntry("node", nid, f"prop:{k}", None, v, graph))
+                entries.append(DiffEntry("node", nid, f"prop:{k}", None, _plain(v), graph))
             continue
         if nb is None:
             entries.append(DiffEntry("node", nid, "", "", None, graph))
@@ -1312,9 +1335,9 @@ def compare(replayed: GraphState, canonical: GraphState) -> Tuple[List[DiffEntry
             va, vb = na["props"].get(k), nb["props"].get(k)
             if va is UNREADABLE:
                 if vb is not None:
-                    entries.append(DiffEntry("node", nid, f"prop:{k}", UNREADABLE, vb, graph))
-            elif va != vb and not _typed_same(va, vb):
-                entries.append(DiffEntry("node", nid, f"prop:{k}", va, vb, graph))
+                    entries.append(DiffEntry("node", nid, f"prop:{k}", UNREADABLE, _plain(vb), graph))
+            elif not _prop_same(va, vb):
+                entries.append(DiffEntry("node", nid, f"prop:{k}", va, _plain(vb), graph))
     unreadable_a = a["unreadable_rels"]
     for t in sorted(
         set(a["rels"]) | set(b["rels"]) | unreadable_a, key=lambda x: (x[0], x[1], x[2], x[3] or "")
