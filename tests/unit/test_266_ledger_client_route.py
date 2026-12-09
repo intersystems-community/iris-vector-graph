@@ -183,3 +183,21 @@ def test_post_commit_on_an_untyped_namespace_binds_as_4_8_0_did():
     sql = _post("", {"k": True})
     assert [p for s, p in sql if s.startswith("INSERT")] == [["", "n1", "k", True]]
     assert not [s for s, _ in sql if "CY_SET_PROP_T" in s]
+
+
+# ------------------------------------------------------------------------------------------------ redaction
+
+
+@pytest.mark.parametrize("typed_on, cls", [("1", "Graph.KG.TypedLedgerRedact"), ("", "Graph.KG.LedgerRedact")])
+def test_a_redaction_runs_at_the_typed_twin_on_a_typed_namespace(typed_on, cls):
+    """A typed namespace redacts through Graph.KG.TypedLedgerRedact, whose tombstones drop the type flags;
+    Graph.KG.LedgerRedact keeps its 4.8.0 body (FR-026) and redacts an untyped namespace."""
+    from iris_vector_graph.ledger import client
+
+    gl, native, eng = _ledger(typed_on)
+    native.classMethodValue = lambda c, m, *a: native.calls.append((c, m, a)) or json.dumps(
+        {"ok": True, "complete": True})
+    gl._refuse_in_caller_transaction = lambda what: None
+    assert gl.redact("g1").complete
+    assert [(c, m) for c, m, _ in native.calls if m == "Redact"] == [(cls, "Redact")]
+    assert client.REDACT_CLASS == "Graph.KG.LedgerRedact"
