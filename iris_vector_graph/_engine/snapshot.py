@@ -1925,7 +1925,8 @@ class SnapshotMixin:
                             self.create_node(tgt, labels=tgt_labels)
                     item = {"s": src, "p": pred, "o": tgt, "ts": ts, "w": w}
                     if attrs:
-                        item["attrs"] = {k: str(v) for k, v in attrs.items()}
+                        # each value as the line holds it: TemporalIndex stores its kind (spec 266 T037)
+                        item["attrs"] = attrs
                     temporal_batch.append(item)
                     if len(temporal_batch) >= batch_size:
                         self.bulk_create_edges_temporal(temporal_batch)
