@@ -120,3 +120,54 @@ def test_the_import_unwraps_and_reads_plain_relationship_strings_as_4_8_0_did(tm
     (_, _, props), (_, _, quals) = e.created
     assert props == {"s": "true", "t": "true"}
     assert quals["s"] == "1" and quals["p"] == 1 and math.isnan(quals["f"])
+
+
+class _SnapCursor:
+    """``SELECT *`` of each table: rdf_props answers its rows as the 5.4.1 driver does (an IRIS number stored in the
+    VARCHAR column comes back as text), with the column the archive asks for its stored kind (``CY_TYPED(val)``)."""
+
+    PROPS = [("", "n1", "i", "1", "\x01N1"), ("", "n1", "f", ".95", "\x01N.95"), ("", "n1", "d", "1.5", "\x01D1.5"),
+             ("", "n1", "s", "true", "true"), ("", "n1", "x", "\x01x", "\x01S\x01x"), ("", "n1", "z", "7", "7")]
+
+    def __init__(self):
+        self.sql, self.rows, self.description = [], [], []
+
+    def execute(self, sql, params=None):
+        self.sql.append(sql)
+        if "FROM Graph_KG.rdf_props" in sql:
+            self.description = [(c, None) for c in ("graph_id", "s", "key", "val", "ivg_val_kind")]
+            self.rows = list(self.PROPS)
+        else:
+            self.description, self.rows = [("node_id", None)], []
+
+    def fetchall(self):
+        return self.rows
+
+    def fetchone(self):
+        return None
+
+    def close(self):
+        pass
+
+
+def test_a_snapshot_archives_a_property_value_by_its_stored_kind_whatever_the_driver_answers(tmp_path):
+    """A number reads back from the archive as the number it is stored as (an integer, a float), whatever the
+    driver made of it; text stays text, ``\\x01S`` unescaped."""
+    import zipfile
+    from unittest.mock import MagicMock, patch
+
+    from iris_vector_graph import IRISGraphEngine
+
+    conn, cur = MagicMock(), _SnapCursor()
+    conn.cursor.return_value = cur
+    eng = IRISGraphEngine(conn, embedding_dimension=4)
+    with patch("iris_vector_graph.schema._call_classmethod", return_value="2026.3"):
+        eng.save_snapshot(str(tmp_path / "s.zip"), layers=["sql"])
+    (props_sql,) = [s for s in cur.sql if "FROM Graph_KG.rdf_props" in s]
+    assert "CY_TYPED(val) AS ivg_val_kind" in props_sql
+    with zipfile.ZipFile(tmp_path / "s.zip") as z:
+        lines = [json.loads(ln) for ln in z.read("sql/Graph_KG_rdf_props.ndjson").decode().splitlines()]
+    got = {ln["key"]: ln["val"] for ln in lines}
+    assert [(type(got[k]), got[k]) for k in ("i", "f", "d", "s", "x", "z")] == [
+        (int, 1), (float, 0.95), (float, 1.5), (str, "true"), (str, "\x01x"), (str, "7")]
+    assert all("ivg_val_kind" not in ln for ln in lines)
