@@ -1004,7 +1004,7 @@ ClassMethod TypedVal(pGName As %String, pS As %String, pKey As %String, Output p
 {
 	Set (tVal, pRaw) = ##class(Graph.KG.Cypher.Props).Get(pGName, pS, pKey, .tFound)
 	Quit:'tFound 0
-	If (tVal = "") || (tVal = $Char(0)) || ("[{"_$Char(1) [ $Extract(tVal)) || (tVal = "true") || (tVal = "false") || (((tVal = "nan") || (tVal = "inf") || (tVal = "-inf") || (($Find("0123456789", $Extract(tVal, 1 + ($Extract(tVal) = "-"))) > 1) && ($Find(tVal, ".") + $Find(tVal, "e")))) && ($ASCII($ListBuild(tVal), 2) < 3)) {
+	If $Case($Extract(tVal), "": 1, "[": 1, "{": 1, $Char(1): 1, $Char(0): (tVal = $Char(0)), "t": (tVal = "true"), "f": (tVal = "false"), "n": (tVal = "nan"), "i": (tVal = "inf"), "-": (((tVal = "-inf") || (($Find("0123456789", $Extract(tVal, 2)) > 1) && ($Find(tVal, ".") + $Find(tVal, "e")))) && ($ASCII($ListBuild(tVal), 2) < 3)), : (($Find("0123456789", $Extract(tVal)) > 1) && ($Find(tVal, ".") + $Find(tVal, "e")) && ($ASCII($ListBuild(tVal), 2) < 3))) {
 		Set tVal = ..Typed(pGName, pS, pKey, tVal, .tFound)
 		Quit:'tFound 0
 	}
@@ -1503,7 +1503,7 @@ ClassMethod ScanGroups(ByRef pQ, pI As %Integer, pKey, pGName As %String, pLabel
 					Set tVal = $ListGet($Get(@tData@(tId)), tSlot)
 					Set:tVal=$Char(0) tVal = ""  // a stored '' (Props.Get)
 				}
-				If ($ListGet(tItem, 3) = "") && ((tVal = "") || (tVal = $Char(0)) || ("[{"_$Char(1) [ $Extract(tVal)) || (tVal = "true") || (tVal = "false") || (((tVal = "nan") || (tVal = "inf") || (tVal = "-inf") || (($Find("0123456789", $Extract(tVal, 1 + ($Extract(tVal) = "-"))) > 1) && ($Find(tVal, ".") + $Find(tVal, "e")))) && ($ASCII($ListBuild(tVal), 2) < 3))) {
+				If ($ListGet(tItem, 3) = "") && ($Case($Extract(tVal), "": 1, "[": 1, "{": 1, $Char(1): 1, $Char(0): (tVal = $Char(0)), "t": (tVal = "true"), "f": (tVal = "false"), "n": (tVal = "nan"), "i": (tVal = "inf"), "-": (((tVal = "-inf") || (($Find("0123456789", $Extract(tVal, 2)) > 1) && ($Find(tVal, ".") + $Find(tVal, "e")))) && ($ASCII($ListBuild(tVal), 2) < 3)), : (($Find("0123456789", $Extract(tVal)) > 1) && ($Find(tVal, ".") + $Find(tVal, "e")) && ($ASCII($ListBuild(tVal), 2) < 3)))) {
 					Set tF = 1, tVal = ..Typed(pGName, tS, tProp, tVal, .tF)
 					If 'tF {
 						Set tVals = tVals_$ListBuild()
@@ -1660,7 +1660,7 @@ ClassMethod EmitGroups(ByRef pQ) [ Private ]
 			}
 			Set tKV = ..KeyValue(.pQ, tKeyJSON, tI, .tKeys)
 			// a typed plan's unmarked key by its bytes, as the SQL path's CY_SORT_T(CY_TYPED_ID(...), 'v')
-			Set tSub(tJ) = $Select($Extract(tKV) = $Char(1): ..TKey(tKV), $Get(pQ("typed")): ##class(Graph.KG.Cypher.TypedCmp).SortKey(tKV, "v"), 1: ##class(Graph.KG.Cypher.SortKey).Key(tKV, "x"))
+			Set tSub(tJ) = $Select($Extract(tKV) = $Char(1): ..TKey(tKV), $Get(pQ("typed")): $Select(tKV = "": "z", $Extract(tKV) = "[": ##class(Graph.KG.Cypher.TypedCmp).SortKey(tKV, "v"), ($ASCII($ListBuild(tKV), 2) < 3) && ($IsValidNum(tKV) || (tKV = "NaN")): "l" _ tKV, 1: ##class(Graph.KG.Cypher.SortKey).Key(tKV, "x")), 1: ##class(Graph.KG.Cypher.SortKey).Key(tKV, "x"))
 		}
 		Set tSeq = $Increment(pQ("seq")), tEntry = $ListBuild("g", tG)
 		If tN = 1 {
@@ -1759,13 +1759,17 @@ ClassMethod OrderKey(ByRef pQ, pGName As %String, ByRef pB, pJ As %Integer) As %
 	// the id sorts as the SQL path's CY_SORT_KEY(node_id, 'x') does: a number-like id as the number
 	Quit:$List(tItem,2)="__id" ##class(Graph.KG.Cypher.SortKey).Key(pB($List(tItem, 1)), "x")
 	Set tVal = ##class(Graph.KG.Cypher.Props).Get(pGName, pB($List(tItem, 1)), $List(tItem, 2), .tFound)
-	If tFound && ((tVal = "") || (tVal = $Char(0)) || ("[{"_$Char(1) [ $Extract(tVal)) || (tVal = "true") || (tVal = "false") || (((tVal = "nan") || (tVal = "inf") || (tVal = "-inf") || (($Find("0123456789", $Extract(tVal, 1 + ($Extract(tVal) = "-"))) > 1) && ($Find(tVal, ".") + $Find(tVal, "e")))) && ($ASCII($ListBuild(tVal), 2) < 3))) {
+	If tFound && ($Case($Extract(tVal), "": 1, "[": 1, "{": 1, $Char(1): 1, $Char(0): (tVal = $Char(0)), "t": (tVal = "true"), "f": (tVal = "false"), "n": (tVal = "nan"), "i": (tVal = "inf"), "-": (((tVal = "-inf") || (($Find("0123456789", $Extract(tVal, 2)) > 1) && ($Find(tVal, ".") + $Find(tVal, "e")))) && ($ASCII($ListBuild(tVal), 2) < 3)), : (($Find("0123456789", $Extract(tVal)) > 1) && ($Find(tVal, ".") + $Find(tVal, "e")) && ($ASCII($ListBuild(tVal), 2) < 3)))) {
 		Set tVal = ..Typed(pGName, pB($List(tItem, 1)), $List(tItem, 2), tVal, .tFound)
 		Return:tFound&&($Extract(tVal)=$Char(1)) ..TKey(tVal)
 	}
 	Quit:'tFound "z"
 	// a typed plan reads an unmarked value by its bytes, as CY_SORT_ID does; a stored '' (Props.Get's "") is ''
-	Quit:$Get(pQ("typed")) ##class(Graph.KG.Cypher.TypedCmp).SortKey($Select(tVal = "": $Char(0), 1: tVal), "v")
+	If $Get(pQ("typed")) {
+		Set:tVal="" tVal = $Char(0)
+		// TypedCmp.SortKey(tVal, "v") in one call (tests/unit/test_266_native_guard.py holds the two to one rule)
+		Quit $Select(tVal = "": "z", $Extract(tVal) = "[": ##class(Graph.KG.Cypher.TypedCmp).SortKey(tVal, "v"), ($ASCII($ListBuild(tVal), 2) < 3) && ($IsValidNum(tVal) || (tVal = "NaN")): "l" _ tVal, 1: ##class(Graph.KG.Cypher.SortKey).Key(tVal, "x"))
+	}
 	Quit ##class(Graph.KG.Cypher.SortKey).Key(tVal, "x")
 }
 
@@ -1833,7 +1837,7 @@ ClassMethod KeyValues(ByRef pQ, pGName As %String, ByRef pB) As %List [ Private 
 		} Else {
 			Set tVal = ##class(Graph.KG.Cypher.Props).Get(pGName, tS, tProp, .tFound)
 		}
-		If tFound && ($ListGet(tItem, 3) = "") && ((tVal = "") || (tVal = $Char(0)) || ("[{"_$Char(1) [ $Extract(tVal)) || (tVal = "true") || (tVal = "false") || (((tVal = "nan") || (tVal = "inf") || (tVal = "-inf") || (($Find("0123456789", $Extract(tVal, 1 + ($Extract(tVal) = "-"))) > 1) && ($Find(tVal, ".") + $Find(tVal, "e")))) && ($ASCII($ListBuild(tVal), 2) < 3))) {
+		If tFound && ($ListGet(tItem, 3) = "") && ($Case($Extract(tVal), "": 1, "[": 1, "{": 1, $Char(1): 1, $Char(0): (tVal = $Char(0)), "t": (tVal = "true"), "f": (tVal = "false"), "n": (tVal = "nan"), "i": (tVal = "inf"), "-": (((tVal = "-inf") || (($Find("0123456789", $Extract(tVal, 2)) > 1) && ($Find(tVal, ".") + $Find(tVal, "e")))) && ($ASCII($ListBuild(tVal), 2) < 3)), : (($Find("0123456789", $Extract(tVal)) > 1) && ($Find(tVal, ".") + $Find(tVal, "e")) && ($ASCII($ListBuild(tVal), 2) < 3)))) {
 			Set tVal = ..Typed(pGName, tS, tProp, tVal, .tFound)
 		}
 		If 'tFound {
@@ -1929,7 +1933,7 @@ ClassMethod Project(ByRef pQ, pGName As %String, ByRef pB, pOut As %Boolean = 0)
 			Continue
 		}
 		Set tVal = ##class(Graph.KG.Cypher.Props).Get(pGName, pB($List(tItem, 1)), $List(tItem, 2), .tFound)
-		If tFound && ($ListGet(tItem, 3) = "") && ((tVal = "") || (tVal = $Char(0)) || ("[{"_$Char(1) [ $Extract(tVal)) || (tVal = "true") || (tVal = "false") || (((tVal = "nan") || (tVal = "inf") || (tVal = "-inf") || (($Find("0123456789", $Extract(tVal, 1 + ($Extract(tVal) = "-"))) > 1) && ($Find(tVal, ".") + $Find(tVal, "e")))) && ($ASCII($ListBuild(tVal), 2) < 3))) {
+		If tFound && ($ListGet(tItem, 3) = "") && ($Case($Extract(tVal), "": 1, "[": 1, "{": 1, $Char(1): 1, $Char(0): (tVal = $Char(0)), "t": (tVal = "true"), "f": (tVal = "false"), "n": (tVal = "nan"), "i": (tVal = "inf"), "-": (((tVal = "-inf") || (($Find("0123456789", $Extract(tVal, 2)) > 1) && ($Find(tVal, ".") + $Find(tVal, "e")))) && ($ASCII($ListBuild(tVal), 2) < 3)), : (($Find("0123456789", $Extract(tVal)) > 1) && ($Find(tVal, ".") + $Find(tVal, "e")) && ($ASCII($ListBuild(tVal), 2) < 3)))) {
 			Set tVal = ..Typed(pGName, pB($List(tItem, 1)), $List(tItem, 2), tVal, .tFound)
 		}
 		If 'tFound {

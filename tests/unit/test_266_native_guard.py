@@ -31,21 +31,77 @@ def _guard(var: str) -> str:
             f'({var} = "false") || {FLOAT_GUARD(var)}')
 
 
+def CASE_GUARD(var: str) -> str:  # noqa: N802  (stands for typed_kinds.node_guard_case_os)
+    return typed_kinds.node_guard_case_os(var)
+
+
 def test_every_exec_marker_lookup_sits_behind_the_node_guard():
+    """The executor spells node_guard as one $Case on the value's first character (typed_kinds.node_guard_case_os):
+    a value whose first character no marked text starts with is decided in one comparison, where the chain of
+    alternatives made twelve (SC-005, native_return)."""
     text = EXEC.read_text()
     reads = text.count("..Typed(")
     assert reads == 5, reads  # Project, OrderKey, KeyValues, ScanGroups, TypedVal (a typed plan's comparisons)
-    assert text.count(_guard("tVal")) == reads
+    assert text.count(CASE_GUARD("tVal")) == reads
+    assert text.count(_guard("tVal")) == 0
 
 
 def test_gen_spells_the_same_guard_in_the_code_it_writes():
-    assert GEN.read_text().count(_guard("tv").replace('"', '""')) == 1
+    assert GEN.read_text().count(CASE_GUARD("tv").replace('"', '""')) == 1
 
 
 def test_gens_postconditional_guard_is_one_parenthesized_expression():
     """A postconditional ends at its first space outside parentheses: `Set:(a) || (b) x = 1` did not compile, and every
     compiled walk with a grouping key fell back to the interpreter on a typed namespace (#1011 Invalid name '||')."""
-    assert GEN.read_text().count("Set:(" + _guard("tv").replace('"', '""') + ") tv = ..Typed(") == 1
+    assert GEN.read_text().count("Set:(" + CASE_GUARD("tv").replace('"', '""') + ") tv = ..Typed(") == 1
+
+
+#: text the guard must judge: every marked text and prefix, the float words, FloatText shapes, near misses
+_PROBES = ["", "\x00", "\x00x", "\x01", "\x01S", "[", "[1, 2]", "{", '{"a": 1}', "true", "false", "truex", "True", "t",
+           "f", "fals", "nan", "NaN", "nanx", "n", "name_1", "inf", "infx", "i", "-inf", "-infx", "-", "-1", "-1.5",
+           "-1e5", "-x.5", "-.5", "0.95", "1e20", "1E20", "1", "30", ".95", "1.", "9e", "e1", "a.b", "x", "0", "-0.0",
+           "P1D", " 1.5", "1.5 ", "\x02", "]", "}", "abc.def"]
+
+
+def test_the_case_spelling_admits_exactly_what_node_guard_admits():
+    """typed_kinds.node_guard_case's twin of the $Case spelling agrees with node_guard on every probe (string text:
+    an IRIS number's bytes, which neither admits, are the last part of each spelling's float test)."""
+    # '' too, as the chain spelling admits it: Props.Get answers a stored $Char(0) as ''
+    wrong = [p for p in _PROBES if typed_kinds.node_guard_case(p) != (typed_kinds.node_guard(p) or p == "")]
+    assert wrong == []
+    assert not typed_kinds.node_guard_case(1.5) and not typed_kinds.node_guard_case(-2)
+
+
+def test_the_case_spelling_is_built_from_the_twins_table():
+    text = CASE_GUARD("v")
+    assert text.startswith("$Case($Extract(v), ")
+    for first, cond in typed_kinds.NODE_GUARD_FIRST:
+        assert typed_kinds._guard_case_label(first) + ": " in text, first
+    assert typed_kinds.node_float_guard_os("v") not in text  # its own spelling, held equal by the probes above
+
+
+#: Graph.KG.Cypher.TypedCmp.SortKey's rule for an unmarked stored value (tag "v"), which the executor's typed OrderKey
+#: and EmitGroups spell inline (one call per key, as the untyped key costs): change both
+TYPED_V_RULE = 'Quit:(pK="v")&&($ASCII($ListBuild(pV), 2)<3)&&($IsValidNum(pV)||(pV="NaN")) "l"_pV'
+
+
+def _typed_key(var: str) -> str:
+    return (f'$Select({var} = "": "z", $Extract({var}) = "[": ##class(Graph.KG.Cypher.TypedCmp).SortKey({var}, "v"), '
+            f'($ASCII($ListBuild({var}), 2) < 3) && ($IsValidNum({var}) || ({var} = "NaN")): "l" _ {var}, '
+            f'1: ##class(Graph.KG.Cypher.SortKey).Key({var}, "x"))')
+
+
+def test_the_typed_unmarked_sort_key_is_typedcmps_rule_in_one_call():
+    """native_order_limit cost 19.5% over 4.8.0's (SC-005, perf-d) when every row's key went through TypedCmp.SortKey
+    and then SortKey.Key: two calls where the untyped key makes one."""
+    cmp_text = (ROOT / "iris_src/src/Graph/KG/Cypher/TypedCmp.cls").read_text()
+    assert TYPED_V_RULE in cmp_text
+    assert cmp_text.index(TYPED_V_RULE) > cmp_text.index('Quit:(pV="")||(pK="Z") "z"')
+    text = EXEC.read_text()
+    assert text.count(_typed_key("tVal")) == 1  # OrderKey
+    assert text.count(_typed_key("tKV")) == 1  # EmitGroups
+    assert 'TypedCmp).SortKey(tKV, "v")' not in text.replace(_typed_key("tKV"), "")
+    assert 'TypedCmp).SortKey($Select(tVal = "": $Char(0), 1: tVal), "v")' not in text
 
 
 def test_the_guard_admits_what_node_guard_admits():
@@ -71,5 +127,5 @@ def test_gens_grouped_key_reads_a_stored_empty_string_as_empty_string():
     """The data slot holds a stored '' as $Char(0); Props.Get answers it as '', so the compiled grouped key maps it
     before the guard, or '' groups under $Char(0) on the compiled plan and under '' on the interpreted one (FR-017)."""
     text = GEN.read_text()
-    mapped = 'tf = 1 Set:tv=$Char(0) tv = """" Set:(' + _guard("tv").replace('"', '""') + ") tv = ..Typed("
+    mapped = 'tf = 1 Set:tv=$Char(0) tv = """" Set:(' + CASE_GUARD("tv").replace('"', '""') + ") tv = ..Typed("
     assert text.count(mapped) == 1

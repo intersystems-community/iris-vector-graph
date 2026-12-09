@@ -573,7 +573,7 @@ ClassMethod Emission(ByRef pQ, pW As %String, pT As %Integer, ByRef pL) [ Privat
 			If $ListGet(tItem, 3) = "" {
 				// a value its marker types (Exec.Typed, spec 266), looked up behind the row readers' guard; the data
 				// slot holds a stored '' as $Char(0), which Props.Get answers as '' (the interpreted plan's key)
-				Do ..Add(.pL, pT + 1, "If r = """" { Set kv = kv_$ListBuild() } Else { Set tv = "_tVal_", tf = 1 Set:tv=$Char(0) tv = """" Set:((tv = """") || (tv = $Char(0)) || (""[{""_$Char(1) [ $Extract(tv)) || (tv = ""true"") || (tv = ""false"") || (((tv = ""nan"") || (tv = ""inf"") || (tv = ""-inf"") || (($Find(""0123456789"", $Extract(tv, 1 + ($Extract(tv) = ""-""))) > 1) && ($Find(tv, ""."") + $Find(tv, ""e"")))) && ($ASCII($ListBuild(tv), 2) < 3))) tv = ..Typed(pGName, pB("_tVar_"), "_..Lit(tProp)_", tv, .tf) Set kv = kv_$Select(tf: $ListBuild(tv), 1: $ListBuild()) }")
+				Do ..Add(.pL, pT + 1, "If r = """" { Set kv = kv_$ListBuild() } Else { Set tv = "_tVal_", tf = 1 Set:tv=$Char(0) tv = """" Set:($Case($Extract(tv), """": 1, ""["": 1, ""{"": 1, $Char(1): 1, $Char(0): (tv = $Char(0)), ""t"": (tv = ""true""), ""f"": (tv = ""false""), ""n"": (tv = ""nan""), ""i"": (tv = ""inf""), ""-"": (((tv = ""-inf"") || (($Find(""0123456789"", $Extract(tv, 2)) > 1) && ($Find(tv, ""."") + $Find(tv, ""e"")))) && ($ASCII($ListBuild(tv), 2) < 3)), : (($Find(""0123456789"", $Extract(tv)) > 1) && ($Find(tv, ""."") + $Find(tv, ""e"")) && ($ASCII($ListBuild(tv), 2) < 3)))) tv = ..Typed(pGName, pB("_tVar_"), "_..Lit(tProp)_", tv, .tf) Set kv = kv_$Select(tf: $ListBuild(tv), 1: $ListBuild()) }")
 				Continue
 			}
 			// a substring is a string, whatever it looks like

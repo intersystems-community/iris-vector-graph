@@ -143,6 +143,58 @@ def node_float_guard_os(var: str) -> str:
             f'($Find({var}, ".") + $Find({var}, "e")))) && ($ASCII($ListBuild({var}), 2) < 3))')
 
 
+#: node_guard as a table on the first character of the text, for the native executor's $Case spelling
+#: (`node_guard_case_os`): (first character, condition), where the condition is "all" (admitted), ("is", text) (the
+#: text itself), "minus" (-inf, or FloatText after a -) or "digit" (FloatText starting with a digit, every other first
+#: character). The float conditions hold only for string text, as `node_float_guard_os`'s last part says.
+NODE_GUARD_FIRST = (("", "all"), ("[", "all"), ("{", "all"), ("\x01", "all"), ("\x00", ("is", "\x00")),
+                    ("t", ("is", "true")), ("f", ("is", "false")), ("n", ("is", "nan")), ("i", ("is", "inf")),
+                    ("-", "minus"))
+
+
+def node_guard_case(stored: Any) -> bool:
+    """`node_guard` decided by `NODE_GUARD_FIRST`: the Python twin of `node_guard_case_os`."""
+    if not isinstance(stored, str):
+        return False
+    first = stored[:1]
+    cond = dict(NODE_GUARD_FIRST).get(first, "digit")
+    has_float = "." in stored or "e" in stored
+    if cond == "all":
+        return True
+    if cond == "minus":
+        return stored == "-inf" or (stored[1:2] != "" and stored[1:2] in "0123456789" and has_float)
+    if cond == "digit":
+        return first != "" and first in "0123456789" and has_float
+    return stored == cond[1]
+
+
+def _guard_case_label(first: str) -> str:
+    return {"\x00": "$Char(0)", "\x01": "$Char(1)"}.get(first, f'"{first}"')
+
+
+def node_guard_case_os(var: str) -> str:
+    """`node_guard` for string text `var` as one ObjectScript $Case on its first character (`NODE_GUARD_FIRST`), the
+    native executor's spelling: a first character no marked text starts with decides in one comparison. Equal to the
+    node readers' chain (`node_float_guard_os` and the texts and prefixes before it) on every text."""
+    text = f"($ASCII($ListBuild({var}), 2) < 3)"
+    has_float = f'($Find({var}, ".") + $Find({var}, "e"))'
+
+    def digit(pos: int) -> str:
+        return f'($Find("0123456789", $Extract({var}{", " + str(pos) if pos > 1 else ""})) > 1)'
+
+    parts = []
+    for first, cond in NODE_GUARD_FIRST:
+        if cond == "all":
+            body = "1"
+        elif cond == "minus":
+            body = f'((({var} = "-inf") || ({digit(2)} && {has_float})) && {text})'
+        else:
+            body = f"({var} = {_guard_case_label(cond[1])})"
+        parts.append(f"{_guard_case_label(first)}: {body}")
+    parts.append(f": ({digit(1)} && {has_float} && {text})")
+    return f"$Case($Extract({var}), {', '.join(parts)})"
+
+
 def node_guard(stored: Any) -> bool:
     """Whether stored node bytes can carry a marker: the test each node reader makes before its marker lookup."""
     if not isinstance(stored, str):
