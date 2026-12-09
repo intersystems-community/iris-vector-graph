@@ -43,7 +43,9 @@ it ships in 4.9.0.
   +536%, group and count +983%). How does 4.9.0 type the native path? → A: Exempt those two classes from FR-026: their
   value reads become typed in place, with every method signature unchanged. The exemption holds only while the FR-017
   tests that run the released 4.8.0 wheel's native queries against an upgraded namespace pass. A 4.8.0 client then
-  reads 4.9.0's marked values by their type and unmarked values as before (FR-026, FR-017).
+  reads unmarked values as before. Exec answers a marked value with its marked text, and the 4.8.0 client decodes
+  that text by its own rules, so it reads a 4.9.0 string `'true'` as a boolean, as 4.8.0 reads any `'true'`
+  (FR-026, FR-017).
 
 ## Background
 
