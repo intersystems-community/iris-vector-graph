@@ -116,16 +116,18 @@ def set_qual(nat, graph, s, p, o, ekey, pairs):
 
 def test_verify_reports_a_marker_that_contradicts_its_value(planted, eng):
     report = eng.verify_graph(G)
-    (d,) = _drift(report, "marker_contradicts_value")
-    assert d["count"] == 4, d  # f, i, l on the node; "bad" on the relationship
-    assert "prune_type_markers" in d["detail"], d
+    found = _drift(report, "marker_contradicts_value")
+    # one entry per marker global: f, i, l on the node; "bad" on the relationship
+    assert {d["store"]: d["count"] for d in found} == {"^IVG.PropType": 3, "^IVG.QualType": 1}, found
+    assert all("prune_type_markers" in d["detail"] for d in found), found
     assert not report["ok"]
 
 
 def test_verify_reports_a_marker_without_a_row(planted, eng):
-    (d,) = _drift(eng.verify_graph(G), "marker_without_row")
-    assert d["count"] == 2, d
-    assert "prune_type_markers" in d["detail"], d
+    found = _drift(eng.verify_graph(G), "marker_without_row")
+    # the node marker at "gone" and the relationship marker of C's row
+    assert {d["store"]: d["count"] for d in found} == {"^IVG.PropType": 1, "^IVG.QualType": 1}, found
+    assert all("prune_type_markers" in d["detail"] for d in found), found
 
 
 def test_the_default_graph_reports_no_drift_of_another_graph(planted, eng):
