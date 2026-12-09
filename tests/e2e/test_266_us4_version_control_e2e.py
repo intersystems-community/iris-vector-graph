@@ -22,6 +22,7 @@ from pathlib import Path
 import pytest
 
 from iris_vector_graph.ledger import Changeset
+from iris_vector_graph.ledger.diff_report import GROUPS
 from tests.e2e import ns262, scratch_vars
 from tests.e2e import typed266_us4 as u4
 
@@ -87,12 +88,13 @@ def test_the_inverse_swaps_the_kinds(history):
 
 def test_the_diff_report_carries_the_kinds(history):
     w, r0, r1 = history
-    wire = w.ledger.diff_report(r0, r1).to_wire()
-    entries = [e for e in json.loads(json.dumps(wire))["entries"] if e["attr"] == "prop:age"]
+    wire = json.loads(json.dumps(w.ledger.diff_report(r0, r1).to_wire()))
+    entries = [e for g in GROUPS for e in wire[g] if e["attr"] == "prop:age"]
     assert len(entries) == 1, wire
     e = entries[0]
     assert (e["before"], e["before_kind"], e["after"], e["after_kind"]) == ("30", "string", "30", "integer")
-    back = [e for e in w.ledger.diff_report(r0, r1).inverse().to_wire()["entries"] if e["attr"] == "prop:age"][0]
+    inv = w.ledger.diff_report(r0, r1).inverse().to_wire()
+    back = [e for g in GROUPS for e in inv[g] if e["attr"] == "prop:age"][0]
     assert (back["before_kind"], back["after_kind"]) == ("integer", "string")
 
 

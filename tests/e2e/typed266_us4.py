@@ -33,6 +33,14 @@ WHY = {
     "T053": "spec 266 T053: the changeset and client send and read typed values",
     "T054": "spec 266 T054: TypedLedgerApply writes typed values, records their kinds and skips only same-kind no-ops",
     "T055": "spec 266 T055: replay, diff and export carry the recorded kinds",
+    # what still fails after T053-T055, each for a reason outside the ledger's typed writes (awaiting a decision)
+    "L-nul": "ledger_records (4.8.0's Graph.KG.SqlProcs) returns a recorded text of exactly $Char(0) as '' over SQL, "
+             "as it did in 4.8.0; the record's bytes hold it",
+    "L-neg0": "the node readers (CY_TYPED, CY_TYPED_ID) write a $DOUBLE -0 as 0, so -0.0 reads 0.0 whichever writer "
+              "stored it",
+    "L-asof-marker": "an as-of read's scratch rows have no marker (^IVG.PropType, ^IVG.QualType are live), so a string "
+                     "that spells another kind reads as that kind",
+    "L-480-verify": "4.8.0's verify reads a natively stored float 0.5 as '.5' and reports it as an unrecorded write",
 }
 
 

@@ -206,15 +206,19 @@ def test_s4_the_export_of_a_4_8_0_revision_is_the_bytes_4_8_0_wrote(history):
 def test_s5_a_diff_across_versions_keeps_each_recorded_kind(history):
     w, revs = history["w"], history["revs"]
     entries = {e.attr: e for e in w.ledger.diff(revs["c1"], revs["c3"]).entries if e.entity_id == P + "a"}
-    assert (entries["prop:age"].before, entries["prop:age"].before_kind) == ("30", None)
+    # the before side is the prior of c3's typed record: 4.9.0 read 4.7.2's text "30" as a string (pt=string, the
+    # contract's own example), so the entry is a kind change
+    assert (entries["prop:age"].before, entries["prop:age"].before_kind) == ("30", "string")
     assert (entries["prop:age"].after, entries["prop:age"].after_kind) == ("30", "integer")
     # 4.7.2's unmarked 'true' already reads as True (FR-014), so c3's True over it is a no-op (FR-021): no entry
     assert "prop:ok" not in entries
     assert (entries["prop:ratio"].after, entries["prop:ratio"].after_kind) == ("0.5", "float")
     assert (entries["prop:tags"].after, entries["prop:tags"].after_kind) == ("[1,2]", "list")
+    # c4 is the 4.8.0 client's untyped record: it carries no kind for either side, and a diff reads its range's
+    # records only, so the integer c3 wrote is not this entry's before kind
     later = {e.attr: e for e in w.ledger.diff(revs["c3"], revs["c4"]).entries if e.entity_id == P + "a"}
-    assert (later["prop:age"].before_kind, later["prop:age"].after, later["prop:age"].after_kind) == (
-        "integer", "31", None)
+    assert (later["prop:age"].before, later["prop:age"].before_kind, later["prop:age"].after,
+            later["prop:age"].after_kind) == ("30", None, "31", None)
 
 
 def test_s5_a_reconstruction_holds_untyped_text_as_it_is(history):
