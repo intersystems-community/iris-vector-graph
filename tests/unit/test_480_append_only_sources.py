@@ -147,7 +147,7 @@ SERVER_CALLS = {
     "Disable": "state", "SetStrict": "state", "RecordVerify": "counters",
     # reads
     "Anchor": "read", "Head": "read", "InProgress": "read", "Inspect": "read", "Meta": "read", "SeqOf": "read",
-    "Summary": "read", "UnreadableItems": "read", "StmtForTuple": "read", "GetNKG": "read",
+    "Summary": "read", "UnreadableItems": "read", "StmtForTuple": "read", "GetNKG": "read", "QualKindsJson": "read",
 }
 APPENDS = {"Commit", "CommitAdoption", "Enable", "Seal", "Redact"}
 

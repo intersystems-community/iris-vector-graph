@@ -210,7 +210,7 @@ def test_two_hundred_injected_failures_across_every_read_never_report_equal(patc
         monkeypatch.setattr(R, "iter_records_sql", lambda conn, schema, a, b, **kw: iter(()))
         if "records" in chosen:
             monkeypatch.setattr(R, "iter_records_sql", _raiser("records"))
-        monkeypatch.setattr(R, "read_canonical", lambda conn, schema, lookup=None: R.GraphState())
+        monkeypatch.setattr(R, "read_canonical", lambda conn, schema, lookup=None, rel_markers=None: R.GraphState())
         if "canonical" in chosen:
             monkeypatch.setattr(R, "read_canonical", _raiser("canonical"))
         srv = FakeServer(n_revs=rng.randint(1, 20), fail={p: 1 for p in chosen if p in server_points})
