@@ -185,13 +185,15 @@ def _scratch(records):
 
 
 @pytest.mark.parametrize("text, kind, stored", [
-    ("30", "integer", 30), ("0.5", "float", 0.5), ("1e+20", "float", 1e20), ("true", "boolean", "true"),
+    ("30", "integer", 30), ("0.5", "float", 0.5), ("1e+20", "float", 1e20), ("-0.0", "float", "-0.0"),
+    ("true", "boolean", "true"),
     ("[1,2]", "list", "[1, 2]"), ('{"a":1}', "map", '{"a": 1}'), ("", "string", "\x00"), ("x", "string", "x"),
     ("30", None, "30"), ("", None, ""),
 ])
 def test_a_scratch_node_value_is_stored_as_a_typed_writer_stores_it(text, kind, stored):
     """An as-of read's rows hold a typed value as the 4.9.0 node writer binds it (typed_kinds.node_stored), so the
-    readers type it as they type the live row; an untyped (4.8.0) record's text is stored as 4.8.0 stored it."""
+    readers type it as they type the live row, but -0.0, which a bound $DOUBLE stores as 0: its FloatText with marker
+    F, as a ledger commit stores it. An untyped (4.8.0) record's text is stored as 4.8.0 stored it."""
     recs = [_node(1), _rec(1, 2, "set_prop", "node", "n", "k", None, text, "null" if kind else None, kind)]
     ((g, s, k, val, val_key, _mark),) = _scratch(recs)["rdf_props"]
     assert (val, type(val)) == (stored, type(stored))
@@ -216,7 +218,8 @@ def test_a_scratch_qualifier_is_the_leaf_a_typed_writer_stores(text, kind, leaf)
 @pytest.mark.parametrize("text, kind, mark", [
     ("true", "string", "S"), ("[1,2]", "string", "S"), ("\x00", "string", "S"), ("x", "string", None),
     ("", "string", None), ("1", "string", None), ("30", "integer", None), ("true", "boolean", None),
-    ("true", None, None), ("[1,2]", None, None),
+    ("0.5", "float", None), ("nan", "float", None), ("-0.0", "float", "F"), ("true", None, None),
+    ("[1,2]", None, None),
 ])
 def test_a_scratch_node_value_carries_the_marker_the_typed_writer_sets(text, kind, mark):
     """Spec 266 T055: the marker of an as-of row is the one the live row of that revision had (typed_kinds.node_marker):

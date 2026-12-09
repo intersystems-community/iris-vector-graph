@@ -37,6 +37,8 @@ WHY = {
     "L-asof-decode": "the as-of SQL answers the scratch row's marked text ($Char(1) S, CY_TYPED_AT / CY_RPROP_AT), and "
                      "this branch's result decoding reads a node's 'true' as the boolean and leaves a relationship's "
                      "mark on; the US1 readers' result decoding (266-typed-storage ad0583e5) reads it as the string",
+    "L-asof-neg0": "an as-of read of a relationship -0.0 answers 0.0 (measured 2026-12-09); IRIS JSON keeps the text "
+                   "-0.0 and CY_RPROP_AT answers it, so the sign is lost after the SQL (not found yet)",
 }
 
 

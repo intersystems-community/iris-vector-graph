@@ -84,15 +84,19 @@ def _graph(g) -> str:
 
 def _node_value(val: Any) -> Tuple[Any, str, Any]:
     """``(val, val_key, vmark)`` of a node value's row. A value with a recorded kind (spec 266) is stored as the typed
-    node writer binds it (typed_kinds.node_stored: an integer an IRIS integer, a float a ``$DOUBLE``) with the marker
-    that writer sets (typed_kinds.node_marker), so the readers type it as they type the live row; an untyped one is its
-    text, as 4.8.0 stored it, with no marker."""
+    node writer binds it (typed_kinds.node_stored: an integer an IRIS integer, a float a ``$DOUBLE``, which filters
+    compare and sort by value) with the marker that writer sets (typed_kinds.node_marker), so the readers type it as
+    they type the live row; -0.0, which a bound ``$DOUBLE`` stores as 0, is its FloatText with marker F, as a ledger
+    commit stores it. An untyped one is its text, as 4.8.0 stored it, with no marker."""
     if val is UNREADABLE:
         return MARKER, MARKER[:128], None
     kind = kind_of(val)
     if kind is None:
         v = "" if val is None else str(val)
         return v, v[:128], None
+    if kind == "float" and str(val) == "-0.0":
+        # a bound -0.0 is stored as 0: as a ledger commit stores it (data-model.md), its FloatText with marker F
+        return "-0.0", "-0.0", "F"
     value = value_of(str(val), kind)
     stored = node_stored(kind, value)
     return stored, (stored if isinstance(stored, str) else str(val))[:128], node_marker(kind, value)

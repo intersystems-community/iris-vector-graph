@@ -36,7 +36,7 @@ P = "v266u4r_"
 REL = "T266U4R"
 POST_CASES = ["bool_true", "bool_false", "int_1", "float_0_95", "float_1_0", "str_true", "str_1", "str_p1d",
               "list_12", "map_a1", "str_empty"]
-ASOF_CASES = ["int_1", "float_0_95", "float_1_0", "float_1e20", "bool_true", "bool_false", "str_1", "str_0_95",
+ASOF_CASES = ["int_1", "float_0_95", "float_1_0", "float_1e20", "float_nan", "float_inf", "float_neg0", "bool_true", "bool_false", "str_1", "str_0_95",
               "str_true", "str_list", "str_p1d", "list_12", "list_nested", "map_a1", "str_empty"]
 
 
@@ -109,3 +109,17 @@ def test_an_as_of_read_answers_each_qualifier_with_its_kind(w, case_id):
     assert len(rows) == 1, rows
     got = rows[0][0]
     assert u4.same(_kind_of(got), got, value), f"as of r1 r.k is {got!r}, committed {value!r}"
+
+
+@pytest.mark.parametrize("cypher, want", [
+    ("MATCH (x:T266AF) WHERE x.k > 0.4 RETURN x.node_id ORDER BY x.node_id", ["half"]),
+    ("MATCH (x:T266AF) WHERE x.k = 0.5 RETURN x.node_id ORDER BY x.node_id", ["half"]),
+    ("MATCH (x:T266AF) RETURN x.node_id ORDER BY x.k, x.node_id", ["tenth", "half"]),
+], ids=[">", "=", "order"])
+def test_an_as_of_read_compares_and_sorts_a_float_by_value(w, cypher, want):
+    ids = {"tenth": P + "asoff_tenth", "half": P + "asoff_half"}
+    r1 = w.commit(lambda c: (c.create_node(ids["tenth"], ["T266AF"], {"k": 0.1}),
+                             c.create_node(ids["half"], ["T266AF"], {"k": 0.5})))
+    w.commit(lambda c: (c.set_property(ids["tenth"], "k", "later"), c.set_property(ids["half"], "k", "later")))
+    rows = _rows(w.engine.execute_cypher(cypher, as_of=r1.revision.revision_id))
+    assert [r[0] for r in rows] == [ids[k] for k in want]

@@ -1,6 +1,9 @@
 {
 "cells": {
 "test_an_as_of_read_answers_each_node_value_with_its_kind[str_true]": "L-asof-decode",
+"test_an_as_of_read_answers_each_qualifier_with_its_kind[float_inf]": "L-asof-decode",
+"test_an_as_of_read_answers_each_qualifier_with_its_kind[float_nan]": "L-asof-decode",
+"test_an_as_of_read_answers_each_qualifier_with_its_kind[float_neg0]": "L-asof-neg0",
 "test_an_as_of_read_answers_each_qualifier_with_its_kind[str_0_95]": "L-asof-decode",
 "test_an_as_of_read_answers_each_qualifier_with_its_kind[str_1]": "L-asof-decode",
 "test_an_as_of_read_answers_each_qualifier_with_its_kind[str_list]": "L-asof-decode",
