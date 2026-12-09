@@ -16,6 +16,8 @@ from ..models.cypher import (
 from ..dependencies import get_db_connection, get_engine_optional
 from iris_vector_graph.cypher.parser import parse_query, CypherParseError
 from iris_vector_graph.cypher.translator import translate_to_sql
+from iris_vector_graph._engine.query import _finish_sql_result
+from iris_vector_graph.result import IVGResult
 from iris_vector_graph.cypher import ast
 from iris_vector_graph.cypher.read_only import writes_cypher
 
@@ -133,6 +135,7 @@ async def execute_cypher_query(
         execution_start = time.time()
         cursor = db_connection.cursor()
         rows = []
+        names = []
         sql_text = ""
 
         try:
@@ -151,6 +154,7 @@ async def execute_cypher_query(
                         last_params = all_params[-1] if len(all_params) >= len(stmts) else []
                         cursor.execute(last_stmt, last_params)
                         if cursor.description:
+                            names = [d[0] for d in cursor.description]
                             rows = cursor.fetchall()
                     
                     cursor.execute("COMMIT")
@@ -163,8 +167,14 @@ async def execute_cypher_query(
                 sql_text = sql_str
                 params = sql_query.parameters[0] if sql_query.parameters else []
                 cursor.execute(sql_str, params)
+                names = [d[0] for d in cursor.description or []]
                 rows = cursor.fetchall()
-            
+            if names:
+                # the decoding execute_cypher's rows go through (prop_values clause 3): CY_TYPED's marks, stored
+                # booleans, lists and maps, and the internal columns
+                rows = _finish_sql_result(IVGResult(columns=names, rows=[list(r) for r in rows]), sql_query,
+                                          bolt_types=False).rows
+
             execution_time_ms = (time.time() - execution_start) * 1000
 
             # 4. Build success response

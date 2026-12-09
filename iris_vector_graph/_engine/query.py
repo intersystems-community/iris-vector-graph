@@ -2,6 +2,7 @@ import copy
 import dataclasses
 import json
 import logging
+import math
 import os
 import re
 import time
@@ -30,6 +31,7 @@ from iris_vector_graph.cypher.count_create import plan_count_create
 from iris_vector_graph.result import IVGResult
 from iris_vector_graph.prop_values import (
     decode_json_value,
+    decode_typed_text,
     number_spellings,
     parse_prop_text,
     parse_rel_prop_text,
@@ -38,6 +40,7 @@ from iris_vector_graph.prop_values import (
 from iris_vector_graph._validate import CypherInput, KHop2Input
 from iris_vector_graph._engine.ledger import ledger_check as _ledger_check
 from iris_vector_graph._engine.temporal_only_warning import warn_empty_cypher
+from iris_vector_graph.typed_kinds import node_value_sql, rel_stored
 
 logger = logging.getLogger(__name__)
 
@@ -340,6 +343,7 @@ def _finish_sql_result(result, sql_query, bolt_types: bool = True) -> IVGResult:
     """The typing and naming every translated statement's raw rows go through (the SQL path's, and the native path's
     for the same statement, spec 253 FR-002): internal columns dropped, values decoded, columns renamed."""
     _drop_internal_columns(result)
+    marked = _marked_strings(result, sql_query)
     _decode_typed_value_columns(result, sql_query)
     _decode_bool_text_columns(result, sql_query)
     _decode_rel_prop_text_columns(result, sql_query)
@@ -347,6 +351,10 @@ def _finish_sql_result(result, sql_query, bolt_types: bool = True) -> IVGResult:
     _decode_map_text_columns(result, sql_query)
     _decode_mixed_expr_columns(result, sql_query)
     _decode_empty_json_strings(result)
+    if marked:
+        result.rows = [list(row) for row in result.rows]
+        for (r, i), text in marked.items():
+            result.rows[r][i] = text
     _strip_node_graphs(result, sql_query)
     _decode_json_value_columns(result, sql_query)
     _decode_graph_json_values(result, sql_query)
@@ -759,20 +767,33 @@ def _scalar_return_items(sql_query, source_var, target_var, path_var):
     return out if width == len(aliases) else None
 
 
-def _typed_rel_props(qualifiers) -> dict:
+def _typed_rel_props(qualifiers, typed: bool = False) -> dict:
     """A relationship's stored qualifiers (JSON text, a dict or None) as its properties, each read as properties(r)
     reads it (parse_rel_prop_text, CY_RETYPE_MAP's rule): a Cypher CREATE stores 7 as the text "7", which is the
-    number 7, and 'true' the boolean. 4.6.0 R298: the variable-length routes answered {"w": "7"}."""
+    number 7, and 'true' the boolean. 4.6.0 R298: the variable-length routes answered {"w": "7"}.
+
+    `typed` (spec 266): `qualifiers` is CY_RPROPS_MAP_T's map (`_qualifiers_column`), each leaf already of its kind,
+    so a string stays a string; a NaN or infinity is its stored text ("NAN", "INF", "-INF"), as the SQL walks
+    answer it (TypedProps.RelJson): these maps go into paths IRIS reads again as JSON, which has no NaN."""
     if isinstance(qualifiers, str):
         qualifiers = json.loads(qualifiers) if qualifiers.strip() else {}
     if not isinstance(qualifiers, dict):
         return {}
+    if typed:
+        return {k: (json.loads(rel_stored("float", v)) if isinstance(v, float) and not math.isfinite(v) else v)
+                for k, v in qualifiers.items()}
     props = {}
     for k, v in qualifiers.items():
         if isinstance(v, str):
             v = "" if v == "\x00" else parse_rel_prop_text(v)
         props[k] = v
     return props
+
+
+def _qualifiers_column(schema: str, typed: bool) -> str:
+    """The `rdf_edges` select item a Python walk reads a relationship's properties from: the stored qualifiers, or in
+    a typed namespace (spec 266) CY_RPROPS_MAP_T's map of them, read by the row's marker."""
+    return f"{schema}.CY_RPROPS_MAP_T(qualifiers, graph_id, s, p, o_id, ekey)" if typed else "qualifiers"
 
 
 def _with_edge_ids(walked) -> tuple:
@@ -888,7 +909,8 @@ def cypher_equal(a, b) -> Optional[bool]:
 _CHECKED_PATHS_MAX = 20000
 
 
-def checked_trails(neighbours, starts, types, direction, min_hops, max_hops, wanted, limit=_CHECKED_PATHS_MAX) -> list:
+def checked_trails(neighbours, starts, types, direction, min_hops, max_hops, wanted, limit=_CHECKED_PATHS_MAX,
+                   typed=False) -> list:
     """The paths of a variable-length hop whose every relationship holds the property map `wanted`, as CY_VLP_PATHS
     writes them (plus the start `s` and its graph `g`): from each `(graph, node)` of `starts`, the trails (no
     relationship twice) of `min_hops..max_hops` relationships of `types` (any type when empty) in `direction`, each
@@ -896,13 +918,14 @@ def checked_trails(neighbours, starts, types, direction, min_hops, max_hops, wan
     (`cypher_equal`), which SQL cannot do for a float in a list or a map (4.6.0 R308).
 
     `neighbours(keys, direction)` answers `{(graph, node): [((edge_id, s, p, o, qualifiers, graph), far node), ...]}`
-    for the relationships a walk takes from each node. More than `limit` paths raise ValueError.
+    for the relationships a walk takes from each node. More than `limit` paths raise ValueError. `typed`: the
+    qualifiers are CY_RPROPS_MAP_T's maps (`_typed_rel_props`).
     """
 
     def holds(edge) -> bool:
         if types and edge[2] not in types:
             return False
-        props = _typed_rel_props(edge[4])
+        props = _typed_rel_props(edge[4], typed)
         return all(cypher_equal(props.get(k), v) is True for k, v in wanted.items())
 
     adj: dict = {}
@@ -931,7 +954,7 @@ def checked_trails(neighbours, starts, types, direction, min_hops, max_hops, wan
             "s": start, "g": graph, "t": nodes[-1] if nodes else start, "l": len(edges),
             "n": compact(nodes),
             "y": compact([e[2] for e in edges]),
-            "r": compact([{"type": e[2], "props": _typed_rel_props(e[4])} for e in edges]),
+            "r": compact([{"type": e[2], "props": _typed_rel_props(e[4], typed)} for e in edges]),
             "k": "\x02" + "".join(f"{e[1]}\x01{e[2]}\x01{e[3]}\x02" for e in edges),
         })
 
@@ -1139,6 +1162,27 @@ def _drop_internal_columns(result) -> None:
     bolt = getattr(result, "bolt_column_types", None)
     if bolt and len(bolt) == len(columns):
         result.bolt_column_types = [bolt[i] for i in keep]
+
+
+def _marked_strings(result, sql_query) -> dict:
+    """{(row, column): string} for each value of a typed or relationship-text column whose mark says it is a string
+    ("S", or "J" over a JSON string; spec 266). The text passes after the typed decoding read a bare 'true' or '1' 4.8.0's
+    way, so _finish_sql_result puts these strings back after them."""
+    rows = getattr(result, "rows", None)
+    if not rows:
+        return {}
+    names = {n.strip('"').lower() for n in getattr(sql_query, "typed_value_columns", None) or []}
+    idx = {i for i, c in enumerate(result.columns or []) if str(c).strip('"').lower() in names}
+    idx.update(getattr(sql_query, "rel_prop_text_columns", None) or [])
+    out = {}
+    for r, row in enumerate(rows):
+        for i in idx:
+            v = row[i] if i < len(row) else None
+            if isinstance(v, str) and v[:2] in ("\x01S", "\x01J"):
+                text = decode_typed_text(v)
+                if isinstance(text, str):
+                    out[(r, i)] = text
+    return out
 
 
 def _decode_typed_value_columns(result, sql_query) -> None:
@@ -2213,6 +2257,11 @@ class QueryMixin:
         plan = native_plan.plan_query(parsed, parameters)
         if plan is None or native_plan.native_gate(self) is not None or self._names_mapped_label(parsed):
             return None
+        if self._typed_storage and native_plan.reads_stored_values(plan):
+            # spec 266 T029 (c): the executor reads stored bytes with no marker; the SQL path reads them typed
+            self._typed_rerouted_sql = getattr(self, "_typed_rerouted_sql", 0) + 1
+            logger.debug("typed namespace: a native plan that reads stored values runs on the SQL path")
+            return None
         sql_query = None
         if "columns" not in plan:
             # A planned query is translated anyway, not run: its SELECT aliases and decoders are the SQL path's, so
@@ -3048,7 +3097,7 @@ class QueryMixin:
                             chunk = id_list[start : start + 500]
                             ph = ",".join("?" * len(chunk))
                             cursor.execute(
-                                f"SELECT s, {self._ivg_schema}.CY_TYPED(val) FROM {self._ivg_schema}.rdf_props "
+                                f"SELECT s, {node_value_sql(self._ivg_schema, self._typed_storage)} FROM {self._ivg_schema}.rdf_props "
                                 f'WHERE "key" = ? AND {graph_scope_predicate("graph_id")} AND s IN ({ph})',
                                 [key, g] + chunk,
                             )
@@ -3069,7 +3118,7 @@ class QueryMixin:
                 key = (a, rel_type, b, graph, ids_list[i])
                 if key not in qualifiers:
                     qualifiers[key] = self._vlp_qualifiers(a, rel_type, b, direction, graph, ids_list[i])
-                out.append({"type": rel_type, "props": _typed_rel_props(qualifiers[key])})
+                out.append({"type": rel_type, "props": _typed_rel_props(qualifiers[key], self._typed_storage)})
             return out
 
         compact = (",", ":")
@@ -3148,6 +3197,7 @@ class QueryMixin:
         """``{(graph, node): {"_id", "_labels", "_props"}}`` for each (graph, node) of `pairs`, its labels and
         properties read in its graph."""
         schema = self._ivg_schema
+        typed = getattr(self, "_typed_storage", False) is True  # spec 266: each value with its marker's kind
         by_graph: Dict[str, list] = {}
         for g, nid in pairs:
             by_graph.setdefault(g, []).append(nid)
@@ -3163,7 +3213,7 @@ class QueryMixin:
                         f"COALESCE((SELECT JSON_ARRAYAGG(label) FROM {schema}.rdf_labels WHERE s = n.node_id "
                         f"AND COALESCE(graph_id, '') = COALESCE(n.graph_id, '')), '[]'), "
                         # R248: the _props list every translated statement builds, its numbers typed
-                        f"{properties_subquery('n.node_id', prefix=schema, graph_expr='n.graph_id')} "
+                        f"{properties_subquery('n.node_id', prefix=schema, graph_expr='n.graph_id', typed=typed)} "
                         f"FROM {schema}.nodes n WHERE COALESCE(n.graph_id, '') = COALESCE(?, '') "
                         f"AND n.node_id IN ({', '.join('?' * len(chunk))})",
                         [g] + chunk,
@@ -3178,13 +3228,15 @@ class QueryMixin:
         """The qualifiers of the `rel_type` edge between path neighbours a and b in `graph`: a -> b for an outgoing
         walk, b -> a for an incoming one, either for an undirected one; None when the edge has none. With `edge_id`
         (the row the walk took, `_bfs_with_paths(edge_ids=True)`), that edge's: by ends and type, two parallel edges
-        of one type both answered the first one's (4.6.0 R294)."""
+        of one type both answered the first one's (4.6.0 R294). A typed namespace answers CY_RPROPS_MAP_T's map of them
+        (`_qualifiers_column`)."""
         from iris_vector_graph.routing import graph_scope_predicate
 
+        qcol = _qualifiers_column(self._ivg_schema, self._typed_storage)
         if edge_id is not None:
             cursor = self._store.conn.cursor()
             try:
-                cursor.execute(f"SELECT qualifiers FROM {self._ivg_schema}.rdf_edges WHERE edge_id = ?", [edge_id])
+                cursor.execute(f"SELECT {qcol} FROM {self._ivg_schema}.rdf_edges WHERE edge_id = ?", [edge_id])
                 row = cursor.fetchone()
                 return None if row is None else row[0]  # read before the cursor closes: its DataRow goes with it
             finally:
@@ -3199,7 +3251,7 @@ class QueryMixin:
         try:
             for s, o in ends:
                 cursor.execute(
-                    f"SELECT qualifiers FROM {self._ivg_schema}.rdf_edges WHERE s = ? AND p = ? AND o_id = ? "
+                    f"SELECT {qcol} FROM {self._ivg_schema}.rdf_edges WHERE s = ? AND p = ? AND o_id = ? "
                     f"AND {graph_scope_predicate('graph_id')}",
                     [s, rel_type, o, graph],
                 )
@@ -3440,7 +3492,7 @@ class QueryMixin:
                     for i, rel_type in enumerate(path_edges):
                         q = self._vlp_qualifiers(path_nodes[i], rel_type, path_nodes[i + 1], direction, graph,
                                                  path_ids[i])
-                        rels.append({"type": rel_type, "props": _typed_rel_props(q)})
+                        rels.append({"type": rel_type, "props": _typed_rel_props(q, self._typed_storage)})
                     rows_out.append([json.dumps(rels, separators=(",", ":"))])
             return IVGResult(
                 columns=[_rel_col],
@@ -3548,7 +3600,7 @@ class QueryMixin:
                 # R248: CY_TYPED reads a stored number as that number under every driver version; 5.4.1 read IRIS's
                 # text, and 5.4.0 a Decimal (2.5 * 2) that json.dumps could not write, which dropped every property
                 cursor.execute(
-                    f'SELECT s, "key", {self._ivg_schema}.CY_TYPED(val) FROM {self._t("rdf_props")} '
+                    f'SELECT s, "key", {node_value_sql(self._ivg_schema, self._typed_storage)} FROM {self._t("rdf_props")} '
                     f"WHERE s IN ({placeholders})",
                     chunk,
                 )
@@ -3912,7 +3964,8 @@ class QueryMixin:
                 "l": length,
                 "n": _j.dumps(nodes[1:]),
                 "y": _j.dumps(types),
-                "r": _j.dumps([{"type": t, "props": _typed_rel_props(q)} for t, (_, q) in zip(types, hops)]),
+                "r": _j.dumps([{"type": t, "props": _typed_rel_props(q, self._typed_storage)}
+                               for t, (_, q) in zip(types, hops)]),
                 "k": "\x02" + "".join(f"{s}\x01{p}\x01{o}\x02" for (s, p, o), _ in hops),
             })
         parsed = copy.deepcopy(sql_query.parsed_query)
@@ -4013,7 +4066,7 @@ class QueryMixin:
             min_hops, max_hops = vl0.get("min_hops", 1), vl0.get("max_hops", 1)
             starts = self._checked_path_starts(vl0, graph, types, direction, min_hops, parameters)
             paths = checked_trails(self._checked_path_neighbours(types, graph), starts, types, direction, min_hops,
-                                   max_hops, wanted)
+                                   max_hops, wanted, typed=self._typed_storage)
             if vl0.get("target_labels"):
                 # the far end's labels hold on each path, so an OPTIONAL hop to a labelled end is a plain LEFT JOIN
                 held = self._nodes_holding({(p["g"], p["t"]) for p in paths}, vl0["target_labels"])
@@ -4087,6 +4140,7 @@ class QueryMixin:
         far node by direction; an undirected walk takes a self-loop once, as CY_VLP_PATHS does."""
         table = self._t("rdf_edges")
         tw = f" AND p IN ({','.join('?' * len(types))})" if types else ""
+        qcol = _qualifiers_column(self._ivg_schema, self._typed_storage)
 
         def neighbours(keys, direction):
             out = {k: [] for k in keys}
@@ -4095,7 +4149,7 @@ class QueryMixin:
                 for col, far in sides:
                     loop = " AND s <> o_id" if direction == "both" and col == "o_id" else ""
                     found = self._store.execute_sql(
-                        f"SELECT edge_id, s, p, o_id, qualifiers FROM {table} WHERE {col} IN "
+                        f"SELECT edge_id, s, p, o_id, {qcol} FROM {table} WHERE {col} IN "
                         f"({','.join('?' * len(batch))}){tw} AND COALESCE(graph_id, '') = COALESCE(?, ''){loop}",
                         batch + types + [g],
                     )
@@ -4129,7 +4183,8 @@ class QueryMixin:
             ids, preds = sorted(ids), sorted(preds)
             ph_ids, ph_preds = ",".join("?" * len(ids)), ",".join("?" * len(preds))
             found = self._store.execute_sql(
-                f"SELECT s, p, o_id, qualifiers FROM {_table('rdf_edges')} "
+                f"SELECT s, p, o_id, {_qualifiers_column(self._ivg_schema, self._typed_storage)} "
+                f"FROM {_table('rdf_edges')} "
                 f"WHERE s IN ({ph_ids}) AND o_id IN ({ph_ids}) AND p IN ({ph_preds}) "
                 "AND COALESCE(graph_id, '') = COALESCE(?, '')",
                 ids + ids + preds + [graph or ""],

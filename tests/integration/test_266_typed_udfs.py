@@ -15,12 +15,15 @@ import pytest
 
 from iris_vector_graph import typed_kinds as tk
 from iris_vector_graph.engine import IRISGraphEngine
+from iris_vector_graph.prop_values import read_prop_value
 from iris_vector_graph.schema import GraphSchema
 
 pytestmark = pytest.mark.requires_database
 
-NEW_FUNCTIONS = ("Prop_SetT", "CY_TYPED_ID", "CY_SORT_ID", "CY_TYPED_T", "CY_PKIND_T", "CY_PROPS_MAP_T", "CY_RPROP_T", "CY_RPROPS_MAP_T", "CY_SORT_T",
-                 "CY_JCMP_T", "CY_QSET_T")
+NEW_FUNCTIONS = ("Prop_SetT", "CY_TYPED_ID", "CY_SORT_ID", "CY_TYPED_T", "CY_PKIND_T", "CY_PJSON_T", "CY_PROPS_MAP_T", "CY_RPROP_T", "CY_RPJSON_T", "CY_RPROPS_MAP_T",
+                 "CY_SORT_T",
+                 "CY_JCMP_T", "CY_QSET_T", "CY_VLP_PATHS_T", "CY_VLP_CHAIN_T", "CY_QMERGE_T", "CY_QCOPY_T",
+                 "CY_JLEAF_T")
 NUL = "\x00"
 MARK = "\x01"
 
@@ -69,7 +72,8 @@ def world(iris_connection):
                     [g, a, "R", b, quals])
     native.set(_lb("f", "F", "s", "S", "t", "S"), "^IVG.QualType", NUL, a, "R", b, 0)
     iris_connection.commit()
-    yield {"cur": cur, "native": native, "a": a, "b": b, "named": named, "props": props, "quals": quals}
+    yield {"cur": cur, "conn": iris_connection, "native": native, "a": a, "b": b, "named": named, "props": props,
+           "quals": quals}
     for g in (NUL, named):
         native.kill("^IVG.PropType", g, a)
         native.kill("^IVG.QualType", g, a)
@@ -212,6 +216,30 @@ def test_props_map_t_unmarked_node_answers_as_cy_props_map(world):
     assert json.loads(new) == json.loads(old)
 
 
+# ------------------------------------------------------------------------------------------------------------ CY_PJSON_T
+
+
+#: key -> the JSON text CY_PJSON_T answers for node a's value (the fixture's props), written from the rules: a marked
+#: string its JSON string, '' "", a number CY_JSON_NUM's spelling, 'true' unmarked the boolean, a list's text itself
+PJSON = {"s_true": '"true"', "b_true": "true", "s_list": '"[1, 2]"', "l_list": "[1, 2]", "s_nul": '"\\u0000"',
+         "s_empty": '""', "i_30": "30", "f_2_5": "2.5", "s_alice": '"Alice"', "s_mark": '"\\u0001x"'}
+
+
+@pytest.mark.parametrize("key", sorted(PJSON))
+def test_pjson_t_is_the_json_of_the_value_written(world, key):
+    got = _one(world["cur"], "SELECT Graph_KG.CY_PJSON_T(val, graph_id, s, \"key\") FROM Graph_KG.rdf_props "
+               "WHERE s = ? AND \"key\" = ? AND COALESCE(graph_id, '') = ''", [world["a"], key])
+    assert json.loads(got) == json.loads(PJSON[key])
+    assert type(json.loads(got)) is type(json.loads(PJSON[key]))
+
+
+def test_pjson_t_reads_the_marker_of_its_own_rows_graph(world):
+    cur = world["cur"]
+    cur.execute("SELECT \"key\", Graph_KG.CY_PJSON_T(val, graph_id, s, \"key\") FROM Graph_KG.rdf_props "
+                "WHERE s = ? AND graph_id = ?", [world["a"], world["named"]])
+    assert {k: json.loads(v) for k, v in cur.fetchall()} == {"s_true": "true", "b_true": True}
+
+
 # -------------------------------------------------------------------------------------------- CY_RPROP_T, CY_RPROPS_MAP_T
 
 
@@ -220,24 +248,92 @@ def _rprop_t(w, leaf, g=""):
                 "WHERE graph_id = ? AND s = ?", [leaf, g, w["a"]])
 
 
-def _rprop_old(w, leaf, g=""):
-    return _one(w["cur"], "SELECT Graph_KG.CY_REL_PROP(qualifiers, ?) FROM Graph_KG.rdf_edges WHERE graph_id = ? AND s = ?",
-                ["$." + leaf, g, w["a"]])
-
-
 def test_rprop_t_marked_leaves(world):
     assert _rprop_t(world, "s") == MARK + "S0.95"
     assert _rprop_t(world, "t") == MARK + "Strue"
     assert _rprop_t(world, "f") == MARK + "DINF"  # a float infinity, stored "INF"
 
 
-@pytest.mark.parametrize("leaf", ["w", "b", "n", "x", "sn", "missing"])
-def test_rprop_t_unmarked_leaves_answer_as_cy_rel_prop(world, leaf):
-    assert _rprop_t(world, leaf) == _rprop_old(world, leaf)
+def _decoded(text):
+    """CY_RPROP_T's answer as the engine reads it: marked text, decoded by its mark alone (no guess)."""
+    assert text is None or text.startswith(MARK), repr(text)
+    return read_prop_value(text)
+
+
+def _same(got, want):
+    assert got == want and type(got) is type(want), (got, want)
+
+
+#: leaf of the world's qualifiers -> what it answers with no marker: 4.8.0's reading of its JSON
+#: (typed_kinds.rel_reading_480, data-model.md), written out
+UNMARKED = {"w": 1.0, "b": True, "n": 7, "x": "plain", "sn": "NAN", "missing": None}
+
+
+@pytest.mark.parametrize("leaf", sorted(UNMARKED))
+def test_rprop_t_marks_an_unmarked_leaf_with_its_4_8_0_reading(world, leaf):
+    _same(_decoded(_rprop_t(world, leaf)), UNMARKED[leaf])
 
 
 def test_rprop_t_named_graph_has_no_marker(world):
-    assert _rprop_t(world, "s", world["named"]) == _rprop_old(world, "s", world["named"])
+    for leaf, want in {"s": 0.95, "t": True, "f": "INF", "w": 1.0}.items():
+        _same(_decoded(_rprop_t(world, leaf, world["named"])), want)
+
+
+#: leaves no 4.8.0 writer stores but a 4.9.0 writer can (a JSON number with an exponent, a list, a map, null), and the
+#: string leaves 4.8.0 reads as another kind, unmarked as a 4.8.0 writer leaves them -> the answer, written out
+MORE = '{"e":1e300,"em":-2.5E-3,"i":"1","d":"-0.5","l":"[1, 2]","m":"\\u0001x","z":"","u":"\\u0000","lj":[1,2],' \
+       '"mj":{"a":1},"nl":null,"n0":"-0","z1":"01","p1":"1.","p2":".5","p3":"1.2.3","p4":"-","p5":"1e5","p6":"+1",' \
+       '"p7":"0.50","p8":"-12.75"}'
+MORE_WANT = {"e": 1e300, "em": -0.0025, "i": 1, "d": -0.5, "l": [1, 2], "m": MARK + "x", "z": "", "u": "",
+             "lj": [1, 2], "mj": {"a": 1}, "nl": None, "n0": 0, "z1": "01", "p1": "1.", "p2": ".5", "p3": "1.2.3",
+             "p4": "-", "p5": "1e5", "p6": "+1", "p7": 0.5, "p8": -12.75}
+
+
+@pytest.fixture
+def more(world):
+    cur = world["cur"]
+    cur.execute("INSERT INTO Graph_KG.rdf_edges (graph_id, s, p, o_id, qualifiers) VALUES (?, ?, ?, ?, ?)",
+                ["", world["b"], "R", world["a"], MORE])
+    world["conn"].commit()
+    try:
+        yield world
+    finally:
+        cur.execute("DELETE FROM Graph_KG.rdf_edges WHERE s = ?", [world["b"]])
+        world["conn"].commit()
+
+
+@pytest.mark.parametrize("leaf", sorted(MORE_WANT))
+def test_rprop_t_reads_every_json_kind_and_the_4_8_0_spellings(more, leaf):
+    got = _one(more["cur"], "SELECT Graph_KG.CY_RPROP_T(qualifiers, graph_id, s, p, o_id, ekey, ?) "
+               "FROM Graph_KG.rdf_edges WHERE graph_id = ? AND s = ?", [leaf, "", more["b"]])
+    _same(_decoded(got), MORE_WANT[leaf])
+
+
+def _rpjson_t(w, leaf, g="", s=None):
+    return _one(w["cur"], "SELECT Graph_KG.CY_RPJSON_T(qualifiers, graph_id, s, p, o_id, ekey, ?) FROM Graph_KG.rdf_edges "
+                "WHERE graph_id = ? AND s = ?", [leaf, g, s or w["a"]])
+
+
+#: leaf of the world's qualifiers (default graph, marked) -> its value, as the JSON a list or map element holds
+RPJSON = {**UNMARKED, "s": "0.95", "t": "true", "f": float("inf"), "missing": None}
+
+
+@pytest.mark.parametrize("leaf", sorted(RPJSON))
+def test_rpjson_t_is_the_json_of_the_leaf_with_its_kind(world, leaf):
+    _same(json.loads(_rpjson_t(world, leaf)), RPJSON[leaf])
+
+
+@pytest.mark.parametrize("leaf", sorted(MORE_WANT))
+def test_rpjson_t_reads_every_json_kind_and_the_4_8_0_spellings(more, leaf):
+    _same(json.loads(_rpjson_t(more, leaf, s=more["b"])), MORE_WANT[leaf])
+
+
+def test_rprops_map_t_reads_the_same_leaves(more):
+    got = json.loads(_one(more["cur"], "SELECT Graph_KG.CY_RPROPS_MAP_T(qualifiers, graph_id, s, p, o_id, ekey) "
+                          "FROM Graph_KG.rdf_edges WHERE graph_id = ? AND s = ?", ["", more["b"]]))
+    assert got == MORE_WANT
+    for k, v in MORE_WANT.items():
+        _same(got[k], v)
 
 
 def test_rprops_map_t(world):
@@ -345,7 +441,107 @@ def test_qset_t_keeps_other_leaves_bytes(world):
     assert got == '{"f":1.0,"s":"0.95","l":[1.0,2],"k":1}'
 
 
+# ------------------------------------------------------------------------------------- CY_QCOPY_T, CY_QMERGE_T (SET r ...)
+
+
+@pytest.mark.parametrize("leaf,want", [("w", "1.0"), ("f", '"INF"'), ("b", "true"), ("n", "7"), ("s", '"0.95"')])
+def test_qcopy_t_copies_the_leaf_as_its_source_stores_it(world, leaf, want):
+    got = _one(world["cur"], "SELECT Graph_KG.CY_QCOPY_T(?, ?, ?, ?)", ['{"a":1,"k":"old"}', "k", world["quals"], leaf])
+    assert got == '{"a":1,"k":' + want + "}"
+
+
+@pytest.mark.parametrize("src", ['{"q":null}', "{}", None])
+def test_qcopy_t_of_a_missing_or_null_leaf_removes_the_target(world, src):
+    got = _one(world["cur"], "SELECT Graph_KG.CY_QCOPY_T(?, ?, ?, ?)", ['{"a":1,"k":2}', "k", src, "q"])
+    assert got == '{"a":1}'
+
+
+@pytest.mark.parametrize("leaf,want", [("w", "1.0"), ("t", '"true"'), ("b", "true"), ("n", "7"), ("sn", '"NAN"'),
+                                       ("missing", "null")])
+def test_jleaf_t_is_the_leafs_json(world, leaf, want):
+    assert _one(world["cur"], "SELECT Graph_KG.CY_JLEAF_T(?, ?)", [world["quals"], leaf]) == want
+
+
+def _qmerge(w, writes, replace=0):
+    got = _one(w["cur"], "SELECT Graph_KG.CY_QMERGE_T(?, ?, ?, ?, ?, ?, ?)",
+               ["", w["a"], "R", w["b"], 0, json.dumps(writes), replace])
+    return json.loads(got)
+
+
+def test_qmerge_t_merges_the_rows_marker_with_the_writes(world):
+    """The world's row is marked f F, s S, t S."""
+    assert _qmerge(world, {"w": "S"}) == {"f": "F", "s": "S", "t": "S", "w": "S"}
+    assert _qmerge(world, {"s": "", "n": ""}) == {"f": "F", "t": "S"}
+    assert _qmerge(world, {"p": "=f", "q": "=w"}) == {"f": "F", "s": "S", "t": "S", "p": "F"}
+    assert _qmerge(world, {"p": "=s", "s": ""}, replace=1) == {"p": "S"}
+    assert _qmerge(world, {}, replace=1) == {}
+
+
+def test_a_typed_update_keeps_the_letters_it_did_not_write(world):
+    """The UPDATE the translator writes for `SET r.w = '1.0'`: the AFTER UPDATE trigger kills the row's marker and
+    installs the staged merge, so f, s and t keep their letters and w gets S."""
+    cur, native, a, b = world["cur"], world["native"], world["a"], world["b"]
+    key = ", ".join(f"Graph_KG.rdf_edges.{c}" for c in ("graph_id", "s", "p", "o_id", "ekey"))
+    cur.execute(f"UPDATE Graph_KG.rdf_edges SET qualifiers = Graph_KG.CY_STAGE_QUAL_T({key}, "
+                f"Graph_KG.CY_QMERGE_T({key}, ?, 0), Graph_KG.CY_QSET_T(qualifiers, ?, ?, ?)) "
+                "WHERE graph_id = ? AND s = ?", ['{"w": "S"}', "w", "1.0", "string", "", a])
+    world["conn"].commit()
+    assert native.classMethodValue("Graph.KG.TypedStore", "Flush") == 1
+    got = _one(cur, "SELECT qualifiers FROM Graph_KG.rdf_edges WHERE graph_id = ? AND s = ?", ["", a])
+    assert json.loads(got)["w"] == "1.0"
+    marker = native.classMethodValue("Graph.KG.Cypher.TypedProps", "RPropsMap", got, "", a, "R", b, 0)
+    assert json.loads(marker)["w"] == "1.0" and json.loads(marker)["s"] == "0.95"
+    assert native.get("^IVG.QualType", NUL, a, "R", b, 0) == _lb("f", "F", "s", "S", "t", "S", "w", "S").decode("latin-1")
+
+
 # ------------------------------------------------------------------------------------------- every function from ObjectScript
+
+
+#: the world's default-graph relationship, as a typed walk reads it (its marker: f a float, s and t strings): as
+#: CY_RPROPS_MAP_T reads it, but the float f, an infinity, is its stored text, since IRIS reads a walk's relationships
+#: again as JSON, which has no infinity (TypedProps.RelJson)
+WORLD_PROPS = {"w": 1.0, "s": "0.95", "b": True, "t": "true", "n": 7, "x": "plain", "f": "INF", "sn": "NAN"}
+
+
+def _walk_rels(w, fn, args):
+    """The relationships of the one path walk `fn` answers, each {"type", "props"}."""
+    paths = json.loads(_one(w["cur"], f"SELECT Graph_KG.{fn}({', '.join('?' for _ in args)})", args))
+    assert len(paths) == 1, paths
+    return json.loads(paths[0]["r"])
+
+
+def _edge_id(w, s):
+    return _one(w["cur"], "SELECT edge_id FROM Graph_KG.rdf_edges WHERE graph_id = ? AND s = ?", ["", s])
+
+
+def _walks(w, s):
+    """{walk: its one relationship} for the typed walks from `s` over its default-graph edge."""
+    paths = ["CY_VLP_PATHS_T", [s, '["R"]', "out", 1, 1, 0, "", "Graph_KG.rdf_edges"]]
+    chain = ["CY_VLP_CHAIN_T", [json.dumps([str(_edge_id(w, s))]), "out", "Graph_KG.rdf_edges"]]
+    return {fn: _walk_rels(w, fn, args) for fn, args in (paths, chain)}
+
+
+def test_the_typed_walks_read_each_relationship_by_its_marker(world):
+    for fn, rels in _walks(world, world["a"]).items():
+        assert [r["type"] for r in rels] == ["R"], fn
+        got = rels[0]["props"]
+        assert got == WORLD_PROPS, fn
+        for k, v in WORLD_PROPS.items():
+            _same(got[k], v)
+
+
+def test_the_typed_walks_read_every_json_kind_and_the_4_8_0_spellings(more):
+    for fn, rels in _walks(more, more["b"]).items():
+        got = rels[0]["props"]
+        assert got == MORE_WANT, fn
+        for k, v in MORE_WANT.items():
+            _same(got[k], v)
+
+
+def test_the_4_8_0_walk_keeps_its_reading(world):
+    """FR-026: CY_VLP_PATHS reads the marked string "0.95" as 4.8.0 does, the number."""
+    rels = _walk_rels(world, "CY_VLP_PATHS", [world["a"], '["R"]', "out", 1, 1, 0, "", "Graph_KG.rdf_edges"])
+    assert rels[0]["props"]["s"] == 0.95 and rels[0]["props"]["t"] is True
 
 
 def test_every_function_from_objectscript_answers_as_from_sql(world):
@@ -359,6 +555,7 @@ def test_every_function_from_objectscript_answers_as_from_sql(world):
         ("CY_SORT_T", ["true", "S"]),
         ("CY_JCMP_T", [MARK + "Strue", "j", "true", "s", "="]),
         ("CY_QSET_T", ['{"a":1}', "w", "3", "float"]),
+        ("CY_QCOPY_T", ['{"a":1}', "w", world["quals"], "w"]),
     ]
     for name, args in cases:
         cls = name.replace("_", "")

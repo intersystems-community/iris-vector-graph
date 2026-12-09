@@ -52,7 +52,8 @@ So a marker is left for a **string** that 4.8.0 would read as another kind, and 
 
 A reader consults a marker only for stored text in the table above. Node readers (`CY_TYPED_ID`, `CY_SORT_ID`,
 `CY_PROPS_MAP_T`, `Graph.KG.Cypher.TypedProps.GetT`) make the test inside their ObjectScript, on the value they have
-already read; a relationship read is a SQL `CASE` on the leaf's text in front of `CY_RPROP_T`. Both are generated from
+already read; a relationship reader (`CY_RPROP_T`, `CY_RPJSON_T`, `CY_RPROPS_MAP_T`) looks the row marker up only for a
+leaf that is a JSON string. `typed_kinds.rel_guard_sql` is the SQL form of that test. The tests come from
 `iris_vector_graph.typed_kinds` (`node_guard`, `rel_guard_sql`); a unit test (T005) asserts that every marked case
 passes the guard and that no other case needs it, and holds the readers' ObjectScript to `node_guard`. Every other value
 reads by its bytes with no marker lookup.

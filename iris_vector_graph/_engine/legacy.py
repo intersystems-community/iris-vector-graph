@@ -286,19 +286,21 @@ _SELECT_CHECK = "##class(Graph.KG.SqlPrivilege).RequireSelect("
 
 def typed_select_check(table: str) -> str:
     """The inline SELECT check a spec 266 typed reader's body starts with, for `table` (the table its globals stand
-    for). It passes for a process holding %All (``$Roles [ "%All"``, confirmed by ``$ListFind``), or when this
+    for). It passes for a process holding %All (``",%All,"`` in ``"," _ $Roles _ ","``), or when this
     process's last check of `table` passed under the same ``$Namespace``, ``$Username`` and ``$Roles`` no more than 1
     second ago: ``%IVGTyped(table, $Namespace, $Username, $Roles)`` holds ``$ZHorolog`` + 1 at that pass, which counts
     only while it lies between now and now + 1. Otherwise it runs RequireSelect, and stores the expiry only once
     RequireSelect returns, so a refusal is never cached and a REVOKE takes effect on a live connection within 1 second.
 
-    ``%IVGTyped`` is a process-local public variable, not a global. Only ObjectScript running in the process can set
-    it, and such code can already read the tables' globals directly; a caller with SQL only cannot set a local. No
-    apostrophe, question mark or colon before a digit: DDL text."""
+    A %All caller touches no variable: the body is no procedure block, where a ``New`` slows every later access to
+    the names it news; the others ``New`` the two the cache test uses. ``%IVGTyped`` is a process-local public
+    variable, not a global. Only ObjectScript running in the process can set it, and such code can already read the
+    tables' globals directly; a caller with SQL only cannot set a local. No apostrophe, question mark or colon before a
+    digit: DDL text."""
     entry = f'%IVGTyped("{table}", $Namespace, $Username, $Roles)'
-    return ('New ok, zc, zn Set ok = 0 If $Roles [ "%All" { If $ListFind($ListFromString($Roles), "%All") { Set ok = 1 } } '
-            f"If ok = 0 {{ Set zc = $Get({entry}), zn = $ZHorolog If zc >= zn {{ If (zc - zn) <= 1 {{ Set ok = 1 }} }} }} "
-            f'If ok = 0 {{ Do {_SELECT_CHECK}"{table}") Set {entry} = $ZHorolog + 1 }} ')
+    return ('If (("," _ $Roles _ ",") [ ",%All,") = 0 { New zc, zn '
+            f"Set zc = $Get({entry}), zn = $ZHorolog If (zc < zn) || ((zc - zn) > 1) {{ "
+            f'Do {_SELECT_CHECK}"{table}") Set {entry} = $ZHorolog + 1 }} }} ')
 
 
 #: A body that starts with typed_select_check(t) has checked SELECT on t before anything after it, which may then read

@@ -17,6 +17,7 @@ from iris_vector_graph.constants import TEMPORAL_MARKED_ROW as _TEMPORAL_MARKED_
 from iris_vector_graph._write_txn import is_duplicate as _is_duplicate
 from iris_vector_graph._batch_check import check_rowcount, missing_rows, raise_if_missing
 from iris_vector_graph._widths import KEY_WIDTH, LABEL_WIDTH, NODE_ID_WIDTH, PREDICATE_WIDTH, check_width
+from iris_vector_graph.typed_kinds import node_value_sql
 from iris_vector_graph._write_txn import WriteTxn, caller_transaction_level, write_txn
 from iris_vector_graph.errors import GraphWriteError, IVGError
 from iris_vector_graph.prop_values import decode_typed_text, prop_value, read_node_value
@@ -715,7 +716,7 @@ class NodesEdgesMixin:
             # R218: CY_TYPED reads a value stored as a number (a Cypher write's) as that number under
             # every driver version; 5.4.1 read it as IRIS text (.94999999999999995559)
             cursor.execute(
-                f'SELECT s, "key", {self._ivg_schema}.CY_TYPED(val) FROM {self._t("rdf_props")} '
+                f'SELECT s, "key", {node_value_sql(self._ivg_schema, self._typed_storage)} FROM {self._t("rdf_props")} '
                 f"WHERE graph_id = ? AND s IN ({placeholders})",
                 [graph_id] + list(chunk),
             )
@@ -928,19 +929,25 @@ class NodesEdgesMixin:
         ids = self.get_node_ids_by_property(key, val=val, limit=limit, graph=gid)
         return self.get_nodes(ids, graph=gid) if ids else []
 
+    def _scan_value_reader(self):
+        """How a property scan reads a value: on a typed namespace as get_node does (`read_node_value`: an unmarked
+        'true' or list text is that boolean or list, a string spelled so carries the "S" marker); else as stored."""
+        return read_node_value if self._typed_storage else decode_typed_text
+
     def get_property_pairs(self, key: str) -> List[tuple]:
         """(subject, value) pairs for every row under property `key`.
 
         Returns one pair per subject and graph (the key is (graph_id, s, key)); not graph-scoped.
         Useful when you need both the subject id and the value in one pass
         without hydrating full nodes via get_nodes. A value is returned as it is stored, as get_property_values
-        returns it (4.6.0 R248).
+        returns it (4.6.0 R248); on a typed namespace as get_node reads it (spec 266).
         """
-        sql = f'SELECT s, {self._ivg_schema}.CY_TYPED(val) FROM {self._t("rdf_props")} WHERE "key" = ?'
+        sql = f'SELECT s, {node_value_sql(self._ivg_schema, self._typed_storage)} FROM {self._t("rdf_props")} WHERE "key" = ?'
         cursor = self.conn.cursor()
         try:
             cursor.execute(sql, [key])
-            return [(row[0], decode_typed_text(row[1])) for row in cursor.fetchall() if row and row[0]]
+            read = self._scan_value_reader()
+            return [(row[0], read(row[1])) for row in cursor.fetchall() if row and row[0]]
         finally:
             cursor.close()
 
@@ -951,13 +958,15 @@ class NodesEdgesMixin:
         pass over large property populations (e.g. all source_urls). A value is
         returned as it is stored: text as a string, and a number a Cypher write
         stored as the number (4.6.0; with intersystems-irispython 5.4.1 it was
-        IRIS's text, ``'.94999999999999995559'`` for 0.95).
+        IRIS's text, ``'.94999999999999995559'`` for 0.95). On a typed namespace a value reads as get_node reads it
+        (spec 266).
         """
-        sql = f'SELECT {self._ivg_schema}.CY_TYPED(val) FROM {self._t("rdf_props")} WHERE "key" = ?'
+        sql = f'SELECT {node_value_sql(self._ivg_schema, self._typed_storage)} FROM {self._t("rdf_props")} WHERE "key" = ?'
         cursor = self.conn.cursor()
         try:
             cursor.execute(sql, [key])
-            return [decode_typed_text(row[0]) for row in cursor.fetchall() if row and row[0] not in (None, "")]
+            read = self._scan_value_reader()
+            return [read(row[0]) for row in cursor.fetchall() if row and row[0] not in (None, "")]
         finally:
             cursor.close()
 
@@ -984,17 +993,18 @@ class NodesEdgesMixin:
 
         Keyword-search primitive: bounded LIKE probe beats hydrating all nodes.
         `limit` non-positive means no cap. The LIKE reads the stored text; a value is returned as it is stored
-        (4.6.0 R248).
+        (4.6.0 R248), on a typed namespace as get_node reads it (spec 266).
         """
         top = f"TOP {int(limit)} " if limit and int(limit) > 0 else ""
         sql = (
-            f'SELECT {top}s, {self._ivg_schema}.CY_TYPED(val) FROM {self._t("rdf_props")} '
+            f'SELECT {top}s, {node_value_sql(self._ivg_schema, self._typed_storage)} FROM {self._t("rdf_props")} '
             f'WHERE "key" = ? AND val LIKE ?'
         )
         cursor = self.conn.cursor()
         try:
             cursor.execute(sql, [key, like])
-            return [(row[0], decode_typed_text(row[1])) for row in cursor.fetchall() if row and row[0]]
+            read = self._scan_value_reader()
+            return [(row[0], read(row[1])) for row in cursor.fetchall() if row and row[0]]
         finally:
             cursor.close()
 
