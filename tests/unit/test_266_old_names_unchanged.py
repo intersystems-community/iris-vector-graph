@@ -46,6 +46,14 @@ CY_VALUE_TYPE_480 = (
 
 CURRENT = gen.bodies(*gen.sources_in_tree(REPO))
 
+#: FR-026 (spec 31486f20): a 4.8.0 name spec 266 changes in place, where that is simpler than a new name. Each is
+#: listed by name; every other 4.8.0 name still keeps its body.
+CHANGED_IN_PLACE = {
+    # US5 (FR-016): verify_graph() reports the type-marker drift kinds and checks the two marker globals
+    "method:Graph.KG.GraphVerify.VerifyGraph",
+    "method:Graph.KG.GraphVerify.Checked",
+}
+
 
 def test_known_480_bodies_are_in_the_file():
     assert AT_480["sql:CY_TYPED"] == [gen.fingerprint(CY_TYPED_480)]
@@ -77,6 +85,8 @@ def test_the_file_is_what_the_tag_ships():
 def test_every_480_name_keeps_its_body():
     changed = {}
     for name, fps in AT_480.items():
+        if name in CHANGED_IN_PLACE:
+            continue
         now = CURRENT.get(name)
         allowed = BEFORE_266[name] if name in BEFORE_266 else fps
         if now != allowed:
@@ -85,6 +95,12 @@ def test_every_480_name_keeps_its_body():
         "FR-026: these 4.8.0 names changed; put typed behaviour behind a new name (a 4.8.0 initialize_schema() "
         f"puts the 4.8.0 body back): {changed}"
     )
+
+
+def test_each_name_changed_in_place_is_a_480_name_that_changed():
+    for name in CHANGED_IN_PLACE:
+        assert name in AT_480, name
+        assert CURRENT.get(name) not in (None, BEFORE_266.get(name, AT_480[name])), f"{name} no longer differs"
 
 
 def test_release_490_changes_before_266_are_listed_with_their_text():

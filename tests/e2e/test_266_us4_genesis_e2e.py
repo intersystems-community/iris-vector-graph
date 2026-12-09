@@ -161,47 +161,23 @@ def test_4_9_0_verifies_a_typed_genesis(genesis):
     assert report.ok, report
 
 
-#: What 4.8.0's verify cannot compare, with the reason, for a typed commit as much as for a typed genesis.
-_NOT_480 = {
-    "rel_nonfinite": "4.8.0's verify compares a relationship leaf's text: 4.9.0 stores a float NaN or infinity as the "
-                     "JSON string NAN, INF or -INF (marker F) and records its FloatText nan, inf or -inf",
-    "nul": "4.8.0 reads a record's NUL text ($Char(0), which SQL answers as '') as the empty string; 4.9.0 reads it "
-           "by the record's kind (MutationRecord.from_row, L-nul), and the state root hashes the NUL",
-    "direct_double": "a node float a 4.9.0 writer stores is a $DOUBLE, which the 5.4.2 driver of the 4.8.0 child reads "
-                     "as IRIS's text .5; the genesis records its FloatText 0.5. 4.8.0's own genesis records .5, which "
-                     "the 5.4.0 driver reads as 0.5",
-}
 _NONFINITE = ("float_nan", "float_inf", "float_ninf")
-_SETS = {
-    "readable": ({k: v for k, v in VALUES.items() if k != "str_nul"},
-                 {k: v for k, v in VALUES.items() if k != "str_nul" and k not in _NONFINITE}, None),
-    "rel_nonfinite": ({}, {k: VALUES[k] for k in _NONFINITE}, None),
-    "nul": ({"k": "\x00"}, {"k": "\x00"}, None),
-    "direct_double": ({}, {}, {"f": 0.5}),
-}
+#: what 4.8.0's verify can read: no NUL text, no relationship NaN or infinity, no direct $DOUBLE (an older IVG on an
+#: upgraded namespace is unsupported, spec 31486f20; these are the values both releases spell the same way)
+_NODE_480 = {k: v for k, v in VALUES.items() if k != "str_nul"}
+_REL_480 = {k: v for k, v in _NODE_480.items() if k not in _NONFINITE}
 
 
-#: each set through a genesis, and through a typed commit too, but for a direct write, which no commit makes (a ledger
-#: commit stores a node float as its FloatText, never a $DOUBLE)
-_ROUTES = [(which, route) for which in sorted(_SETS) for route in ("genesis", "commit")
-           if not (route == "commit" and _SETS[which][2])]
-
-
-@pytest.mark.parametrize("which, route", _ROUTES, ids=[f"{w}-{r}" for w, r in _ROUTES])
-def test_4_8_0_verifies_what_it_can_compare(world, which, route, request):
-    node_props, rel_quals, direct = _SETS[which]
-    if which in _NOT_480:
-        request.node.add_marker(pytest.mark.xfail(strict=True, reason=_NOT_480[which]))
+@pytest.mark.parametrize("route", ["genesis", "commit"])
+def test_4_8_0_verifies_what_it_can_compare(world, route):
     w = world
     w.reset()
     n, m = P + "v", P + "w"
-    w.commit(lambda c: (c.create_node(n, [LABEL], dict(node_props)), c.create_node(m, [LABEL]),
-                        c.create_relationship(n, REL, m, dict(rel_quals))))
+    w.commit(lambda c: (c.create_node(n, [LABEL], dict(_NODE_480)), c.create_node(m, [LABEL]),
+                        c.create_relationship(n, REL, m, dict(_REL_480))))
     try:
         if route == "genesis":
             _purge(w)
-            if direct:
-                w.engine.create_node(P + "x", labels=[LABEL], properties=dict(direct))
             w.ledger.enable()
         assert w.ledger.verify().ok, "4.9.0 does not verify it"
         got = legacy_480._run(_VERIFY_480, {"ns": u4.NS, "port": legacy_480.PORT})

@@ -135,6 +135,8 @@ class _Native:
             return "IVGDRY"
         if (cls, method) in (("%Dictionary.CompiledClass", "%ExistsId"), ("%Dictionary.CompiledClass", "IDKEYExists")):
             return int(args[0] in self.ns.classes)
+        if (cls, method) in (("Graph.KG.TypedStore", "On"), ("Graph.KG.TypedStore", "Deployed")):
+            return 0  # spec 266: typed storage was never turned on here; the dry run asks, as it asks IsSet
         if (cls, method) == ("Graph.KG.Meta", "IsSet"):
             if "Graph.KG.Meta" not in self.ns.classes:
                 raise RuntimeError("<CLASS DOES NOT EXIST> *Graph.KG.Meta")
