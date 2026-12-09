@@ -1040,6 +1040,17 @@ CREATE INDEX idx_edges_confidence ON Graph_KG.rdf_edges(JSON_VALUE(qualifiers, '
             "WHERE TABLE_SCHEMA = 'Graph_KG' AND TABLE_NAME = 'rdf_edges' AND COLUMN_NAME = 'ekey'"
         ):
             return {"skipped": "rdf_edges has no ekey column yet (spec 234's migration adds it)"}
+        status: Dict[str, Any] = GraphSchema.typed_trigger_status(cursor)
+        for name, _, ddl in GraphSchema.TYPED_TRIGGERS:
+            if status[name] != "present":
+                cursor.execute(ddl)
+                status[name] = "created"
+        return status
+
+    @staticmethod
+    def typed_trigger_status(cursor) -> Dict[str, str]:
+        """``{name: "present" | "missing"}`` for each of :data:`TYPED_TRIGGERS`, read from
+        ``%Dictionary.CompiledTrigger`` and declaring nothing (``initialize_schema(dry_run=True)`` asks it too)."""
         classes = sorted({table_class for _, table_class, _ in GraphSchema.TYPED_TRIGGERS})
         cursor.execute(
             "SELECT parent, SqlName FROM %Dictionary.CompiledTrigger WHERE parent IN ("
@@ -1047,14 +1058,8 @@ CREATE INDEX idx_edges_confidence ON Graph_KG.rdf_edges(JSON_VALUE(qualifiers, '
         )
         # By table class, not package: a SchemaCursor asks about (and the dictionary answers) RAG.rdfprops.
         declared = {(str(parent).rsplit(".", 1)[-1], str(name)) for parent, name in (cursor.fetchall() or [])}
-        status: Dict[str, Any] = {}
-        for name, table_class, ddl in GraphSchema.TYPED_TRIGGERS:
-            if (table_class.rsplit(".", 1)[-1], name) in declared:
-                status[name] = "present"
-                continue
-            cursor.execute(ddl)
-            status[name] = "created"
-        return status
+        return {name: "present" if (table_class.rsplit(".", 1)[-1], name) in declared else "missing"
+                for name, table_class, _ in GraphSchema.TYPED_TRIGGERS}
 
     @staticmethod
     def typed_triggers_declared(status: Dict[str, Any]) -> bool:

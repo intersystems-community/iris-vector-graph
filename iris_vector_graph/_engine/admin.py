@@ -107,6 +107,31 @@ def active_queries_sql(limit: int) -> str:
     )
 
 
+def typed_storage_status(native, errors: list, unknown: list) -> Optional[Dict[str, Any]]:
+    """``status().typed_storage`` (spec 266, FR-015): ``{"on", "classes_typed", "markers": {graph: n}}`` from
+    ``Graph.KG.TypedStore.On`` and ``Deployed`` and ``Graph.KG.TypedAdmin.Counts``. A failed probe is an error and
+    ``"typed_storage"`` unknown, and answers None: never "off" for a namespace it could not read."""
+    try:
+        on = str(native.classMethodValue("Graph.KG.TypedStore", "On")) == "1"
+    except Exception as e:
+        if "CLASS DOES NOT EXIST" in str(e).upper():  # never set up by 4.9.0: nothing typed to report
+            return {"on": False, "classes_typed": False, "markers": {}}
+        errors.append(f"typed storage probe failed (Graph.KG.TypedStore.On): {e}")
+        unknown.append("typed_storage")
+        return None
+    try:
+        deployed = str(native.classMethodValue("Graph.KG.TypedStore", "Deployed")) == "1"
+        counts = json.loads(str(native.classMethodValue("Graph.KG.TypedAdmin", "Counts")) or "{}")
+        if not isinstance(counts, dict):
+            raise ValueError(f"Graph.KG.TypedAdmin.Counts answered {counts!r}, not a JSON object")
+        markers = {str(g): int(n) for g, n in counts.items()}
+    except Exception as e:
+        errors.append(f"typed storage probe failed (Graph.KG.TypedStore / TypedAdmin): {e}")
+        unknown.append("typed_storage")
+        return None
+    return {"on": on, "classes_typed": deployed, "markers": markers}
+
+
 class AdminMixin:
     """Administrative/system operations mixin for IRISGraphEngine.
 
@@ -397,7 +422,8 @@ class AdminMixin:
         """What the namespace holds and what answers this engine's calls. Its row counts (``tables``, the report's
         ``Graph:`` line) are every graph's together; ``node_count()`` and ``edge_count()`` count one graph. Never
         refused by the first-access check (spec 262): on a namespace that refuses this engine it reports the namespace's
-        IVG Schema (``None`` with no record), the legacy-object count and the refusal, and probes nothing else.
+        IVG Schema (``None`` with no record), the legacy-object count and the refusal, and probes nothing else, except
+        ``typed_storage`` when the refusal is spec 266's (another release's classes on a typed namespace).
         ``indexes.optional_not_built`` (4.7.2) lists the optional indexes this namespace does not hold, such as
         ``idx_edges_confidence`` on IRIS 2026.3, which refuses it; IVG's own queries do not read them, and setup logs
         each at INFO. ``indexes.property_text_index`` (4.9.0) says whether it holds the iFind index on property values
@@ -406,9 +432,16 @@ class AdminMixin:
         with self._schema_check_suspended():
             schema, refusal, legacy, problem = self._status_schema()
             if refusal is not None:
-                return EngineStatus(embedding_dimension=self.embedding_dimension, errors=[refusal], schema=schema,
-                                    legacy_objects=legacy, pending_sync=self._nkg_dirty,
-                                    unknown=list(STATUS_PARTS))  # nothing was probed (R050)
+                refused = EngineStatus(embedding_dimension=self.embedding_dimension, errors=[refusal], schema=schema,
+                                       legacy_objects=legacy, pending_sync=self._nkg_dirty,
+                                       unknown=list(STATUS_PARTS))  # nothing was probed (R050)
+                from iris_vector_graph.schema_name import TYPED_NOT_DEPLOYED
+
+                if refusal.startswith(TYPED_NOT_DEPLOYED):
+                    # spec 266 FR-015: refused because other classes are deployed; typed storage's own state says so
+                    refused.unknown.remove("typed_storage")
+                    refused.typed_storage = typed_storage_status(self._iris_obj(), refused.errors, refused.unknown)
+                return refused
         status = self._status_probes(internals)
         status.schema, status.legacy_objects = schema, legacy
         if problem:
@@ -713,9 +746,18 @@ class AdminMixin:
             errors.append(f"ledger status probe failed: {e}")
             unknown.append("ledger")
             ledger_status = None
+        try:
+            native = self._iris_obj()
+        except Exception as e:
+            errors.append(f"typed storage probe failed: {e}")
+            unknown.append("typed_storage")
+            typed = None
+        else:
+            typed = typed_storage_status(native, errors, unknown)
         return EngineStatus(
             missing_routines=missing_routines,
             ledger=ledger_status,
+            typed_storage=typed,
             tables=tables,
             adjacency=adjacency,
             objectscript=objectscript,

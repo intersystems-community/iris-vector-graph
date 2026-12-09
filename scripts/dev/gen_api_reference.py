@@ -63,6 +63,7 @@ GROUPS = {
     "FhirMixin": ("SQL table mappings", "Mapping SQL tables and their relationships into the graph."),
     "FhirGraphMixin": ("FHIR graph", "FHIR named graphs: building, syncing and querying them."),
     "AdminMixin": ("Administration", "Running queries, index visibility and diagnostic warnings."),
+    "TypedAdminMixin": ("Typed storage", "Retyping pre-4.1.0 boolean spellings and pruning type markers."),
 }
 
 #: Modules whose exception and warning classes are documented besides the package's own names.

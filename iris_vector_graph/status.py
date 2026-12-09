@@ -8,7 +8,8 @@ from .constants import DEFAULT_EMBEDDING_DIMENSION
 IndexState = Literal["ready", "empty", "building", "absent"]
 
 #: What ``EngineStatus.unknown`` may name: each part of the report a failed (or skipped) probe leaves untold
-STATUS_PARTS = ("graph", "acceleration", "sync", "vector_index", "fulltext_index", "ivf_index", "plaid_index", "ledger")
+STATUS_PARTS = ("graph", "acceleration", "sync", "vector_index", "fulltext_index", "ivf_index", "plaid_index", "ledger",
+                "typed_storage")
 
 
 @dataclass
@@ -163,6 +164,10 @@ class EngineStatus:
     # 4.6.0 R050: what the report cannot tell because its probe failed or did not run (STATUS_PARTS); the report says
     # "unknown" for each rather than 0 nodes, ObjectScript, in sync, absent or not enabled (round 3, expert W8)
     unknown: List[str] = field(default_factory=list)
+    # Spec 266 (FR-015): {"on", "classes_typed", "markers": {graph: n}} -- whether typed storage is on, whether the
+    # deployed classes are the ones it was turned on for, and the type markers per graph ("" the default graph: one
+    # per node value, one per relationship leaf). None when the probe failed ("typed_storage" in `unknown`).
+    typed_storage: Optional[Dict[str, Any]] = None
 
     @property
     def vector_index_state(self) -> IndexState:
@@ -295,6 +300,19 @@ class EngineStatus:
                     f" · {rej:,} rejections"
                     + (f" · last verify {self.ledger.last_verify_result}" if self.ledger.last_verify_result else "")
                 )
+
+        if "typed_storage" in self.unknown:
+            lines.append(f"Typed storage:   {unknown}")
+        elif self.typed_storage is not None:
+            typed = self.typed_storage
+            if not typed.get("on"):
+                lines.append("Typed storage:   off (initialize_schema() turns it on)")
+            else:
+                count = sum(typed.get("markers", {}).values())
+                line = f"Typed storage:   on · {count:,} markers"
+                if not typed.get("classes_typed"):
+                    line += " · other classes deployed: typed writes refuse until initialize_schema()"
+                lines.append(line)
 
         if (self.indexes.ivf_indexes or self.indexes.plaid_indexes
                 or {"ivf_index", "plaid_index"} & set(self.unknown)):

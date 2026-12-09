@@ -11,6 +11,7 @@ from iris_vector_graph._widths import KEY_WIDTH, VALUE_WIDTH, check_width
 from iris_vector_graph.prop_values import prop_value
 from iris_vector_graph.schema_name import runs_in_ivg_schema, schema_package
 from iris_vector_graph.security import vector_text
+from iris_vector_graph.typed_export import export_rel_value, export_value, import_node_value, import_rel_value
 
 logger = logging.getLogger(__name__)
 
@@ -411,6 +412,11 @@ def snapshot_globals(schema: str) -> List[tuple]:
         ("IVG.GraphMode", [[]]),
         # ADR-0015: per-graph temporal-only predicates
         ("IVG.TemporalStructural", [[]]),
+        # spec 266: the type markers, keyed by each row's natural key, so a restore that puts the rows back puts
+        # their kinds back (an archive without them, 4.8.0's, restores none)
+        ("IVG.PropType", [[]]),
+        ("IVG.QualType", [[]]),
+        ("IVG.EdgePropType", [[]]),
     ]
 
 
@@ -1896,6 +1902,8 @@ class SnapshotMixin:
                     continue
 
                 kind = event.get("kind", "")
+                # spec 266: $ivg_type wrappers are export_graph_ndjson's ("kind" lines), never the ledger's form
+                wrapped = bool(kind)
                 # spec 213: reconstruction exports use {"type": "node"|"rel", ...}
                 etype = event.get("type", "")
                 if at_first_line and not kind and etype == "header":
@@ -1933,6 +1941,8 @@ class SnapshotMixin:
                     node_id = event.get("id", "")
                     labels = event.get("labels", [])
                     props = event.get("properties", {})
+                    if wrapped and isinstance(props, dict):
+                        props = {k: import_node_value(v) for k, v in props.items()}  # spec 266: $ivg_type
                     if node_id:
                         # spec 214 FR-015: pass graph to scope import into a named graph
                         self.create_node(node_id, labels=labels, properties=props, graph=graph)
@@ -1954,6 +1964,8 @@ class SnapshotMixin:
                     else:
                         event_graph = event.get("graph")
                         quals = event.get("qualifiers")
+                        if wrapped and isinstance(quals, dict):
+                            quals = {k: import_rel_value(v) for k, v in quals.items()}  # spec 266: $ivg_type
                         # spec 214 FR-015: if graph= param supplied, it overrides per-line graph
                         effective_graph = graph if graph is not None else event_graph
                         if effective_graph is not None or quals:
@@ -1996,6 +2008,18 @@ class SnapshotMixin:
 
         return {"nodes": nodes, "edges": edges, "temporal_edges": temporal_edges, "skipped": skipped}
 
+    def _export_markers(self, method: str, values: Dict[str, Any], *key) -> Dict[str, str]:
+        """``{key: letter}`` of the type markers ``Graph.KG.TypedAdmin.<method>`` holds for one node or relationship
+        row, asked only when a value could carry one (a node string or float, a relationship string) and typed storage
+        is not known to be off."""
+        if getattr(self, "_typed_storage", None) is False:
+            return {}
+        kinds = (str, float) if method == "PropMarkers" else (str,)
+        if not any(isinstance(v, kinds) and not isinstance(v, bool) for v in values.values()):
+            return {}
+        raw = self._iris_obj().classMethodValue("Graph.KG.TypedAdmin", method, *("" if k is None else k for k in key))
+        return json.loads(str(raw) or "{}")
+
     def export_graph_ndjson(self, path: str) -> dict:
         """Write the default graph to ``path`` as NDJSON: a ``{"kind": "node", ...}`` line per node, with its
         labels and properties, then a ``{"kind": "edge", ...}`` line per edge, with its ``qualifiers``.
@@ -2003,6 +2027,10 @@ class SnapshotMixin:
         ``import_graph_ndjson`` reads the file back into the same graph. Named graphs are not written, nor are
         temporal edges (``export_temporal_edges_ndjson`` writes those). Returns ``{"nodes": n, "edges": m}``,
         the lines written.
+
+        Spec 266: a value whose kind 4.8.0 would read otherwise (it carries a type marker) is written
+        ``{"$ivg_type": kind, "value": ...}``, and so is a map whose keys are exactly ``$ivg_type`` and ``value``
+        (``typed_export``); every other value is written as before, so 4.8.0-era data exports as 4.8.0 wrote it.
         """
         from iris_vector_graph.constants import TEMPORAL_MARKED_ROW
 
@@ -2018,27 +2046,28 @@ class SnapshotMixin:
                 for (node_id,) in cursor.fetchall():
                     node_data = self.get_node(node_id)
                     if node_data:
+                        props = {k: v for k, v in node_data.items() if k not in ("id", "labels")}
+                        marks = self._export_markers("PropMarkers", props, "", node_id)
                         event = {
                             "kind": "node",
                             "id": node_id,
                             "labels": node_data.get("labels", []),
-                            "properties": {
-                                k: v for k, v in node_data.items() if k not in ("id", "labels")
-                            },
+                            "properties": {k: export_value(v, marks.get(k)) for k, v in props.items()},
                         }
                         f.write(json.dumps(event) + "\n")
                         nodes_written += 1
 
                 # R088: the edges. A temporal edge's marked row (ADR-0009) belongs to the temporal export.
                 cursor.execute(
-                    f"SELECT s, p, o_id, qualifiers FROM {self._t('rdf_edges')} WHERE graph_id = '' "
+                    f"SELECT s, p, o_id, qualifiers, ekey FROM {self._t('rdf_edges')} WHERE graph_id = '' "
                     f"AND (qualifiers IS NULL OR NOT ({TEMPORAL_MARKED_ROW})) ORDER BY edge_id"
                 )
-                for s, p, o, quals in cursor.fetchall():
+                for s, p, o, quals, ekey in cursor.fetchall():
                     event = {"kind": "edge", "source": s, "predicate": p, "target": o}
                     quals = json.loads(quals) if quals else None
                     if quals:
-                        event["qualifiers"] = quals
+                        marks = self._export_markers("QualMarkers", quals, "", s, p, o, ekey)
+                        event["qualifiers"] = {k: export_rel_value(v, marks.get(k)) for k, v in quals.items()}
                     f.write(json.dumps(event) + "\n")
                     edges_written += 1
         finally:

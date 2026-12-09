@@ -31,6 +31,7 @@ Within each group, entries are in alphabetical order.
   - [SQL table mappings](#sql-table-mappings)
   - [FHIR graph](#fhir-graph)
   - [Administration](#administration)
+  - [Typed storage](#typed-storage)
   - [Sub-engines](#sub-engines)
 - [`IRISGraphOperators`](#irisgraphoperators)
 - [Exceptions and warnings](#exceptions-and-warnings)
@@ -2775,6 +2776,31 @@ def verify_sync(heal: bool = False) -> 'SyncReport'
 ```
 
 Check whether the ^KG/^NKG adjacency indexes agree with the SQL tables.
+
+### Typed storage
+
+Retyping pre-4.1.0 boolean spellings and pruning type markers. Defined in `TypedAdminMixin` (`iris_vector_graph/_engine/typed_admin.py`).
+
+#### `prune_type_markers`
+
+```python
+def prune_type_markers(graph: 'Optional[str]' = None, *, dry_run: 'bool' = True) -> 'Dict[str, Any]'
+```
+
+Kill the type markers `verify_graph()` reports as drift in one graph (spec 266, FR-016's repair).
+
+#### `retype_legacy_booleans`
+
+```python
+def retype_legacy_booleans(
+    properties: 'Iterable[str]',
+    *,
+    graph: 'Optional[str]' = None,
+    dry_run: 'bool' = True,
+) -> 'Dict[str, Any]'
+```
+
+Retype the pre-4.1.0 boolean spellings of the named node properties as booleans (spec 266, FR-012).
 
 ### Sub-engines
 
