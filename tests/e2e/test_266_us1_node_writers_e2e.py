@@ -12,8 +12,9 @@ kind over the old one: ``True`` over ``'true'`` drops the marker, ``'true'`` ove
 stores the integer. A writer that only inserts kills any marker already at a key it inserts (contracts/storage.md,
 Lifecycle), so a boolean ``true`` written where a stale "S" marker sits reads as the boolean.
 
-The writers other tasks make typed (Cypher, the ledger, restore) are strict xfails naming their task; the ledger and
-restore cases do not run here, because they change state the other files of the namespace share.
+The ledger writers (N13-N15) and restore_snapshot (N11) are tested in their own files, because they change state the
+other files of this namespace share: N13 in tests/e2e/test_266_us4_e2e.py, N14 and N15 in
+tests/e2e/test_266_us4_routes_e2e.py, N11 in tests/e2e/test_266_us5_export_e2e.py.
 
 Needs the scratch namespace named by ``IVG_NAMESPACE`` (the gate's RAG namespace), with this checkout's classes deployed
 and ``initialize_schema()`` run.
@@ -45,9 +46,6 @@ ID_STRINGS = {k: v for k, v in STRINGS.items() if v and v[0] not in "\x00\x01"}
 #: Where a writer's own files go (never /tmp)
 SCRATCH = Path.home() / ".cache" / "ivg-bench" / "spec-266" / "us1-writers"
 
-T027 = pytest.mark.xfail(strict=True, reason="T027: Cypher node writes call the typed names and stage markers")
-LEDGER = pytest.mark.xfail(strict=True, run=False, reason="US4 T050/T051 test the ledger's writers; T054 types them "
-                                                          "(not run here: the ledger changes the shared namespace)")
 
 
 def expected(values: dict) -> dict:
@@ -366,15 +364,6 @@ def test_n10_import_graph_ndjson(w, graph):
     assert stored(w, a, STRINGS, graph) == expected(STRINGS)
 
 
-# --------------------------------------------------------------------------- N11 restore_snapshot
-
-
-@pytest.mark.xfail(strict=True, run=False, reason="T055 (export version 3) and T067 set markers from the file's kind "
-                                                  "(not run here: a restore replaces the shared namespace's graph)")
-def test_n11_restore_snapshot(w):
-    raise AssertionError("not typed yet")
-
-
 # --------------------------------------------------------------------------- N12 IRISGraphStore.write_nodes
 
 
@@ -391,24 +380,6 @@ def test_n12_store_write_nodes_kills_a_stale_marker_at_a_key_it_writes(w):
     boolean_wins(w, "", a)
 
 
-# --------------------------------------------------------------------------- N13-N15 the ledger
-
-
-@LEDGER
-def test_n13_ledger_apply(w):
-    raise AssertionError("not typed yet")
-
-
-@LEDGER
-def test_n14_ledger_post_commit_properties(w):
-    raise AssertionError("not typed yet")
-
-
-@LEDGER
-def test_n15_ledger_as_of_scratch_namespace(w):
-    raise AssertionError("not typed yet")
-
-
 # --------------------------------------------------------------------------- N16-N19 Cypher
 
 
@@ -419,7 +390,6 @@ def _cypher(w, query, params=None):
     return out
 
 
-@T027
 @GRAPHS
 def test_n16_cypher_create(w, graph):
     a = P + "a"
@@ -427,7 +397,6 @@ def test_n16_cypher_create(w, graph):
     assert stored(w, a, STRINGS, graph) == expected(STRINGS)
 
 
-@T027
 def test_n17_cypher_set(w):
     a = P + "a"
     w.engine.create_node(a, labels=["V266W"])
@@ -435,14 +404,12 @@ def test_n17_cypher_set(w):
     assert stored(w, a, ["p_str_true"]) == {"p_str_true": ("true", "S")}
 
 
-@T027
 def test_n18_cypher_merge_on_create(w):
     a = P + "a"
     _cypher(w, "MERGE (n:V266W {id: $id}) ON CREATE SET n.p_str_true = $v", {"id": a, "v": "true"})
     assert stored(w, a, ["p_str_true"]) == {"p_str_true": ("true", "S")}
 
 
-@T027
 def test_n19_cypher_foreach_set(w):
     a = P + "a"
     w.engine.create_node(a, labels=["V266W"])
