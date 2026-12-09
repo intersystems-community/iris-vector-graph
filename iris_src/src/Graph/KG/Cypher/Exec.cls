@@ -613,6 +613,9 @@ ClassMethod CrossFilters(pPlan As %DynamicObject, ByRef pQ, pAnchor As %Integer)
 ClassMethod Compile(pPlan As %DynamicObject, Output pQ) [ Private ]
 {
 	Kill pQ
+	// spec 266: a typed namespace's engine sends "typed": 1, and the node checks compare by kind (TypedOK); a plan
+	// without it (a 4.8.0 engine's) compares stored text as 4.8.0 did
+	Set pQ("typed") = (pPlan.%Get("typed") = 1)
 	Set tIter = pPlan.%Get("nodes").%GetIterator()
 	While tIter.%GetNext(.tI, .tNode) {
 		Set pQ("n", tI, "labels") = ..ToList(tNode.%Get("labels"))
@@ -915,6 +918,7 @@ ClassMethod NodeOK(ByRef pQ, pI As %Integer, pKey, pGName As %String, pS As %Str
 		Continue:$List(tL, tJ)=pScanned
 		Return:'$Data(^KG("label", pKey, $List(tL, tJ), pS)) 0
 	}
+	Return:$Get(pQ("typed")) ..TypedOK(.pQ, pI, pGName, pS, .pB)
 	Set tP = pQ("n", pI, "props")
 	For tJ = 1:1:$ListLength(tP) {
 		Set tPair = $List(tP, tJ)
@@ -960,6 +964,51 @@ ClassMethod NodeOK(ByRef pQ, pI As %Integer, pKey, pGName As %String, pS As %Str
 		}
 		Return:'tOK 0
 	}
+	Quit 1
+}
+
+/// NodeOK's property checks for a typed plan ("typed": 1): node pS's inline map, comparisons and cross filters, each
+/// value read by its marker (TypedVal) and compared by Graph.KG.Cypher.TypedCmp.Cmp, the comparison the SQL twin
+/// Graph_KG.CY_JCMP_T makes (spec 266 US3). A plan's arguments are strings (native_plan._value); a missing property,
+/// or a comparison openCypher answers null, filters the row out.
+ClassMethod TypedOK(ByRef pQ, pI As %Integer, pGName As %String, pS As %String, ByRef pB) As %Boolean [ Private ]
+{
+	Set tP = pQ("n", pI, "props")
+	For tJ = 1:1:$ListLength(tP) {
+		Set tPair = $List(tP, tJ)
+		Return:'..TypedVal(pGName, pS, $List(tPair, 1), .tVal) 0
+		Return:'##class(Graph.KG.Cypher.TypedCmp).Cmp(tVal, "v", $Char(1)_"S"_$List(tPair, 2), "v", "=") 0
+	}
+	Set tX = pQ("n", pI, "cmp")
+	For tJ = 1:1:$ListLength(tX) {
+		Set tC = $List(tX, tJ), tProp = $List(tC, 1)
+		Return:'..TypedVal(pGName, pS, tProp, .tVal, .tRaw) 0
+		// the value as Props.Get answers it, for a grouping key on the same property (KeyValues)
+		Set pQ("pv", pI, tProp) = $ListBuild(pGName, pS, tRaw)
+		Return:'##class(Graph.KG.Cypher.TypedCmp).Cmp(tVal, "v", $Char(1)_"S"_$List(tC, 3), "v", $List(tC, 2)) 0
+	}
+	Set tX = $Get(pQ("n", pI, "x"))
+	For tJ = 1:1:$ListLength(tX) {
+		Set tC = $List(tX, tJ)
+		Return:'..TypedVal(pGName, pS, $List(tC, 1), .tVal) 0
+		Return:'..TypedVal(pGName, pB($List(tC, 3)), $List(tC, 4), .tArg) 0
+		Return:'##class(Graph.KG.Cypher.TypedCmp).Cmp(tVal, "v", tArg, "v", $List(tC, 2)) 0
+	}
+	Quit 1
+}
+
+/// Whether node pS has property pKey, with, in pVal, its value as TypedCmp reads an operand: Typed's marked form for
+/// text the row readers' guard admits, a stored '' as $Char(0), anything else as it is stored. pRaw: Props.Get's
+/// answer. A value marked Z (null) is no value.
+ClassMethod TypedVal(pGName As %String, pS As %String, pKey As %String, Output pVal As %String, Output pRaw As %String) As %Boolean [ Private ]
+{
+	Set (tVal, pRaw) = ##class(Graph.KG.Cypher.Props).Get(pGName, pS, pKey, .tFound)
+	Quit:'tFound 0
+	If (tVal = "") || (tVal = $Char(0)) || ("[{"_$Char(1) [ $Extract(tVal)) || (tVal = "true") || (tVal = "false") || (((tVal = "nan") || (tVal = "inf") || (tVal = "-inf") || (($Find("0123456789", $Extract(tVal, 1 + ($Extract(tVal) = "-"))) > 1) && ($Find(tVal, ".") + $Find(tVal, "e")))) && ($ASCII($ListBuild(tVal), 2) < 3)) {
+		Set tVal = ..Typed(pGName, pS, pKey, tVal, .tFound)
+		Quit:'tFound 0
+	}
+	Set pVal = $Select(tVal = "": $Char(0), 1: tVal)
 	Quit 1
 }
 
@@ -1427,7 +1476,10 @@ ClassMethod ScanGroups(ByRef pQ, pI As %Integer, pKey, pGName As %String, pLabel
 				Set tVal = $ListGet($Get(@tData@(tId)), tSlot)
 				Set:tVal=$Char(0) tVal = ""  // a stored '' (Props.Get)
 				Set tV(tProp) = tVal
-				If '$Case(tOp, "=": tVal = tArg, "<>": tVal '= tArg, "<": tArg ]] tVal, ">": tVal ]] tArg, "<=": '(tVal ]] tArg), : '(tArg ]] tVal)) { Set tOK = 0 Quit }
+				If pQ("typed") {
+					// by kind (TypedOK's comparison)
+					If ('..TypedVal(pGName, tS, tProp, .tTV)) || ('##class(Graph.KG.Cypher.TypedCmp).Cmp(tTV, "v", $Char(1)_"S"_tArg, "v", tOp)) { Set tOK = 0 Quit }
+				} ElseIf '$Case(tOp, "=": tVal = tArg, "<>": tVal '= tArg, "<": tArg ]] tVal, ">": tVal ]] tArg, "<=": '(tVal ]] tArg), : '(tArg ]] tVal)) { Set tOK = 0 Quit }
 			}
 			Continue:'tOK
 			Set tVals = ""
@@ -1607,7 +1659,8 @@ ClassMethod EmitGroups(ByRef pQ) [ Private ]
 				Continue
 			}
 			Set tKV = ..KeyValue(.pQ, tKeyJSON, tI, .tKeys)
-			Set tSub(tJ) = $Select($Extract(tKV) = $Char(1): ..TKey(tKV), 1: ##class(Graph.KG.Cypher.SortKey).Key(tKV, "x"))
+			// a typed plan's unmarked key by its bytes, as the SQL path's CY_SORT_T(CY_TYPED_ID(...), 'v')
+			Set tSub(tJ) = $Select($Extract(tKV) = $Char(1): ..TKey(tKV), $Get(pQ("typed")): ##class(Graph.KG.Cypher.TypedCmp).SortKey(tKV, "v"), 1: ##class(Graph.KG.Cypher.SortKey).Key(tKV, "x"))
 		}
 		Set tSeq = $Increment(pQ("seq")), tEntry = $ListBuild("g", tG)
 		If tN = 1 {
@@ -1710,7 +1763,10 @@ ClassMethod OrderKey(ByRef pQ, pGName As %String, ByRef pB, pJ As %Integer) As %
 		Set tVal = ..Typed(pGName, pB($List(tItem, 1)), $List(tItem, 2), tVal, .tFound)
 		Return:tFound&&($Extract(tVal)=$Char(1)) ..TKey(tVal)
 	}
-	Quit ##class(Graph.KG.Cypher.SortKey).Key($Select(tFound: tVal, 1: ""), "x")
+	Quit:'tFound "z"
+	// a typed plan reads an unmarked value by its bytes, as CY_SORT_ID does; a stored '' (Props.Get's "") is ''
+	Quit:$Get(pQ("typed")) ##class(Graph.KG.Cypher.TypedCmp).SortKey($Select(tVal = "": $Char(0), 1: tVal), "v")
+	Quit ##class(Graph.KG.Cypher.SortKey).Key(tVal, "x")
 }
 
 /// Cut the sort tree back to its first pQ("limit") rows in the order EmitSorted writes them. A later match only files
@@ -1814,20 +1870,10 @@ ClassMethod Typed(pGName As %String, pS As %String, pKey As %String, pVal As %St
 }
 
 /// The sort key of a typed value pV (Typed's form, or the form PushOut writes, which a second stage's keys hold):
-/// Graph_KG.CY_SORT_T's key of its text and kind, written with SortKey.Key as CY_SORT_T writes it with CY_SORT_KEY.
+/// TypedCmp.SortKey's, the key Graph_KG.CY_SORT_T writes.
 ClassMethod TKey(pV As %String) As %String [ Private ]
 {
-	Set tM = $Extract(pV, 2), tV = $Extract(pV, 3, *)
-	// PushOut's letters: J the JSON of a boolean, list or map, N an integer, D a float
-	Set:tM="J" tM = $Select((tV = "true") || (tV = "false"): "B", $Extract(tV) = "[": "L", $Extract(tV) = "{": "M", 1: "I")
-	Set:(tM="N")||(tM="D") tM = "F"
-	Quit:(tV="")||(tM="Z") "z"
-	Quit:tM="S" "l"_tV
-	Quit:tM="B" "m"_(tV = "true")
-	Quit:(tM="I")||(tM="F") ##class(Graph.KG.Cypher.SortKey).Key(tV, "number")
-	Quit:tM="L" ##class(Graph.KG.Cypher.SortKey).Key(tV, "array")
-	Quit:tM="M" "a"_tV
-	Quit ##class(Graph.KG.Cypher.SortKey).Key(tV, "x")
+	Quit ##class(Graph.KG.Cypher.TypedCmp).SortKey(pV, "")
 }
 
 /// A key's function pFn, $ListBuild("substring", start, length or -1), of value pVal: the SQL path's

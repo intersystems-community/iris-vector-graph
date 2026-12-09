@@ -580,18 +580,18 @@ def _whole_node(world: World, writer: Writer, graph, ids):
 
 def _native_node(world: World, writer: Writer, graph, ids):
     """``MATCH (n:T266 {node_id: $id}) RETURN n.p`` per node, which the native executor answers
-    (``Graph.KG.Cypher.Props.Get``), or, on a typed namespace, the SQL path the engine sends that plan to (spec 266
-    T029 (c), counted in ``_typed_rerouted_sql``). The engine counts its native answers (``_native_answers``); a
-    statement it handed to SQL for another reason is a harness fault, not an answer of this reader."""
+    (``Graph.KG.Cypher.Props.Get``, the marker read beside it on a typed namespace, and the inline map compared
+    through Graph.KG.Cypher.TypedCmp). The engine counts its native answers (``_native_answers``); a statement it
+    handed to SQL is a harness fault, not an answer of this reader."""
     use = f"USE GRAPH '{graph}' " if graph else ""
     eng = world.engine
     out = {}
     for i in ids:
-        before = getattr(eng, "_native_answers", 0) + getattr(eng, "_typed_rerouted_sql", 0)
+        before = getattr(eng, "_native_answers", 0)
         res = eng.execute_cypher(use + f"MATCH (n:{LABEL} {{node_id: $id}}) RETURN n.{writer.key}", {"id": i})
         if res.error:
             out[i] = ReadFailed(res.error)
-        elif getattr(eng, "_native_answers", 0) + getattr(eng, "_typed_rerouted_sql", 0) == before:
+        elif getattr(eng, "_native_answers", 0) == before:
             out[i] = EntityMissing("the statement ran as SQL, not on the native executor")
         elif len(res.rows) != 1:
             out[i] = EntityMissing(f"{len(res.rows)} rows")

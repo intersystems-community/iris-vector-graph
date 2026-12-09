@@ -1,0 +1,199 @@
+/// openCypher's comparison of two values for a typed namespace (spec 266 US3, FR-012, SC-002): the one definition the
+/// SQL twin Graph_KG.CY_JCMP_T and the native executor's typed plans (Graph.KG.Cypher.Exec, "typed": 1) both call.
+///
+/// An operand is text with a type tag, as CY_JCMP takes it: "j" JSON text, "n" a number, "b" a boolean, "s" a string
+/// ($Char(0) is ''), and "v" / "w" a stored value read by its bytes (an IRIS number is a number; under "v" 'true' and
+/// 'false' are booleans; text starting [ or { is its JSON when it parses; anything else a string). Text starting
+/// $Char(1) is marked, whatever the tag: $Char(1), a letter and the stored text; a marker letter as the tag marks the
+/// text with it (a node row's val with its CY_PKIND_T). S is a string ($Char(0) the
+/// one-character string), J, B, L, M JSON text, N, I a number, D, F a float (FloatText: nan, inf and -inf are NaN and
+/// the infinities), Z null. "" is null.
+///
+/// Numbers compare by value whatever their kind (1 = 1.0, -0.0 = 0.0); NaN equals nothing and every ordering of it
+/// against a number is false; strings by code point; false before true; lists element by element; maps only for
+/// equality; values of two kinds are unequal and unordered; a null makes the answer null, unless another element pair
+/// of a list or map is unequal. Against a duration under tag "s" (a temporal value is its ISO text in SQL), unmarked
+/// text that is a duration (Graph_KG.CY_SORT_KEY's "k" key) equals one with the same months, days and nanoseconds, and
+/// nothing orders; any other string, and a string marked S always, compares as a string.
+/// A new class, so a 4.8.0 redeploy leaves it in place (FR-026).
+Class Graph.KG.Cypher.TypedCmp Extends %RegisteredObject [ Final ]
+{
+
+/// pA pOp pB: 1, 0 or "" (null) for pOp =, <>, <, <=, >, >=; for pOp "c", the order character (< = > ? n, where ?
+/// orders nothing and n is NaN against a number) followed by the equality character (T F ?).
+ClassMethod Cmp(pA As %String, pTA As %String, pB As %String, pTB As %String, pOp As %String) As %String
+{
+	Set ka = ..Operand(pA, pTA, .x, .sa), kb = ..Operand(pB, pTB, .y, .sb), o = "?", e = "F"
+	If (ka = "null") || (kb = "null") {
+		Set e = "?"
+	} ElseIf ka = kb {
+		If ka = "number" {
+			// a $DOUBLE ($ListBuild types 8 and 9) against a decimal: both as $DOUBLE, so a float parameter 0.95 equals
+			// the $DOUBLE a float was stored as (IRIS compares a $DOUBLE with a decimal exactly)
+			If ($ASCII($ListBuild(x), 2) > 7) || ($ASCII($ListBuild(y), 2) > 7) {
+				Set x = $Double(x), y = $Double(y)
+			}
+			If (x '= x) || (y '= y) {
+				Set o = "n"
+			} Else {
+				Set o = $Select(x < y: "<", x > y: ">", 1: "="), e = $Select(o = "=": "T", 1: "F")
+			}
+		} ElseIf ka = "boolean" {
+			Set o = $Select(x < y: "<", x > y: ">", 1: "="), e = $Select(o = "=": "T", 1: "F")
+		} ElseIf ka = "string" {
+			// a duration's text against a temporal value (tag "s", the translator's for a temporal value's ISO text): as
+			// durations, where unmarked text of either side that is a duration's is the duration. Anything else, and a
+			// string marked S always, compares as a string.
+			Set dx = ('sa) && ($Extract(##class(Graph.KG.funcCYSORTKEY).CYSORTKEY(x, "x")) = "k")
+			Set dy = ('sb) && ($Extract(##class(Graph.KG.funcCYSORTKEY).CYSORTKEY(y, "x")) = "k")
+			If (dx && (pTA = "s")) || (dy && (pTB = "s")) {
+				If dx && dy {
+					Set e = "T"
+					For f = "months", "days", "nanoseconds" {
+						Set:##class(Graph.KG.funcCYDURATIONFIELD).CYDURATIONFIELD(x, f)'=##class(Graph.KG.funcCYDURATIONFIELD).CYDURATIONFIELD(y, f) e = "F"
+					}
+				}
+			} Else {
+				Set o = $Select(x = y: "=", x ] y: ">", 1: "<"), e = $Select(o = "=": "T", 1: "F")
+			}
+		} ElseIf ka = "array" {
+			Set n = x.%Size(), m = y.%Size(), o = "", e = $Select(n = m: "T", 1: "F")
+			For k = 0:1:$Select(n < m: n, 1: m) - 1 {
+				Set c = ..Cmp(x.%Get(k, , "json"), "j", y.%Get(k, , "json"), "j", "c")
+				Set:(o="")&&($Extract(c)'="=") o = $Extract(c)
+				If $Extract(c, 2) = "F" {
+					Set e = "F"
+				} ElseIf ($Extract(c, 2) = "?") && (e = "T") {
+					Set e = "?"
+				}
+			}
+			Set:o="" o = $Select(n < m: "<", n > m: ">", 1: "=")
+		} ElseIf ka = "object" {
+			Set n = 0, m = 0, e = "T", it = x.%GetIterator()
+			While it.%GetNext(.k) {
+				Set n = n + 1
+				If 'y.%IsDefined(k) {
+					Set e = "F"
+				} Else {
+					Set c = $Extract(..Cmp(x.%Get(k, , "json"), "j", y.%Get(k, , "json"), "j", "c"), 2)
+					If c = "F" {
+						Set e = "F"
+					} ElseIf (c = "?") && (e = "T") {
+						Set e = "?"
+					}
+				}
+			}
+			Set it = y.%GetIterator()
+			While it.%GetNext(.k) { Set m = m + 1 }
+			Set:n'=m e = "F"
+		}
+	}
+	Quit:pOp="c" o_e
+	Quit:pOp="=" $Select(e = "?": "", 1: e = "T")
+	Quit:pOp="<>" $Select(e = "?": "", 1: e = "F")
+	Quit:o="?" ""
+	Quit:o="n" 0
+	Quit $Case(pOp, "<": o = "<", "<=": o '= ">", ">": o = ">", : o '= "<")
+}
+
+/// The sort key of value pV of kind pK, the one Graph_KG.CY_SORT_T writes and the native executor's typed sort
+/// (Exec.TKey) reads: Graph_KG.CY_SORT_KEY's ranks and value encodings. Text starting $Char(1) is marked, whatever
+/// pK: $Char(1), a letter (S B I F L M Z, or a row reader's J N D) and the text, where an S of no text is the empty
+/// string. A marker letter as pK marks text pV with it (a node row's val with its CY_PKIND_T); "v" reads a stored
+/// value by its bytes, as Cmp's tag "v" does (string text that spells a number, or 'NaN', is a string); any other pK
+/// reads pV as CY_SORT_KEY does (a computed value). "" is null. A float's nan, inf and -inf (FloatText) are NaN and
+/// the infinities.
+ClassMethod SortKey(pV As %String, pK As %String) As %String
+{
+	// a marker letter as the kind: pV is a row's stored text with that marker (it may itself start with $Char(1))
+	Set:(pV'="")&&($Length(pK)=1)&&("SNIDFZJBLM"[pK) pV = $Char(1)_pK_pV
+	If $Extract(pV) = $Char(1) {
+		Set pK = $Extract(pV, 2), pV = $Extract(pV, 3, *)
+		Quit:(pK="S")&&(pV="") "l"
+	}
+	// a row reader's letters: J the JSON of a boolean, list or map, N an integer, D a float
+	Set:pK="J" pK = $Select((pV = "true") || (pV = "false"): "B", $Extract(pV) = "[": "L", $Extract(pV) = "{": "M", 1: "")
+	Set:pK="N" pK = "I"
+	Set:pK="D" pK = "F"
+	Quit:(pV="")||(pK="Z") "z"
+	Quit:pK="S" "l"_pV
+	Quit:pK="B" "m"_(pV = "true")
+	Quit:pK="M" "a"_pV
+	Quit:pK="L" ##class(Graph.KG.funcCYSORTKEY).CYSORTKEY(pV, "array")
+	Quit:pK="I" ##class(Graph.KG.funcCYSORTKEY).CYSORTKEY(pV, "number")
+	Quit:pK="F" ##class(Graph.KG.funcCYSORTKEY).CYSORTKEY($Select($ZConvert(pV, "L") [ "n": $Double(pV), 1: pV), "number")
+	Quit:(pK="v")&&($ASCII($ListBuild(pV), 2)<3)&&($IsValidNum(pV)||(pV="NaN")) "l"_pV
+	Quit ##class(Graph.KG.funcCYSORTKEY).CYSORTKEY(pV, "x")
+}
+
+/// The kind of operand pV under tag pT (null, number, boolean, string, array, object) and, in pX, its value: a
+/// number or boolean as an ObjectScript number, a string as its text, a list or map as a dynamic entity. pS is 1 for
+/// a string that is one by its marker S or its JSON (never a duration).
+ClassMethod Operand(pV As %String, pT As %String, Output pX, Output pS As %Boolean) As %String [ Private ]
+{
+	Set pX = "", pS = 0
+	// a marker letter as the tag: pV is a row's stored text with that marker (CY_JCMP_T(val, CY_PKIND_T(...), ...))
+	Set:(pV'="")&&($Length(pT)=1)&&("SNIDFZJBLM"[pT) pV = $Char(1)_pT_pV
+	If $Extract(pV) = $Char(1) {
+		Set tL = $Extract(pV, 2), pV = $Extract(pV, 3, *)
+		Quit:tL="Z" "null"
+		If tL = "S" { Set pX = pV, pS = 1  Quit "string" }
+		Quit:"NI"[tL ..Number(pV, 0, .pX)
+		Quit:"DF"[tL ..Number(pV, 1, .pX)
+		Set tK = ..JSON(pV, .pX), pS = (tK = "string")
+		Quit tK
+	}
+	Quit:pV="" "null"
+	If pT = "j" {
+		// a JSON string is a string (a parameter, a list element): never a duration
+		Set tK = ..JSON(pV, .pX), pS = (tK = "string")
+		Quit tK
+	}
+	Quit:pT="n" ..Number(pV, 0, .pX)
+	If pT = "b" { Set pX = (pV = 1) || (pV = "true")  Quit "boolean" }
+	If (pT = "v") || (pT = "w") {
+		// an IRIS number ($ListBuild types 4 to 9: integers, decimals, $DOUBLE) says its kind
+		Set tB = $ASCII($ListBuild(pV), 2)
+		If (tB > 3) && (tB < 10) { Set pX = pV  Quit "number" }
+		If (pT = "v") && ((pV = "true") || (pV = "false")) { Set pX = (pV = "true")  Quit "boolean" }
+		If "[{"[$Extract(pV) {
+			Set tK = ..JSON(pV, .pX, 1)
+			Quit:tK'="" tK
+		}
+	}
+	Set pX = $Select(pV = $Char(0): "", 1: pV)
+	Quit "string"
+}
+
+/// A number's text pV as an ObjectScript number in pX: a float (pFloat) or a text with an exponent as a $DOUBLE, so
+/// the text a $DOUBLE was stored as compares equal to the decimal a parameter spells (0.95).
+ClassMethod Number(pV As %String, pFloat As %Boolean, Output pX) As %String [ Private ]
+{
+	Set pX = $Select(pFloat || ($ZConvert(pV, "L") [ "e") || ($ZConvert(pV, "L") [ "n"): $Double(pV), 1: +pV)
+	Quit "number"
+}
+
+/// JSON text pV's kind and value; with pSoft, "" for text that is no JSON list or map (it is then a string).
+ClassMethod JSON(pV As %String, Output pX, pSoft As %Boolean = 0) As %String [ Private ]
+{
+	Set pX = ""
+	Try {
+		Set tA = ##class(%Library.DynamicArray).%FromJSON("[" _ pV _ "]")
+	} Catch {
+		Set tA = ""
+	}
+	If '$IsObject(tA) || (tA.%Size() '= 1) {
+		Quit:pSoft ""
+		Set pX = pV
+		Quit "string"
+	}
+	Set tK = tA.%GetTypeOf(0)
+	Quit:pSoft&&(tK'="array")&&(tK'="object") ""
+	Set pX = tA.%Get(0)
+	Quit:tK="boolean" "boolean"
+	Quit:tK="number" ..Number(pX, 0, .pX)
+	Quit:tK="null" "null"
+	Quit tK
+}
+
+}

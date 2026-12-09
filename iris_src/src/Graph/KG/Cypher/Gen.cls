@@ -128,7 +128,8 @@ ClassMethod Shape(ByRef pQ, pAnchor As %Integer) As %String [ Private ]
 		For tJ = 1:1:$ListLength(tCmp) { Set tC = tC_$ListBuild($List($List(tCmp, tJ), 1, 2)) }
 		Set tS = tS_$ListBuild(tI, pQ("n", tI, "labels"), tP, tC, $Data(pQ("n", tI, "id")), $Get(pQ("n", tI, "x")))
 	}
-	Quit tS
+	// a typed plan's node checks are other code (Check); an untyped plan's shape is 4.8.0's
+	Quit tS_$Select($Get(pQ("typed")): $ListBuild("typed"), 1: "")
 }
 
 /// What an entry's code was written against: rdf_props' layout (Props' stamp, read by Begin) and the builds of the
@@ -496,7 +497,8 @@ ClassMethod VarHop(ByRef pQ, pK As %Integer, ByRef pBound, pT As %Integer, ByRef
 ClassMethod Check(ByRef pQ, pI As %Integer, pM As %String, pT As %Integer, ByRef pL) [ Private ]
 {
 	Set tIdx = ^||IVG.CypherProps("index"), tData = ^||IVG.CypherProps("data"), tSlot = ^||IVG.CypherProps("slot")
-	If $Get(pQ("n", pI, "x")) '= "" {
+	// a typed plan (spec 266) compares by kind in Exec.TypedOK, which NodeOK calls
+	If ($Get(pQ("n", pI, "x")) '= "") || ($Get(pQ("typed")) && ((pQ("n", pI, "props") '= "") || (pQ("n", pI, "cmp") '= ""))) {
 		Do ..Add(.pL, pT, "Continue:'..NodeOK(.pQ,"_pI_",pKey,pGName,"_pM_",.pB)")
 		Quit
 	}
@@ -570,7 +572,7 @@ ClassMethod Emission(ByRef pQ, pW As %String, pT As %Integer, ByRef pL) [ Privat
 			Set tVal = "$ListGet($Get("_..Ref(tData, "r")_"), "_tSlot_")"
 			If $ListGet(tItem, 3) = "" {
 				// a value its marker types (Exec.Typed, spec 266), looked up behind the row readers' guard
-				Do ..Add(.pL, pT + 1, "If r = """" { Set kv = kv_$ListBuild() } Else { Set tv = "_tVal_", tf = 1 Set:(tv = """") || (tv = $Char(0)) || (""[{""_$Char(1) [ $Extract(tv)) || (tv = ""true"") || (tv = ""false"") || (((tv = ""nan"") || (tv = ""inf"") || (tv = ""-inf"") || (($Find(""0123456789"", $Extract(tv, 1 + ($Extract(tv) = ""-""))) > 1) && ($Find(tv, ""."") + $Find(tv, ""e"")))) && ($ASCII($ListBuild(tv), 2) < 3)) tv = ..Typed(pGName, pB("_tVar_"), "_..Lit(tProp)_", tv, .tf) Set kv = kv_$Select(tf: $ListBuild(tv), 1: $ListBuild()) }")
+				Do ..Add(.pL, pT + 1, "If r = """" { Set kv = kv_$ListBuild() } Else { Set tv = "_tVal_", tf = 1 Set:((tv = """") || (tv = $Char(0)) || (""[{""_$Char(1) [ $Extract(tv)) || (tv = ""true"") || (tv = ""false"") || (((tv = ""nan"") || (tv = ""inf"") || (tv = ""-inf"") || (($Find(""0123456789"", $Extract(tv, 1 + ($Extract(tv) = ""-""))) > 1) && ($Find(tv, ""."") + $Find(tv, ""e"")))) && ($ASCII($ListBuild(tv), 2) < 3))) tv = ..Typed(pGName, pB("_tVar_"), "_..Lit(tProp)_", tv, .tf) Set kv = kv_$Select(tf: $ListBuild(tv), 1: $ListBuild()) }")
 				Continue
 			}
 			// a substring is a string, whatever it looks like

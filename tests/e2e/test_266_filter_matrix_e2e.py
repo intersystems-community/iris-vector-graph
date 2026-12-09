@@ -2,7 +2,9 @@
 named graph, returns openCypher's rows.
 
 The cells, statements and expected rows are in tests/e2e/typed266_filters.py; the expected rows come from
-tests/fixtures/cypher_compare.py (the TCK's comparison, ordering and equivalence rules), never from IVG.
+tests/fixtures/cypher_compare.py (the TCK's comparison, ordering and equivalence rules), never from IVG. Each node
+cell runs on the SQL path and on the native executor (the "native" surface), which must answer alike; a node float
+the ledger stored (FloatText, marker F) is among the values.
 
 The cells that fail on this branch before the typed filters land (T043) are listed in
 tests/e2e/typed266_filter_known_failures.json and run as strict xfails that only ``WrongRows`` (other rows or another
@@ -59,7 +61,8 @@ class World:
                     props = {} if value is None else {"p": value}
                     try:
                         if store == "node":
-                            if not e.create_node(eid, labels=[fm.LABEL], properties=props, graph=g):
+                            labels = [fm.LABEL, fm.native_label(self.tag, g)]
+                            if not e.create_node(eid, labels=labels, properties=props, graph=g):
                                 raise RuntimeError(f"create_node({eid!r}) answered False")
                         else:
                             b = eid[: -len("_a")] + "_b"
@@ -73,6 +76,22 @@ class World:
                         continue
                     out[eid] = value
                     self.case_of[eid] = case_id
+            self._write_ledger_floats(g)
+
+    def _write_ledger_floats(self, g) -> None:
+        """Node floats as the typed ledger stores them: the FloatText, then the marker F (Graph.KG.TypedStore.SetProp,
+        what Graph.KG.TypedLedgerApply sets beside it)."""
+        e, out = self.engine, self.written[("node", g)]
+        for case_id, value in fm.LEDGER_FLOATS:
+            eid = fm.entity(self.tag, "node", g, case_id)
+            labels = [fm.LABEL, fm.native_label(self.tag, g)]
+            if not e.create_node(eid, labels=labels, properties={"p": fm.float_text(value)}, graph=g):
+                raise RuntimeError(f"create_node({eid!r}) answered False")
+            e._iris_obj().classMethodValue("Graph.KG.TypedStore", "SetProp", g or "", eid, "p", "F")
+            got = e._iris_obj().classMethodValue("Graph.KG.TypedStore", "GetProp", g or "", eid, "p")
+            assert got == "F", (eid, got)
+            out[eid] = value
+            self.case_of[eid] = case_id
 
 
 @pytest.fixture(scope="module")
@@ -83,7 +102,10 @@ def world():
 
     conn = iris.connect("localhost", ns262.PORT, NS, "_SYSTEM", "SYS")
     # native_route_ms=0: no adaptive routing, so a statement the native executor plans always runs there
-    w = World(IRISGraphEngine(conn, embedding_dimension=768, namespace=NS, native_route_ms=0), mx.run_id())
+    w = World(IRISGraphEngine(conn, embedding_dimension=768, namespace=NS, native_route_ms=0, native_cypher=True),
+              mx.run_id())
+    # the SQL surface: the same namespace with the native executor off
+    w.sql_engine = IRISGraphEngine(conn, embedding_dimension=768, namespace=NS, native_cypher=False)
     w.write_all()
     yield w
     calibrate = os.environ.get("IVG_266_CALIBRATE")
@@ -109,14 +131,17 @@ def test_every_case_is_written_or_refused_by_name(world):
     # (alone or in a list) would shrink them without a word
     for key, err in world.refused.items():
         assert key.startswith("edge-") and "which JSON cannot store: NaN and infinities are refused" in err, (key, err)
-    assert sum(len(v) for v in world.written.values()) + len(world.refused) == 4 * len(fm.WRITTEN_CASES)
+    written = sum(len(v) for v in world.written.values()) + len(world.refused)
+    assert written == 4 * len(fm.WRITTEN_CASES) + 2 * len(fm.LEDGER_FLOATS)
 
 
 @pytest.mark.parametrize("cell", _params())
 def test_cell(world, cell):
     query, params = fm.statement(cell, world.tag)
+    engine = world.engine if cell.surface == "native" else world.sql_engine
+    native_before = engine.__dict__.get("_native_answers", 0)
     try:
-        res = world.engine.execute_cypher(query, params)
+        res = engine.execute_cypher(query, params)
         if res.error:
             raise fm.StatementFailed(str(res.error)[:300])
     except fm.StatementFailed as ex:
@@ -130,4 +155,7 @@ def test_cell(world, cell):
     except fm.WrongRows as ex:
         world.outcomes[cell.id] = ["wrongrows", str(ex)[:240]]
         raise
+    ran_native = engine.__dict__.get("_native_answers", 0) - native_before
+    # on the native surface a cell the planner takes is answered by the executor, typed; every other on the SQL path
+    assert ran_native == (1 if cell.native_planned else 0), (cell.id, ran_native)
     world.outcomes[cell.id] = ["pass", ""]

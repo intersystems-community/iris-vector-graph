@@ -34,12 +34,18 @@ def _guard(var: str) -> str:
 def test_every_exec_marker_lookup_sits_behind_the_node_guard():
     text = EXEC.read_text()
     reads = text.count("..Typed(")
-    assert reads == 4, reads  # Project, OrderKey, KeyValues, ScanGroups
+    assert reads == 5, reads  # Project, OrderKey, KeyValues, ScanGroups, TypedVal (a typed plan's comparisons)
     assert text.count(_guard("tVal")) == reads
 
 
 def test_gen_spells_the_same_guard_in_the_code_it_writes():
     assert GEN.read_text().count(_guard("tv").replace('"', '""')) == 1
+
+
+def test_gens_postconditional_guard_is_one_parenthesized_expression():
+    """A postconditional ends at its first space outside parentheses: `Set:(a) || (b) x = 1` did not compile, and every
+    compiled walk with a grouping key fell back to the interpreter on a typed namespace (#1011 Invalid name '||')."""
+    assert GEN.read_text().count("Set:(" + _guard("tv").replace('"', '""') + ") tv = ..Typed(") == 1
 
 
 def test_the_guard_admits_what_node_guard_admits():

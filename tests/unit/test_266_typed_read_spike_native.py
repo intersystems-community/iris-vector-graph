@@ -26,7 +26,6 @@ def test_the_native_shapes_are_the_four_the_exemption_names():
 def test_each_native_shape_is_planned_and_read_typed_by_the_executor(name):
     plan = native_plan.plan_query(parse_query(spike.NATIVE_SHAPES[name]), {})
     assert plan is not None, name
-    assert native_plan.untyped_reads(plan) == [], f"{name} would go to the SQL path on a typed namespace"
 
 
 def test_the_plan_the_arms_share_names_its_columns_and_runs_serially():

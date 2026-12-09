@@ -246,7 +246,7 @@ class _Recorder:
 
     def __init__(self):
         self.queries: List[Tuple[str, dict]] = []
-        self._native_answers = self._typed_rerouted_sql = 0
+        self._native_answers = 0
 
     def execute_cypher(self, query, params=None, **_kw):
         from types import SimpleNamespace

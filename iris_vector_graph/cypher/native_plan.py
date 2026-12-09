@@ -521,25 +521,6 @@ def _aggregate(expr, names: List[str], rel_names: Sequence[str] = ()) -> Dict[st
     raise _Decline
 
 
-#: The plan parts in which the native executor compares a stored node value by its bytes, without its marker (spec
-#: 266): an inline map (`{k: 'x'}`), a WHERE comparison and a cross filter (`a.k = b.k`). A typed namespace answers a
-#: plan holding one on the SQL path. Returned columns, sort keys and grouping keys the executor reads typed
-#: (Graph.KG.Cypher.Exec and Gen, exempt from FR-026 by the spec's Clarifications 2026-12-09).
-TYPED_REROUTES = ("inline map", "comparison", "cross filter")
-
-
-def untyped_reads(plan: Dict[str, Any]) -> List[str]:
-    """The names in `TYPED_REROUTES` of the parts of `plan` that compare a stored node value other than the node id
-    (`__id`), in that order; [] when the executor reads every value the plan touches typed."""
-    nodes = plan.get("nodes") or ()
-    found = {
-        "inline map": any(p[0] != _ID_KEY for spec in nodes for p in spec.get("props") or ()),
-        "comparison": any(c[0] != _ID_KEY for spec in nodes for c in spec.get("cmp") or ()),
-        "cross filter": bool(plan.get("cross")),
-    }
-    return [name for name in TYPED_REROUTES if found[name]]
-
-
 def native_gate(engine) -> Optional[str]:
     """None when a native plan may run on this engine, else the reason it may not."""
     if not getattr(engine, "native_cypher", False):

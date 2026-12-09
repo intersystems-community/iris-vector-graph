@@ -313,11 +313,13 @@ _DICTIONARY_PROBES = ("##class(Graph.KG.Adjacency).Indexed()",)
 #: What a routine's body may name and still read nothing outside the caller's SQL privileges: the dynamic objects and
 #: arrays, the regular-expression matcher, exceptions, and dynamic SQL, which IRIS checks for the caller (a refused
 #: %Prepare or fetch is SQLCODE -99). The dictionary class answers only whether a method is compiled. The privilege
-#: check, Graph.KG.SqlPrivilege, reads no global (tests/unit/test_460_r280_sql_readers_check_select.py).
+#: check, Graph.KG.SqlPrivilege, reads no global (tests/unit/test_460_r280_sql_readers_check_select.py). Spec 266's
+#: typed comparison, Graph.KG.Cypher.TypedCmp, compares its two operands and reads no global; the classes it names are
+#: read-path functions' (tests/unit/test_266_typed_cmp.py).
 _WITHIN_PRIVILEGES = frozenset({
     "%Library.DynamicArray", "%Library.DynamicObject", "%DynamicArray", "%DynamicObject", "%Regex.Matcher",
     "%Exception.General", "%Exception.StatusException", "%Exception.SQL", "%SQL.Statement",
-    "%Dictionary.CompiledMethod", "Graph.KG.SqlPrivilege",
+    "%Dictionary.CompiledMethod", "Graph.KG.SqlPrivilege", "Graph.KG.Cypher.TypedCmp",
 })
 _CLASS_REF = re.compile(r"##class\(([%\w.]+)\)")
 #: A global named (`^KG(`, `^||x`), and indirection (`@name@(...)`, `@name`), which can read any global and is looked

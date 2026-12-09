@@ -113,7 +113,7 @@ function in the "twin" column is applied to a stored property or qualifier leaf.
 | `CY_RETYPE_MAP`                                                             | `CY_RPROPS_MAP_T`                                                                             |
 | `CY_VLP_PATHS`, `CY_VLP_CHAIN` (each reads `CY_RETYPE_MAP`)                 | `CY_VLP_PATHS_T`, `CY_VLP_CHAIN_T`                                                            |
 | `CY_SORT_KEY`                                                               | `CY_SORT_ID` over a row, `CY_SORT_T` otherwise                                                |
-| `CY_JCMP`, `CY_CMP`, `number_spellings` filters                             | `CY_JCMP_T`, `CY_CMP_T`                                                                       |
+| `CY_JCMP`, `CY_CMP`, `number_spellings` filters                             | `CY_JCMP_T` for both (`Graph.KG.Cypher.TypedCmp.Cmp`, which typed native plans also call)     |
 | `CY_VALUE_TYPE`                                                             | `CY_VALUE_TYPE_T`                                                                             |
 | `CY_LIST_ELEM`, `CY_JSON_LISTMAP` over a stored value                       | `CY_LIST_ELEM_T`, `CY_JSON_LISTMAP_T` (a stored string that spells a list is no list)         |
 | `CY_TOSTRING`, `CY_REL_TOSTRING`, `CY_STR_SIZE`, `CY_ARITH`                 | `_T` twins of each                                                                            |

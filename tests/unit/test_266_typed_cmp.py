@@ -1,0 +1,75 @@
+"""Spec 266 US3: one definition of typed comparison. Graph.KG.Cypher.TypedCmp.Cmp is called by the SQL twin CY_JCMP_T
+and by the native executor's typed plans, and by nothing that answers a comparison on its own; its live answers over
+every kind pair are tests/e2e/test_266_typed_cmp_e2e.py."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from iris_vector_graph._engine.legacy import read_path_routines
+from iris_vector_graph.schema import GraphSchema
+
+ROOT = Path(__file__).resolve().parents[2]
+SRC = ROOT / "iris_src/src/Graph/KG/Cypher"
+CMP = (SRC / "TypedCmp.cls").read_text()
+CALL = "##class(Graph.KG.Cypher.TypedCmp).Cmp("
+
+
+def _code(text: str) -> str:
+    """The source without its comments and string literals."""
+    text = "\n".join(line.split("//")[0] for line in text.splitlines() if not line.lstrip().startswith("///"))
+    return re.sub(r'"(?:[^"]|"")*"', '""', text)
+
+
+def _ddl(name: str) -> str:
+    for ddl in GraphSchema.get_procedures_sql_list("Graph_KG"):
+        if re.search(rf"CREATE OR REPLACE FUNCTION Graph_KG\.{name}\(", ddl):
+            return ddl
+    raise AssertionError(name)
+
+
+def test_cy_jcmp_t_is_the_class_method():
+    body = _ddl("CY_JCMP_T").strip()
+    assert body.endswith("LANGUAGE OBJECTSCRIPT { Quit " + CALL + "a, ta, b, tb, op) }"), body[-200:]
+
+
+def test_it_is_pure_objectscript_and_reads_no_global():
+    assert "Language = python" not in CMP and "[ Language" not in CMP
+    code = _code(CMP)
+    assert "^" not in code, "TypedCmp names a global"
+    assert "@" not in code, "TypedCmp uses indirection"
+
+
+def test_it_names_only_read_path_classes():
+    named = set(re.findall(r"##class\(([%\w.]+)\)", _code(CMP)))
+    assert named <= {"Graph.KG.funcCYSORTKEY", "Graph.KG.funcCYDURATIONFIELD", "%Library.DynamicArray"}, named
+    path = set(read_path_routines())
+    assert {"CY_SORT_KEY", "CY_DURATION_FIELD", "CY_JCMP_T"} <= path
+
+
+def test_no_other_class_copies_the_comparison():
+    """The 4.8.0 CY_JCMP keeps its body (FR-026); no other typed routine or class compares on its own."""
+    for cls in SRC.parent.rglob("*.cls"):
+        if cls.name == "TypedCmp.cls":
+            continue
+        assert "CYJCMPT" not in cls.read_text(), cls
+    for ddl in GraphSchema.get_procedures_sql_list("Graph_KG"):
+        m = re.search(r"CREATE OR REPLACE FUNCTION Graph_KG\.(\w+)\(", ddl)
+        if m and m.group(1).endswith("_T") and m.group(1) != "CY_JCMP_T":
+            assert "funcCYJCMP" not in ddl, m.group(1)
+
+
+SORT_CALL = "##class(Graph.KG.Cypher.TypedCmp).SortKey("
+
+
+def test_cy_sort_t_is_the_sort_key_class_method():
+    body = _ddl("CY_SORT_T").strip()
+    assert body.endswith("LANGUAGE OBJECTSCRIPT { Quit " + SORT_CALL + "v, kd) }"), body[-200:]
+
+
+def test_the_executors_typed_sort_key_is_the_same_method():
+    exec_cls = (SRC / "Exec.cls").read_text()
+    tkey = exec_cls[exec_cls.index("ClassMethod TKey("):]
+    tkey = tkey[:tkey.index("\n}\n")]
+    assert SORT_CALL + "pV, \"\")" in tkey and "SortKey).Key(" not in tkey, tkey
