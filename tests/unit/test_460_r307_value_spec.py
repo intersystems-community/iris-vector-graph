@@ -2,7 +2,8 @@
 
 The E2E matrix (tests/e2e/test_460_r307_value_matrix_e2e.py) asserts what tests/oracle/spec.py says. These check the
 spec itself: that every phrase it cites is in the file it names, that its openCypher helpers give the answers Java and
-openCypher give (worked by hand here), and that it reproduces the worked examples of docs/KNOWN_ISSUES.md.
+openCypher give (worked by hand here), and that it gives spec 266's answers (4.9.0: every value IVG writes reads,
+filters, sorts and adds with its type), worked by hand from spec.md's scenarios and openCypher.
 """
 
 from __future__ import annotations
@@ -79,10 +80,9 @@ def test_durations_sort_by_length():
         # durations by length, the TCK's ISO text aside
         ("node", "cy_create", "dur", ["dPT1H", "dPT1H30M", "dP1D", "dPT36H", "dP2W", "dP1Y2M"]),
         ("rel", "cy_set", "dur", ["dPT1H", "dPT1H30M", "dP1D", "dPT36H", "dP2W", "dP1Y2M"]),
-        # a node's duration text sorts as a duration (CHANGELOG R050), so by length
-        ("node", "api_create", "pdurstr", ["sPT1H", "sP1D", "sP1Y2M"]),
-        # duration text sorts as a duration on a relationship too (KNOWN_ISSUES)
-        ("rel", "api_edge", "pdurstr", ["sPT1H", "sP1D", "sP1Y2M"]),
+        # spec 266 US3 scenario 1: a string that spells a duration sorts as text, on nodes and relationships
+        ("node", "api_create", "pdurstr", ["sP1D", "sP1Y2M", "sPT1H"]),
+        ("rel", "api_edge", "pdurstr", ["sP1D", "sP1Y2M", "sPT1H"]),
         # datetime < localdatetime < date (openCypher orderability)
         ("node", "cy_create", "date", ["tdt", "tldt", "tdate0", "tdate1"]),
         ("node", "cy_create", "bool", ["bfalse", "btrue"]),
@@ -95,16 +95,14 @@ def test_durations_sort_by_length():
          ["fminf", "im1", "fm05", "i0", "f1em7", "f095", "f1", "f2", "i7", "i2p53", "ibig", "f1e20", "finf", "fnan"]),
         ("node", "cy_create", "num",
          ["im1", "fm05", "i0", "f1em7", "f095", "f1", "f2", "i7", "i2p53", "ibig", "f1e20"]),
-        # 4.6.4: the API's numbers are numbers, sorted as Cypher's are, but NaN and the infinities, which it still
-        # stores as the text 'nan', 'inf' and '-inf': strings spelling no number, which sort before every number
+        # spec 266 FR-001: the API's NaN and infinities are floats, sorted as Cypher's are
         ("node", "api_create", "num",
-         ["fminf", "finf", "fnan", "im1", "fm05", "i0", "f1em7", "f095", "f1", "f2", "i7", "i2p53", "ibig", "f1e20"]),
-        # a string that spells a number sorts as the number whoever wrote it (KNOWN_ISSUES; openCypher would sort the
-        # text, '.95' < '0.95' < '007' < '1.0' < '1e3' < '7')
-        ("node", "cy_create", "numstr", ["s095", "sd95", "s10", "s007", "s7", "s1e3"]),
-        ("rel", "cy_create", "numstr", ["s095", "sd95", "s10", "s007", "s7", "s1e3"]),
-        # the API's text sorts as the number (DATA_FORMATS): .95 = 0.95 < 1.0 < 007 = 7 < 1e3, ties by key
-        ("node", "api_create", "numstr", ["s095", "sd95", "s10", "s007", "s7", "s1e3"]),
+         ["fminf", "im1", "fm05", "i0", "f1em7", "f095", "f1", "f2", "i7", "i2p53", "ibig", "f1e20", "finf", "fnan"]),
+        # spec 266 US3 scenario 1: a string that spells a number sorts as text, whoever wrote it:
+        # '.95' < '0.95' < '007' < '1.0' < '1e3' < '7' (code points: '.' < '0' < '1' < '7', '.' < 'e')
+        ("node", "cy_create", "numstr", ["sd95", "s095", "s007", "s10", "s1e3", "s7"]),
+        ("rel", "cy_create", "numstr", ["sd95", "s095", "s007", "s10", "s1e3", "s7"]),
+        ("node", "api_create", "numstr", ["sd95", "s095", "s007", "s10", "s1e3", "s7"]),
     ],
 )
 def test_order_by_hand(store, writer, group, keys):
@@ -119,26 +117,25 @@ def _typed(x):
     return type(x).__name__, x
 
 
-def test_known_issues_number_examples():
-    """docs/KNOWN_ISSUES.md, "A property cannot tell a number from a string that spells it", worked examples."""
-    # m1 by create_node, m2 by CREATE: m.score 0.95 for both from 4.6.4 (create_node's read '0.95' before); toString
-    # both '0.95'
+def test_spec_266_number_examples():
+    """spec 266 US1, US2 and US3 (and docs/KNOWN_ISSUES.md's relationship example, for values 4.9.0 writes)."""
+    # m1 by create_node, m2 by CREATE: m.score 0.95 for both; toString both '0.95'
     assert _typed(_e("node", "api_create", "f095", "ret")) == ("float", 0.95)
     assert _typed(_e("node", "cy_create", "f095", "ret")) == ("float", 0.95)
     assert _e("node", "api_create", "f095", "tostring") == _e("node", "cy_create", "f095", "tostring") == "0.95"
-    # properties(n) reads both as 0.95; from 4.7.0 (row 10) the string "0.95" as the string, as n.p does
+    # properties(n) reads each value as n.p does
     assert _typed(_e("node", "api_create", "f095", "props")) == ("float", 0.95)
     assert _typed(_e("node", "cy_create", "s095", "props")) == ("str", "0.95")
     assert _typed(_e("node", "cy_create", "sd95", "props")) == ("str", ".95")
-    # q1 0.95, q2 ".95", q3 "0.95" by create_edge: r.score 0.95, '.95', 0.95; toString '0.95', '.95', '0.95'
+    # q1 0.95, q2 ".95", q3 "0.95" by create_edge: r.score 0.95, '.95', '0.95' (US2 scenario 4)
     assert [_typed(_e("rel", "api_edge", k, "ret")) for k in ("f095", "sd95", "s095")] == [
-        ("float", 0.95), ("str", ".95"), ("float", 0.95)]
+        ("float", 0.95), ("str", ".95"), ("str", "0.95")]
     assert [_e("rel", "api_edge", k, "tostring") for k in ("f095", "sd95", "s095")] == ["0.95", ".95", "0.95"]
-    # SET r.score = 1.0 stores the JSON number 1: toString '1'
-    assert _typed(_e("rel", "cy_set", "f1", "ret")) == ("int", 1)
-    assert _e("rel", "cy_set", "f1", "tostring") == "1"
-    # '7' + 1 is 8; 'a7' + 1 concatenates
-    assert _typed(_e("node", "cy_create", "s7", "arith")) == ("int", 8)
+    # SET r.score = 1.0 stores the float (US2 scenario 3): toString '1.0'
+    assert _typed(_e("rel", "cy_set", "f1", "ret")) == ("float", 1.0)
+    assert _e("rel", "cy_set", "f1", "tostring") == "1.0"
+    # '7' + 1 is '71' (US3 scenario 2); 'Pat' + 1 concatenates
+    assert _typed(_e("node", "cy_create", "s7", "arith")) == ("str", "71")
     assert _e("node", "cy_create", "sPat", "arith") == "Pat1"
     # SET r.p = '007' stores the string
     assert _typed(_e("rel", "cy_set", "s007", "ret")) == ("str", "007")
@@ -161,17 +158,39 @@ def test_opencypher_where_the_docs_are_silent():
     assert _e("node", "cy_create", "i7", "any_beside") is True
 
 
-def test_strings_the_stored_form_cannot_tell_apart():
-    """KNOWN_ISSUES: 'true' / 'false' read as booleans and '\\u0000' as '', on every writer and store."""
+def test_a_string_reads_as_the_string_it_is():
+    """spec 266 US1: 'true', '[1, 2]', '{"a": 1}' and '\\u0000' read back as the strings, on every writer and store."""
     for store, writer in (("node", "api_create"), ("node", "cy_create"), ("rel", "api_edge"), ("rel", "cy_set_p")):
-        assert _typed(_e(store, writer, "strue", "ret")) == ("bool", True)
-        assert _typed(_e(store, writer, "snul", "props")) == ("str", "")
-    # a Cypher CREATE's float on a relationship is Python's text: an exponent form, NaN and infinity stay strings
-    assert _typed(_e("rel", "cy_create", "f1em7", "ret")) == ("str", "1e-07")
-    assert _typed(_e("rel", "cy_create_p", "fnan", "ret")) == ("str", "nan")
-    assert _typed(_e("rel", "cy_set_p", "finf", "ret")) == ("str", "inf")
+        assert _typed(_e(store, writer, "strue", "ret")) == ("str", "true")
+        assert _typed(_e(store, writer, "slist", "ret")) == ("str", "[1, 2]")
+        assert _typed(_e(store, writer, "sjson", "whole")) == ("str", '{"a": 1}')
+        assert _typed(_e(store, writer, "snul", "props")) == ("str", "\x00")
+        assert _e(store, writer, "snul", "tostring") == "\x00"
+    # US3 scenario 5: size('[1, 2]') is 6 and '[1, 2]' + 1 is '[1, 2]1'; 'true' + 1 concatenates too
+    assert _e("node", "cy_create", "slist", "size_str") == 6
+    assert _e("node", "cy_create", "slist", "arith") == "[1, 2]1"
+    assert _e("rel", "cy_set", "strue", "arith") == "true1"
+
+
+def test_a_relationship_float_keeps_its_type():
+    """spec 266 US2 scenario 3: a Cypher write keeps a relationship float's type, NaN and the infinities included."""
+    assert _typed(_e("rel", "cy_create", "f1em7", "ret")) == ("float", 1e-7)
+    assert _typed(_e("rel", "cy_create", "f1e20", "ret")) == ("float", 1e20)
+    assert math.isnan(_e("rel", "cy_create_p", "fnan", "ret"))
+    assert _typed(_e("rel", "cy_set_p", "finf", "ret")) == ("float", math.inf)
     assert _typed(_e("rel", "cy_create", "f095", "ret")) == ("float", 0.95)
     assert _typed(_e("rel", "cy_create", "f1em7", "arith")) == ("float", 1e-7 + 1)
+    assert _typed(_e("rel", "cy_set", "f1e20", "arith")) == ("float", 1e20 + 1)
+    # create_edge and an NDJSON edge line store them too (4.8.0 refused them)
+    assert _typed(_e("rel", "api_edge", "finf", "ret")) == ("float", math.inf)
+
+
+def test_a_node_nan_or_infinity_the_api_writes_is_the_float():
+    """spec 266 FR-001: every value carries its type, so the API's infinity reads as the float, not 'inf'."""
+    assert _typed(_e("node", "api_create", "finf", "ret")) == ("float", math.inf)
+    assert _typed(_e("node", "api_bulk", "fminf", "props")) == ("float", -math.inf)
+    assert math.isnan(_e("node", "ndjson", "fnan", "get_node"))
+    assert _e("node", "api_create", "finf", "tostring") == "Infinity"
 
 
 def test_write_errors():
@@ -182,9 +201,9 @@ def test_write_errors():
     assert spec.write_error("node", "cy_create", BY_KEY["dP1D"]) is None
     assert spec.write_error("node", "cy_set_p", BY_KEY["m1"]) is None       # a map parameter is stored as JSON
     assert spec.write_error("node", "api_create", BY_KEY["mnest"]) is None  # the Python API stores JSON
-    assert spec.write_error("rel", "api_edge", BY_KEY["fnan"]).value == "ValueError"
-    assert spec.write_error("rel", "ndjson_edge", BY_KEY["finf"]).value == "ValueError"  # import_graph_ndjson raises it
-    assert spec.write_error("node", "api_create", BY_KEY["fnan"]) is None   # a node's NaN (its text 'nan' before 4.6.4)
+    assert spec.write_error("rel", "api_edge", BY_KEY["fnan"]) is None      # 4.9.0: stored as "NAN" (4.8.0 refused it)
+    assert spec.write_error("rel", "ndjson_edge", BY_KEY["finf"]) is None
+    assert spec.write_error("node", "api_create", BY_KEY["fnan"]) is None
 
 
 def test_writers_and_values():
@@ -193,6 +212,10 @@ def test_writers_and_values():
     assert not spec.writes("node", "api_create", BY_KEY["dP1D"])    # no Python duration
     assert spec.writes("rel", "cy_merge", BY_KEY["dP1D"])
     assert not spec.applies("node", "eq_lit", BY_KEY["finf"])
+    assert not spec.applies("node", "eq_param", BY_KEY["snul"])     # the driver sends '\\x00' as SQL's ''
+    assert spec.applies("node", "eq_lit", BY_KEY["snul"])
+    assert spec.applies("node", "unwind", BY_KEY["strue"])          # 4.9.0: a string, which unwinds as one
+    assert not spec.applies("node", "any_beside", BY_KEY["finf"], "api_create")
     assert not spec.applies("rel", "get_node", BY_KEY["i7"])
 
 
