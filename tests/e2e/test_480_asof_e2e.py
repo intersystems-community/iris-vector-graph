@@ -100,7 +100,9 @@ PEOPLE = {
     "B": [("Ann", "31"), ("Bo", "25"), ("Di", None)],
     "C": [("Ann", "31"), ("Bob", "25")],
 }
-KNOWS = {"A": [(A_, B_, 1)], "B": [(A_, B_, 1), (B_, C_, 2)], "C": [(B_, C_, 2)]}
+#: Spec 266: the qualifiers "1" and "2" are committed as strings, which 4.9.0 records typed, so each reads as the
+#: string it was (contracts/ledger-format.md; 4.8.0 answered the numbers 1 and 2).
+KNOWS = {"A": [(A_, B_, "1")], "B": [(A_, B_, "1"), (B_, C_, "2")], "C": [(B_, C_, "2")]}
 COUNT = {"A": 3, "B": 4, "C": 3}
 
 

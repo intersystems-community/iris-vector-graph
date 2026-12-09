@@ -157,8 +157,9 @@ n.b, n.c`, `properties(n)`, `ORDER BY n.p`, a filter, a relationship `RETURN r.p
 - [ ] T036 [US2] `create_edge(weight=)` writes a JSON number; `set_edge_weight`, `bulk_create_edges`, `store_edge`,
       `BulkLoader.load_edges`, temporal adoption rows set row markers, in `iris_vector_graph/_engine/nodes_edges.py`
       and `iris_vector_graph/bulk_loader.py`
-- [ ] ~~T037~~ [US2] Deferred to the release after 4.9.0 (Tom, 2026-12-08; spec Clarifications): temporal edge
-      attributes keep 4.8.0's typing; the i5 cells stay strict xfail with that reason
+- [ ] T037 [US2] Typed temporal edge attributes (FR-002; Tom, 2026-12-09, in place): `Graph.KG.TemporalIndex`
+      writes and reads `^KG("edgeprop")` values with their kinds, starting from the draft diff in the 4.9.0 bench
+      notes; the i5 cells flip from strict xfail to pass
 - [ ] T038 [US2] Relationship readers (`CY_REL_PROP` sites, `CY_RETYPE_MAP`, `RETURN r`, `properties(r)`) through
       `CY_RPROP_T` / `CY_RPROPS_MAP_T`; remove `parse_rel_prop_text`'s Python guess (AGENTS.md hard rule 1) in
       `iris_vector_graph/cypher/translator.py`, `iris_vector_graph/prop_values.py`, `iris_vector_graph/_engine/query.py`
@@ -254,11 +255,9 @@ n.b, n.c`, `properties(n)`, `ORDER BY n.p`, a filter, a relationship `RETURN r.p
       (FR-011), pre-4.1.0 spellings read as strings (FR-012), in `tests/e2e/test_266_us5_upgrade_e2e.py`
 - [ ] T058 [P] [US5] E2E dry-run test proven read-only by a whole-namespace before/after snapshot, and an interrupted
       upgrade resumed, in `tests/e2e/test_266_us5_dry_run_e2e.py`
-- [ ] T059 [P] [US5] FR-017 e2e: the released 4.8.0 wheel reads and writes an upgraded namespace and gets its own
-      answers; a value it writes reads in 4.9.0 by 4.8.0's rule; the no-statement exceptions (4.8.0 ledger identical
-      skip, `bulk_create_nodes` merge, `create_edge(on_exists="skip")`, a 4.8.0 `TemporalIndex` rewrite of identical bytes) keep the 4.9.0 type, and a
-      4.8.0 `TemporalIndex` write of new text unmarks the attribute, in
-      `tests/e2e/test_266_us5_downgrade_e2e.py`
+- [ ] ~~T059~~ [US5] Dropped (Tom, 2026-12-09; spec FR-017): an older IVG on an upgraded namespace is unsupported, so
+      no test runs the 4.8.0 wheel against one. The upgrade tests (T057) hold that values written before the upgrade
+      read as before.
 - [ ] T060 [P] [US5] E2E tests for `status()["typed_storage"]` and the three `verify()` drift kinds with their
       repairs, in `tests/e2e/test_266_us5_status_verify_e2e.py`
 - [ ] T061 [P] [US5] E2E tests for `retype_legacy_booleans(properties, graph=, dry_run=)`: dry run read-only by

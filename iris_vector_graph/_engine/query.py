@@ -1167,21 +1167,27 @@ def _drop_internal_columns(result) -> None:
 def _marked_strings(result, sql_query) -> dict:
     """{(row, column): string} for each value of a typed or relationship-text column whose mark says it is a string
     ("S", or "J" over a JSON string; spec 266). The text passes after the typed decoding read a bare 'true' or '1' 4.8.0's
-    way, so _finish_sql_result puts these strings back after them."""
+    way, so _finish_sql_result puts these strings back after them. An as-of read's relationship column
+    (SQLQuery.as_of_rel_columns, CY_RPROP_AT's) also puts back the float its mark "D" says, NaN and the infinities
+    included."""
     rows = getattr(result, "rows", None)
     if not rows:
         return {}
     names = {n.strip('"').lower() for n in getattr(sql_query, "typed_value_columns", None) or []}
     idx = {i for i, c in enumerate(result.columns or []) if str(c).strip('"').lower() in names}
     idx.update(getattr(sql_query, "rel_prop_text_columns", None) or [])
+    floats = set(getattr(sql_query, "as_of_rel_columns", None) or [])
+    columns = idx | floats
     out = {}
     for r, row in enumerate(rows):
-        for i in idx:
+        for i in columns:
             v = row[i] if i < len(row) else None
             if isinstance(v, str) and v[:2] in ("\x01S", "\x01J"):
                 text = decode_typed_text(v)
                 if isinstance(text, str):
                     out[(r, i)] = text
+            elif i in floats and isinstance(v, str) and v[:2] == "\x01D":
+                out[(r, i)] = decode_typed_text(v)
     return out
 
 

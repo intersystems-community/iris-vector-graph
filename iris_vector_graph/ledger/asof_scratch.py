@@ -9,6 +9,11 @@ An item that could not be read is present as :data:`MARKER`: a property or quali
 relationship that could not be read at all is a bare row (no labels, properties or qualifiers). Whatever a read returns
 is searched for the marker (:func:`contains_marker`): the read fails if its answer holds one, unless the caller asked for
 it, in which case :func:`replace_marker` turns it back into the unreadable value.
+
+A value with a recorded kind (spec 266) carries the marker the live row of that revision had: ``rdf_props.vmark`` (the
+node marker letter) and ``rdf_edges.qmarks`` (``{leaf: letter}`` as JSON). The live markers (``^IVG.PropType``,
+``^IVG.QualType``) are not the revision's, so the as-of readers ``CY_TYPED_AT`` and ``CY_RPROP_AT`` take these columns
+as arguments.
 """
 
 from __future__ import annotations
@@ -17,7 +22,10 @@ import json
 import re
 from typing import Any, Dict, List, Tuple
 
+from iris_vector_graph.typed_kinds import node_marker, node_stored, rel_marker
+
 from .errors import AsOfUnsupportedError
+from .record_types import REL_FLOAT_LEAVES, kind_of, value_of
 from .state_root import UNREADABLE
 
 #: The scratch schema. Its tables are created once per namespace.
@@ -41,23 +49,30 @@ _DDL = {
     "rdf_props": (
         "CREATE GLOBAL TEMPORARY TABLE {s}.rdf_props("
         'graph_id VARCHAR(256) %EXACT NOT NULL DEFAULT \'\', s VARCHAR(256) %EXACT NOT NULL, "key" VARCHAR(128) '
-        "%EXACT NOT NULL, val VARCHAR(64000) %EXACT, val_key VARCHAR(128) %EXACT, "
+        "%EXACT NOT NULL, val VARCHAR(64000) %EXACT, val_key VARCHAR(128) %EXACT, vmark VARCHAR(1), "
         'CONSTRAINT pk_props PRIMARY KEY (graph_id, s, "key"))'
     ),
     "rdf_edges": (
         "CREATE GLOBAL TEMPORARY TABLE {s}.rdf_edges("
         "edge_id BIGINT IDENTITY PRIMARY KEY, graph_id VARCHAR(256) %EXACT NOT NULL DEFAULT '', "
         "s VARCHAR(256) %EXACT NOT NULL, p VARCHAR(128) %EXACT NOT NULL, o_id VARCHAR(256) %EXACT NOT NULL, "
-        "qualifiers %Library.DynamicObject, ekey INTEGER NOT NULL DEFAULT 0, "
+        "qualifiers %Library.DynamicObject, ekey INTEGER NOT NULL DEFAULT 0, qmarks VARCHAR(4000), "
         "CONSTRAINT u_spo UNIQUE (s, p, o_id, graph_id, ekey))"
     ),
 }
 
+#: The columns spec 266 added, which tables an earlier release made lack: table -> (column, type).
+_ADDED = {"rdf_props": ("vmark", "VARCHAR(1)"), "rdf_edges": ("qmarks", "VARCHAR(4000)")}
+#: One column of each table, the added ones where there are: all four present means the tables are ready.
+_READY_COLUMNS = (("nodes", "node_id"), ("rdf_labels", "label"), ("rdf_props", "vmark"), ("rdf_edges", "qmarks"))
+
 _INSERT = {
     "nodes": "INSERT INTO {s}.nodes (node_id, graph_id) VALUES (?, ?)",
     "rdf_labels": "INSERT INTO {s}.rdf_labels (graph_id, s, label) VALUES (?, ?, ?)",
-    "rdf_props": 'INSERT INTO {s}.rdf_props (graph_id, s, "key", val, val_key) VALUES (?, ?, ?, ?, ?)',
-    "rdf_edges": "INSERT INTO {s}.rdf_edges (graph_id, s, p, o_id, qualifiers, ekey) VALUES (?, ?, ?, ?, ?, ?)",
+    "rdf_props": 'INSERT INTO {s}.rdf_props (graph_id, s, "key", val, val_key, vmark) VALUES (?, ?, ?, ?, ?, ?)',
+    "rdf_edges": (
+        "INSERT INTO {s}.rdf_edges (graph_id, s, p, o_id, qualifiers, ekey, qmarks) VALUES (?, ?, ?, ?, ?, ?, ?)"
+    ),
 }
 
 _NUMBER = re.compile(r"-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?\Z")
@@ -67,12 +82,39 @@ def _graph(g) -> str:
     return "" if g is None else str(g)
 
 
+def _node_value(val: Any) -> Tuple[Any, str, Any]:
+    """``(val, val_key, vmark)`` of a node value's row. A value with a recorded kind (spec 266) is stored as a ledger
+    commit stores it (data-model.md): a float its FloatText (the recorded text: ``0.95``, ``1e+300``, ``-0.0``,
+    ``nan``) with marker F, anything else as the typed node writer binds it (typed_kinds.node_stored) with the marker
+    that writer sets (typed_kinds.node_marker), so the readers type it as they type the live row. A float is no
+    ``$DOUBLE`` here: the scratch column hands CY_TYPED_AT IRIS's text of one, which spells 1e300 as 301 digits and
+    -0.0 as 0. An untyped one is its text, as 4.8.0 stored it, with no marker."""
+    if val is UNREADABLE:
+        return MARKER, MARKER[:128], None
+    kind = kind_of(val)
+    if kind is None:
+        v = "" if val is None else str(val)
+        return v, v[:128], None
+    if kind == "float":
+        text = str(val)
+        return text, text[:128], "F"
+    value = value_of(str(val), kind)
+    stored = node_stored(kind, value)
+    return stored, (stored if isinstance(stored, str) else str(val))[:128], node_marker(kind, value)
+
+
 def _qualifier_value(text: Any) -> Any:
-    """A qualifier's text as the JSON value it names. The ledger holds a qualifier as text (a number and the string of
-    its digits are one state), so the type is read from the text: ``true`` and ``false``, a JSON number, a JSON object
-    or array; anything else is a string."""
+    """A qualifier's text as the JSON value it names. A value with a recorded kind (spec 266) is the leaf the typed
+    relationship writer stores (a string of digits stays a string; NaN and the infinities are the words). The ledger
+    holds an untyped (4.8.0) qualifier as text (a number and the string of its digits are one state), so its type is
+    read from the text: ``true`` and ``false``, a JSON number, a JSON object or array; anything else is a string."""
     if text is UNREADABLE:
         return MARKER
+    kind = kind_of(text)
+    if kind is not None:
+        if kind == "float" and str(text) in REL_FLOAT_LEAVES:
+            return REL_FLOAT_LEAVES[str(text)]
+        return value_of(str(text), kind)
     t = str(text)
     if t in ("true", "false"):
         return t == "true"
@@ -89,11 +131,24 @@ def _qualifier_value(text: Any) -> Any:
     return t
 
 
+def _qualifier_marks(quals: Dict[str, Any]) -> Any:
+    """The row's leaf markers as JSON ``{leaf: letter}`` (typed_kinds.rel_marker of each typed leaf), None for none."""
+    marks = {}
+    for k, text in quals.items():
+        kind = None if text is UNREADABLE else kind_of(text)
+        if kind is None:
+            continue
+        mark = rel_marker(kind, value_of(str(text), kind))
+        if mark:
+            marks[k] = mark
+    return json.dumps(marks, sort_keys=True) if marks else None
+
+
 def state_rows(state) -> Dict[str, List[Tuple]]:
     """The rows of the four tables for a reconstructed ``GraphState``.
 
-    nodes ``(node_id, graph_id)``; rdf_labels ``(graph_id, s, label)``; rdf_props ``(graph_id, s, key, val, val_key)``;
-    rdf_edges ``(graph_id, s, p, o_id, qualifiers, ekey)``."""
+    nodes ``(node_id, graph_id)``; rdf_labels ``(graph_id, s, label)``; rdf_props ``(graph_id, s, key, val, val_key,
+    vmark)``; rdf_edges ``(graph_id, s, p, o_id, qualifiers, ekey, qmarks)``."""
     nodes: List[Tuple] = []
     labels: List[Tuple] = []
     props: List[Tuple] = []
@@ -111,8 +166,7 @@ def state_rows(state) -> Dict[str, List[Tuple]]:
         if ns.labels_unreadable:
             labels.append((graph, nid, MARKER))
         for key, val in sorted(ns.props.items()):
-            v = MARKER if val is UNREADABLE else ("" if val is None else str(val))
-            props.append((graph, nid, key, v, v[:128]))
+            props.append((graph, nid, key, *_node_value(val)))
 
     for nid, ns in state.nodes.items():
         add_node("", nid, ns)
@@ -125,9 +179,10 @@ def state_rows(state) -> Dict[str, List[Tuple]]:
             seen_nodes.add((graph, nid))
     for st in state.statements.values():
         quals = {k: _qualifier_value(v) for k, v in st.quals.items()}
-        edges.append((_graph(st.graph), st.s, st.p, st.o, json.dumps(quals, ensure_ascii=False) if quals else None, 0))
+        qualifiers = json.dumps(quals, ensure_ascii=False) if quals else None
+        edges.append((_graph(st.graph), st.s, st.p, st.o, qualifiers, 0, _qualifier_marks(st.quals)))
     for (s, p, o, g) in state.unreadable_rels:
-        edges.append((_graph(g), s, p, o, None, 0))
+        edges.append((_graph(g), s, p, o, None, 0, None))
     return {"nodes": nodes, "rdf_labels": labels, "rdf_props": props, "rdf_edges": edges}
 
 
@@ -165,13 +220,13 @@ class AsOfScratch:
         cur = self._conn.cursor()
         try:
             try:
+                ready = " OR ".join("(TABLE_NAME = ? AND COLUMN_NAME = ?)" for _ in _READY_COLUMNS)
                 cur.execute(
-                    "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE UPPER(TABLE_SCHEMA) = ? "
-                    "AND TABLE_NAME IN (?, ?, ?, ?)",
-                    [SCHEMA.upper(), *TABLES],
+                    f"SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE UPPER(TABLE_SCHEMA) = ? AND ({ready})",
+                    [SCHEMA.upper(), *(x for pair in _READY_COLUMNS for x in pair)],
                 )
                 row = cur.fetchone()
-                if row is not None and int(row[0]) == len(TABLES):
+                if row is not None and int(row[0]) == len(_READY_COLUMNS):
                     return
                 cur.execute("SELECT COUNT(*) FROM INFORMATION_SCHEMA.SCHEMATA WHERE UPPER(SCHEMA_NAME) = ?", [SCHEMA.upper()])
                 row = cur.fetchone()
@@ -185,10 +240,24 @@ class AsOfScratch:
                     have = cur.fetchone()
                     if have is None or int(have[0]) == 0:
                         cur.execute(_DDL[table].format(s=SCHEMA))
+                    elif table in _ADDED:
+                        self._add_column(cur, table, *_ADDED[table])
             except Exception as e:
                 raise AsOfUnsupportedError(self._cannot_make(e)) from e
         finally:
             cur.close()
+
+    @staticmethod
+    def _add_column(cur, table: str, column: str, sql_type: str) -> None:
+        """Add a column spec 266 added to a table an earlier release made, unless it is there."""
+        cur.execute(
+            "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE UPPER(TABLE_SCHEMA) = ? AND TABLE_NAME = ? "
+            "AND COLUMN_NAME = ?",
+            [SCHEMA.upper(), table, column],
+        )
+        have = cur.fetchone()
+        if have is None or int(have[0]) == 0:
+            cur.execute(f"ALTER TABLE {SCHEMA}.{table} ADD COLUMN {column} {sql_type}")
 
     @staticmethod
     def _cannot_make(e: Exception) -> str:
@@ -208,7 +277,10 @@ class AsOfScratch:
 
     def load(self, state) -> int:
         """Empty the tables, then insert the state's rows. Returns the number of rows. Nothing is committed."""
-        rows = state_rows(state)
+        return self.load_rows(state_rows(state))
+
+    def load_rows(self, rows: Dict[str, List[Tuple]]) -> int:
+        """:meth:`load` of rows :func:`state_rows` made."""
         self.clear()
         cur = self._conn.cursor()
         total = 0

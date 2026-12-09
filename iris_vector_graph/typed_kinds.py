@@ -7,9 +7,11 @@ reader looks the marker up only for stored text that can carry one: `node_guard`
 tests hold them to the table; the integration tests hold the SQL and the ObjectScript to the twins).
 
 A value gets a marker only when 4.8.0's reading of its stored bytes answers another kind or value than was written.
-Bytes carry the kind where they can (a node float is a `$DOUBLE`, a relationship float a JSON number spelled with a
-point or an exponent), so a node marker is only ever a string's: a string whose text 4.8.0 reads as a boolean, a list, a
-map, or the empty string, or that begins with `$Char(1)`. On a relationship, a string with any of those texts or one
+Bytes carry the kind where they can (a node float a writer stores directly is a `$DOUBLE`, a relationship float a JSON
+number spelled with a point or an exponent), so a node marker a direct writer sets is only ever a string's: a string
+whose text 4.8.0 reads as a boolean, a list, a map, or the empty string, or that begins with `$Char(1)`. A node float the
+ledger applies is its FloatText (`repr`: `0.5`, `-0.0`, `1e+300`, `nan`, `inf`) with marker "F", the bytes 4.8.0's
+ledger writes, so the guard also lets text of that shape through (`node_float_text`). On a relationship, a string with any of those texts or one
 that spells a number (`0.95`, `1`; not `.95` or `1e20`) is marked "S", and a float NaN or infinity, stored as the JSON
 string `"NAN"`, `"INF"` or `"-INF"` (which 4.8.0 reads as that string; t266-store's live check of v4.8.0), is marked
 "F".
@@ -38,6 +40,9 @@ LETTER_KINDS = {v: k for k, v in KIND_LETTERS.items()}
 #: `$Char(0)` is how `rdf_props.val` holds '' (so the one-character string "\x00" has those bytes too).
 NODE_MARKED_TEXTS = ("true", "false", "\x00")
 NODE_MARKED_PREFIXES = ("[", "{", "\x01")
+#: Node text a ledger-applied float (marker F) can be: `nan`, `inf`, `-inf`, or a digit after an optional "-" in text
+#: holding a point or an "e" (every finite `repr`).
+NODE_FLOAT_WORDS = ("nan", "inf", "-inf")
 
 #: Relationship string leaves 4.8.0 reads as numbers: the spelling CY_RETYPE_MAP and CY_JSON_TYPE accept.
 REL_NUMBER_RE = re.compile(r"^-?(0|[1-9][0-9]*)(\.[0-9]+)?$")
@@ -122,11 +127,27 @@ def node_marker(kind: str, value: Any) -> Optional[str]:
     return None if node_reading_480(node_stored(kind, value)) == ("string", value) else "S"
 
 
+def node_float_text(stored: str) -> bool:
+    """Whether node text has the shape of a ledger-applied float's FloatText (`node_float_guard_os`'s Python twin)."""
+    if stored in NODE_FLOAT_WORDS:
+        return True
+    digit = stored[1:2] if stored[:1] == "-" else stored[:1]
+    return digit != "" and digit in "0123456789" and ("." in stored or "e" in stored)
+
+
+def node_float_guard_os(var: str) -> str:
+    """The ObjectScript the node readers add to their guard for text `var`: `node_float_text`, and the bytes are text
+    (an IRIS number spells its kind; `$ListBuild` type 1 or 2). No `'` or `?`: it goes into SQL function DDL."""
+    return (f'((({var} = "nan") || ({var} = "inf") || ({var} = "-inf") || '
+            f'(($Find("0123456789", $Extract({var}, 1 + ($Extract({var}) = "-"))) > 1) && '
+            f'($Find({var}, ".") + $Find({var}, "e")))) && ($ASCII($ListBuild({var}), 2) < 3))')
+
+
 def node_guard(stored: Any) -> bool:
     """Whether stored node bytes can carry a marker: the test each node reader makes before its marker lookup."""
     if not isinstance(stored, str):
         return False
-    return stored in NODE_MARKED_TEXTS or stored[:1] in NODE_MARKED_PREFIXES
+    return stored in NODE_MARKED_TEXTS or stored[:1] in NODE_MARKED_PREFIXES or node_float_text(stored)
 
 
 # ---------------------------------------------------------------------------------------------------------------------

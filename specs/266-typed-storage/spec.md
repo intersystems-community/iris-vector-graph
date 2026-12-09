@@ -27,10 +27,6 @@ it ships in 4.9.0.
   for the process for at most 1 second, so a REVOKE takes effect on a live connection within 1 second; a refusal is
   never cached. SC-005 is split: within 5% for a caller holding %All, within 15% for one without it, documented in the
   UPGRADE notes (FR-010, SC-005).
-- Q: Temporal edge attributes (`^KG("edgeprop")`) are written by 4.8.0's `Graph.KG.TemporalIndex`, which FR-026 keeps
-  unchanged, and typing them in place changes three stored forms 4.8.0 reads. What does 4.9.0 do with them? → A: They
-  keep 4.8.0's typing in 4.9.0, documented in KNOWN_ISSUES and the UPGRADE notes; typing them moves to the release
-  after (FR-002, Out of Scope).
 - Q: 5 of the 261 pinned ledger-bytes tests commit strings that spell numbers (`"1"`, `"2"`), which 4.9.0 records as
   typed strings (contracts/ledger-format.md), so their records and exports change bytes. What happens to them? → A:
   Repin those 5, each with the reason written beside it; the other 256 stay byte for byte, 4.8.0 chains still
@@ -43,7 +39,16 @@ it ships in 4.9.0.
   +536%, group and count +983%). How does 4.9.0 type the native path? → A: Exempt those two classes from FR-026: their
   value reads become typed in place, with every method signature unchanged. The exemption holds only while the FR-017
   tests that run the released 4.8.0 wheel's native queries against an upgraded namespace pass. A 4.8.0 client then
-  reads 4.9.0's marked values by their type and unmarked values as before (FR-026, FR-017).
+  reads unmarked values as before. Exec answers a marked value with its marked text, and the 4.8.0 client decodes
+  that text by its own rules, so it reads a 4.9.0 string `'true'` as a boolean, as 4.8.0 reads any `'true'`
+  (FR-026, FR-017).
+- Q: How much must 4.9.0 protect an older IVG pointed at an upgraded namespace? → A: Little; IVG has few users
+  (Tom). An older IVG on an upgraded namespace is unsupported, and the UPGRADE notes say so; this replaces the
+  2026-12-06 answer that the older IVG still works. The upgrade itself must keep every existing value's reading and
+  be reasonably fast (SC-006), and existing ledger chains still verify (SC-007), because both are the namespace's
+  data (FR-017, FR-026).
+- Q: With in-place changes allowed, are temporal edge attributes (`^KG("edgeprop")`) typed in 4.9.0? → A: Yes;
+  `Graph.KG.TemporalIndex` types them in place (FR-002). This replaces the 2026-12-08 answer that deferred them.
 
 ## Background
 
@@ -215,8 +220,8 @@ the dry run and prove it read-only by a before/after snapshot.
    finishes the remaining steps and repeats none; reads during and after the interruption answer as 4.8.0 read them.
 4. **Given** an upgraded namespace, **When** `status()` runs, **Then** it reports typed storage on, the typed classes
    deployed, and the number of type markers per graph.
-5. **Given** an upgraded namespace and IVG 4.8.0, **When** 4.8.0 reads it, **Then** it reads and writes as it did before the upgrade, and a value it writes reads in 4.9.0 as unmarked
-   until 4.9.0 marks it (FR-017).
+5. **Given** a namespace upgraded from 4.8.0, **When** 4.9.0 reads a value written before the upgrade, **Then** it
+   reads as 4.8.0 read it (FR-017).
 
 ---
 
@@ -270,7 +275,8 @@ value and its kind with the Python answer.
   `create_node`, `create_edge` (all `on_exists` modes), `bulk_create_nodes`, `bulk_create_edges`, `store_node`,
   `BulkLoader` (`load_nodes`, `load_edges`, `bulk_ingest_edges` and the server-side loader), the NDJSON import,
   snapshot restore, Cypher `CREATE`, `SET` (`=`, `+=`, map replace), `MERGE` and its `ON CREATE` / `ON MATCH` sets,
-  the ledger's apply and its `post_commit_properties`, reification properties, and the ObjectScript writers in `Graph.KG.*` (`PropWrite`, including `SetVal`'s direct
+  the ledger's apply and its `post_commit_properties`, reification properties, temporal edge attributes
+  (`^KG("edgeprop")`), and the ObjectScript writers in `Graph.KG.*` (`PropWrite`, including `SetVal`'s direct
   global write, `LedgerApply`, the bulk classes).
 - **FR-003**: A write MUST happen when only the type changes (same text, other type), on every writer.
 - **FR-004**: Relationship property values MUST keep their type through Cypher writes: a number is stored as a
@@ -318,21 +324,14 @@ value and its kind with the Python answer.
   (FR-026), and the number of type markers, per graph.
 - **FR-016**: `verify()` MUST report a value whose marker contradicts the stored value (a marker saying number over
   text that is no number, a list marker over text that is no JSON list), as a drift kind with a repair.
-- **FR-017**: An older IVG (4.8.0 or earlier) MUST keep working on an upgraded namespace: it reads and writes with its
-  own rules and gets the answers it gave before the upgrade. So the stored value keeps the bytes 4.8.0 writes and
-  reads, and the type is held beside it, where an older IVG, a plain SQL caller, `val_key`, `idx_props_key_val` and
-  the iFind index do not see it. A value an older IVG writes or rewrites MUST read in 4.9.0 as unmarked (FR-014),
-  never with the marker of the value it replaced, and so it reads as 4.8.0 meant it. The one exception is a write
-  that runs no statement and so changes nothing in storage: the 4.8.0 ledger's skip of an identical text, and
-  `bulk_create_nodes`' merge over an existing value. Such a value keeps its 4.9.0 type, and the docs say so.
+- **FR-017**: The upgrade MUST keep every existing value's reading: a value written before it reads in 4.9.0 as it
+  read before, until something retypes it (FR-012, FR-014). An older IVG (4.8.0 or earlier) pointed at an upgraded
+  namespace is unsupported; the UPGRADE notes say so, and no test holds 4.9.0 to its answers.
 
-- **FR-026**: Typed behaviour MUST live behind new SQL function, procedure and method names. Every existing name keeps
-  4.8.0's behaviour, because a 4.8.0 `initialize_schema()` puts 4.8.0's bodies back under the shared names. Before a
-  typed write, 4.9.0 MUST check that its own classes are deployed, and redeploy them or refuse with an error naming
-  the cause. Two classes are exempt: `Graph.KG.Cypher.Exec` and `Graph.KG.Cypher.Gen` read values typed in place,
-  with their method signatures unchanged, as long as the FR-017 tests that run the released 4.8.0 wheel's native
-  queries against an upgraded namespace pass. The deploy fingerprint covers both, so a 4.8.0 redeploy over them makes
-  4.9.0 refuse or redeploy as for any other class.
+- **FR-026**: Typed behaviour MAY change an existing SQL function, procedure or method in place where that is
+  simpler than a new name. Before a typed write and when an engine connects to a typed namespace, 4.9.0 MUST check
+  that its own classes are deployed (a 4.8.0 `initialize_schema()` puts 4.8.0's bodies back), and redeploy them or
+  refuse with an error naming the cause.
 
 #### Ledger
 
@@ -415,6 +414,4 @@ value and its kind with the Python answer.
 - The refusal of `SET r.total = r.a * r.b` (and `-`, `/`) on a relationship (line 203): the translator refuses the
   shape whatever the types are.
 - Temporal values (date, time, duration) as stored property types; they stay ISO strings as today.
-- Typed temporal edge attributes (`^KG("edgeprop")`): they keep 4.8.0's typing in 4.9.0 (Clarifications
-  2026-12-08).
 - Changing `Graph_KG.nodes`, `rdf_labels` or the embedding tables.

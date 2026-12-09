@@ -15,6 +15,7 @@ import json
 import logging
 import re
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 
@@ -136,9 +137,10 @@ def test_a_commits_failed_table_stats_is_a_warning(caplog):
     led = GraphLedger.__new__(GraphLedger)
     cs = Changeset(actor="user:t", actor_type="user", message="m")
     cs.create_node("a", ["L"], {})
+    untyped = SimpleNamespace(get=lambda *subs: "")  # typed storage off: the 4.8.0 entry
     with patch.object(GraphLedger, "_call", return_value=json.dumps(answer)) as call, patch.object(
         GraphLedger, "_schema", return_value="Graph_KG"
-    ), caplog.at_level(logging.INFO, logger=LOGGER):
+    ), patch.object(GraphLedger, "_iris", return_value=untyped), caplog.at_level(logging.INFO, logger=LOGGER):
         wire = led._send_changeset(cs)
     assert call.call_args.args[0] == "Commit"
     assert wire.ok and wire.revision_id == "r1"

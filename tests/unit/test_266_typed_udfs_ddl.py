@@ -11,7 +11,7 @@ from iris_vector_graph.schema import GraphSchema
 NEW = ("CY_TYPED_T", "CY_PKIND_T", "CY_PROPS_MAP_T", "CY_RPROP_T", "CY_RPJSON_T", "CY_RPROPS_MAP_T", "CY_SORT_T", "CY_JCMP_T", "Prop_SetT",
        "CY_QSET_T", "CY_TYPED_ID", "CY_SORT_ID", "CY_STAGE_PROP_T", "CY_STAGE_QUAL_T", "CY_SET_PROP_T", "CY_SET_QUAL_T",
        "CY_VLP_PATHS_T", "CY_VLP_CHAIN_T", "CY_QMERGE_T", "CY_QCOPY_T",
-       "CY_JLEAF_T", "CY_MARK_PROP_T")
+       "CY_JLEAF_T", "CY_MARK_PROP_T", "CY_TYPED_AT", "CY_RPROP_AT")
 
 
 def _functions():
@@ -129,3 +129,13 @@ def test_row_readers_key_their_layout_by_the_schemas_table(name):
     src = legacy._code(read_class_sources(packaged_class_dir())["Graph.KG.Cypher.TypedProps"])
     assert src.count('^||IVG.TypedRead("L", $Namespace, pTable)') == 3  # RowLayout's $Data and Set, Row's $Get
     assert "PropWrite).Layout" not in src and "%Dictionary.CompiledClass" not in src
+
+
+@pytest.mark.parametrize("name", ["CY_TYPED_AT", "CY_RPROP_AT"])
+def test_the_as_of_readers_read_only_their_arguments(name):
+    """Spec 266 T055: an as-of read passes each scratch row's markers to CY_TYPED_AT / CY_RPROP_AT as arguments, so
+    they read no global (the live markers are not the revision's) and check no table (the scratch rows are the
+    reader's own)."""
+    ddl = _functions()[name][0]
+    body = ddl[ddl.index("{"):]
+    assert "^" not in body and "RequireSelect" not in body and "%IVGTyped" not in body

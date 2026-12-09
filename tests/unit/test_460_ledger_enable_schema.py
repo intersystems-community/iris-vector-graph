@@ -20,6 +20,15 @@ class _Engine:
         # not an IRIS connection: enable()'s caller-transaction check (4.7.0) finds none
         self.conn = None
 
+    def _iris_obj(self):
+        """A namespace without typed storage (spec 266): enable() goes to Graph.KG.Ledger."""
+
+        class _Native:
+            def get(self, name, *subs):
+                return ""
+
+        return _Native()
+
 
 def _enable_args(schema):
     calls = []

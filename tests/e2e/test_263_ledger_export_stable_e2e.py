@@ -28,15 +28,18 @@ from tests.e2e.gate import SCRATCH_PREFIXES
 
 pytestmark = [pytest.mark.e2e, *ns463.requires_namespace]
 
+#: Spec 266: the qualifiers "2020" and "2" are strings that spell numbers, so they are recorded typed and the file is
+#: export version 3, holding each as {"type":"string","value":...} (contracts/ledger-format.md; repinned by Tom
+#: 2026-12-09). The node values are strings 4.8.0 reads as strings, so they stay plain.
 EXPECTED_LINES = [
-    '{"format":"ivg-ledger-export","type":"header","version":1}',
+    '{"format":"ivg-ledger-export","type":"header","version":3}',
     '{"id":"N4","labels":["Org"],"props":{"name":"Acme"},"type":"node"}',
     '{"id":"n1","labels":["Employee","Person"],"props":{"name":"Zoë","role":"lead"},"type":"node"}',
     '{"id":"n2","labels":["Person"],"props":{"name":"Bob"},"type":"node"}',
     '{"id":"n3","labels":[],"props":{},"type":"node"}',
-    '{"graph":null,"o":"n2","p":"KNOWS","quals":{"since":"2020"},"s":"n1","type":"rel"}',
+    '{"graph":null,"o":"n2","p":"KNOWS","quals":{"since":{"type":"string","value":"2020"}},"s":"n1","type":"rel"}',
     '{"graph":"gX","o":"n2","p":"KNOWS","quals":{},"s":"n1","type":"rel"}',
-    '{"graph":null,"o":"n3","p":"KNOWS","quals":{"w":"2"},"s":"n1","type":"rel"}',
+    '{"graph":null,"o":"n3","p":"KNOWS","quals":{"w":{"type":"string","value":"2"}},"s":"n1","type":"rel"}',
     '{"graph":null,"o":"N4","p":"WORKS_AT","quals":{},"s":"n2","type":"rel"}',
 ]
 EXPECTED = ("\n".join(EXPECTED_LINES) + "\n").encode("utf-8")
@@ -230,7 +233,9 @@ def test_export_then_import_into_a_fresh_graph_then_export_again_is_the_same_fil
     eng2 = _fresh(conn2, ns2)
     result = eng2.import_graph_ndjson(str(tmp_path / "first.ndjson"))
     assert result == {"nodes": 4, "edges": 4, "temporal_edges": 0, "skipped": 0}
-    eng2.ledger.enable()  # the ledger adopts the imported graph
+    # the ledger adopts the imported graph. Spec 266 T055b (repinned 2026-12-09): the file is export version 3, whose
+    # typed strings import as strings, and the genesis records each value's kind, so the second export is the first
+    eng2.ledger.enable()
     second, summary = export(eng2, tmp_path / "second.ndjson")
     assert (summary.nodes, summary.rels) == (4, 4)
     assert second == first

@@ -236,6 +236,10 @@ GROUPS: Dict[str, Group] = {
     # spec 266 FR-017 for the native executor (test_266_fr017_native_e2e): a namespace the 4.8.0 wheel builds and
     # writes, which this checkout upgrades and writes marked values into; the 4.8.0 wheel's native queries read both.
     "nx266": Group("IVG_NS_IVG470TNX", "266NX", "name"),
+    # spec 266 US4: the ledger's typed writes (its own namespace: the ledger is namespace-wide state), and the chain
+    # the 4.7.2 and 4.8.0 wheels and 4.9.0 commit into a namespace the file makes anew
+    "us4266": Group("IVG_NS_IVG470U4", "266U4", "graph_kg"),
+    "us4266h": Group("IVG_NS_IVG470U4H", "266U4H", "name"),
 }
 #: Namespace variables an E2E module cannot be given per run, and why (tests/unit/test_460_gate_namespace_vars.py).
 SESSION_NAMESPACES: Dict[str, str] = {

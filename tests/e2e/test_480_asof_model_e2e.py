@@ -36,6 +36,9 @@ def _model_history(w, seed=265, revisions=60):
     rng = random.Random(seed)
     led = w.engine.ledger
     led.enable()
+    # the changesets write each weight as its text: 4.8.0 reads a relationship's digit text back as the number, and a
+    # typed namespace as the string it was written as (spec 266 US1: a string stays a string)
+    typed = w.engine._typed_storage
     nodes, rels, out, serial = {}, {}, [], 0
     for _ in range(revisions):
         cs = Changeset(actor="user:ada", actor_type="human")
@@ -58,7 +61,7 @@ def _model_history(w, seed=265, revisions=60):
                 if (a, b) not in rels and a != b:
                     wv = rng.randint(1, 5)
                     cs.create_relationship(a, "KNOWS", b, {"w": str(wv)})
-                    rels[(a, b)] = wv
+                    rels[(a, b)] = str(wv) if typed else wv
             elif roll < 0.9 and rels:
                 a, b = rng.choice(sorted(rels))
                 cs.delete_relationship((a, "KNOWS", b, None))

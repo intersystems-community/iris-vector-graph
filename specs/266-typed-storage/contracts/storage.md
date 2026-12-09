@@ -128,7 +128,9 @@ function in the "twin" column is applied to a stored property or qualifier leaf.
 ekey, overrides)`, `GetQual(...)`, `KillQual(...)`, `CheckDeployed()` (raises `<IVG typed classes not deployed>`),
 `Stage(...)` / `Flush()` for typed UPDATEs. `Graph.KG.TypedPropWrite`: `Prop_SetT`, `SetValT`.
 `Graph.KG.Cypher.TypedProps`: `GetT`, `RowLayout`. `Graph.KG.TypedLedgerApply`: typed twins for `SetProp`, `MergeQuals`,
-`PersistQuals`, `OpCreateRel`, `OpQual`. Twins live in new classes, because a 4.8.0 redeploy replaces the bodies
+`PersistQuals`, `OpCreateRel`, `OpQual`. `Graph.KG.TypedLedgerGenesis`: typed `Capture` and `Adopt`;
+`Graph.KG.TypedLedger`: `CommitInTxn` and `Enable` (contracts/ledger-format.md, "Genesis and adoption"). Twins live in
+new classes, because a 4.8.0 redeploy replaces the bodies
 of existing classes and leaves unknown classes and functions in place. Existing names keep 4.8.0's
 behaviour (FR-026).
 

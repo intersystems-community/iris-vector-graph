@@ -95,11 +95,12 @@ def test_the_docs_state_counts_this_test_reads():
 #: Routines a release after 4.6.0 added, by count: the CHANGELOG's 4.6.0 section states 4.6.0's counts, and the
 #: current docs the current ones. 4.6.4: Txn_Begin, Txn_End and Txn_Undo (Graph.KG.SqlProcs). 4.7.0: Prop_Set, and
 #: the function CY_LIST_KINDS (row 21), a routine setup creates that reads nothing outside the caller's privileges.
-#: 4.9.0 (spec 266): 17 typed routines, the 15 CY_*_T and CY_*_ID functions on the read path (each checks the caller's
+#: 4.9.0 (spec 266): 19 typed routines, the 15 CY_*_T and CY_*_ID functions on the read path (each checks the caller's
 #: privileges before it reads a marker; CY_PJSON_T is US1's, CY_RPJSON_T US2's) and Prop_SetT, which reads the row it
-#: updates; US2's walks CY_VLP_PATHS_T and CY_VLP_CHAIN_T, on the read path the same way; and US1's CY_MARK_PROP_T, the
-#: node writers' value expression.
-ADDED_SINCE_460 = {"projected": 4, "catalog": 28, "routines": 24, "read_path": 23}
+#: updates; US2's walks CY_VLP_PATHS_T and CY_VLP_CHAIN_T, on the read path the same way; US1's CY_MARK_PROP_T, the
+#: node writers' value expression; and US4's CY_TYPED_AT and CY_RPROP_AT, the as-of readers, which read only their
+#: arguments.
+ADDED_SINCE_460 = {"projected": 4, "catalog": 30, "routines": 26, "read_path": 25}
 
 
 @pytest.mark.parametrize("doc, what, number, context", _stated(), ids=lambda v: v if isinstance(v, str) else None)

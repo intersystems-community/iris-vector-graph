@@ -73,6 +73,10 @@ class FakeScratch:
         FakeScratch.log.append("load")
         return 0
 
+    def load_rows(self, rows):
+        FakeScratch.log.append("load")
+        return 0
+
     def clear(self):
         FakeScratch.log.append("clear")
 
@@ -337,3 +341,46 @@ def test_the_marker_is_found_inside_a_list_or_a_map_a_statement_returns(scratch)
     eng = Engine(_state(unreadable=True), FakeStore(rows=[(["x", S.MARKER],), ({"k": S.MARKER},)]))
     res = run(eng, Q, unreadable="marker")
     assert res.rows == [[["x", UNREADABLE]], [{"k": UNREADABLE}]]
+
+
+# --------------------------------------------------------------------------- #
+# spec 266 T055: the scratch rows carry their revision's markers
+# --------------------------------------------------------------------------- #
+
+
+#: what spec 266 added to the IVG Schema and an untyped namespace's as-of SQL must not name
+_NAMES_4_9_0 = ("CY_TYPED_AT", "CY_RPROP_AT", "_T(", "_ID(", "vmark", "qmarks")
+_READS = ("MATCH (n:Person) RETURN n.name AS n_name",
+          "MATCH (a:Person)-[r:KNOWS]->(b) RETURN r.w AS w, properties(a) AS p ORDER BY w")
+
+
+def _typed(engine, on):
+    engine._typed_storage = on
+    return engine
+
+
+@pytest.mark.parametrize("text", _READS)
+@pytest.mark.parametrize("marked", [True, False], ids=["marked", "unmarked"])
+def test_a_typed_namespaces_as_of_read_reads_through_the_marker_readers_whatever_its_rows_carry(scratch, text, marked):
+    """A relationship -0.0 needs no marker (a JSON number), and CY_REL_PROP, 4.8.0's reader, answers it 0.0: on a
+    typed namespace every as-of read goes through CY_TYPED_AT and CY_RPROP_AT, marked rows or not."""
+    from iris_vector_graph.ledger.record_types import typed
+
+    st = GraphState()
+    st.nodes["a"] = NodeState({"Person"}, {"name": typed("true", "string") if marked else "Ann"})
+    eng = _typed(Engine(st, FakeStore(rows=[("Ann",)])), True)
+    run(eng, text)
+    [(sql, _)] = eng._store.sqls
+    assert ("CY_RPROP_AT(" if "r.w" in text else "CY_TYPED_AT(") in sql, sql
+
+
+@pytest.mark.parametrize("text", _READS)
+@pytest.mark.parametrize("typed_attr", [False, None], ids=["untyped", "unknown"])
+def test_an_untyped_namespaces_as_of_read_names_no_4_9_0_function(scratch, text, typed_attr):
+    """An untyped namespace may hold the functions an earlier release deployed: its as-of SQL is 4.8.0's."""
+    eng = Engine(_state(), FakeStore(rows=[("Ann",)]))
+    if typed_attr is not None:
+        _typed(eng, typed_attr)
+    run(eng, text)
+    [(sql, _)] = eng._store.sqls
+    assert not [n for n in _NAMES_4_9_0 if n in sql], sql

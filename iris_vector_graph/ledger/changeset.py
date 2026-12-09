@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 from .errors import ChangesetOperationError, EmptyChangesetError
 from .observation import Observation
+from .record_types import ledger_value, plain
 
 REVISION_ID_SENTINEL = "$REVISION_ID"
 """Placeholder value for post_commit_properties that is substituted with the
@@ -49,20 +50,58 @@ TupleRef = Union[Tuple[str, str, str], Tuple[str, str, str, Optional[str]]]
 RelRefLike = Union[str, TupleRef, OpRef]
 
 
-def _str_value(value: Any, op_index: int, what: str) -> str:
-    if value is None:
+def _typed_value(value: Any, op_index: int, what: str) -> Tuple[str, str]:
+    """(canonical text, kind) of a value an op sends (spec 266, contracts/ledger-format.md)."""
+    try:
+        kind, text = ledger_value(value)
+    except TypeError as exc:
+        raise ChangesetOperationError(op_index, f"{what}: unsupported value type {exc}") from None
+    except ValueError:
         raise ChangesetOperationError(
-            op_index, f"{what}: value may not be null; use a remove operation"
-        )
-    if isinstance(value, str):
-        return value
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if isinstance(value, (int, float)):
-        return str(value)
-    raise ChangesetOperationError(
-        op_index, f"{what}: unsupported value type {type(value).__name__}"
-    )
+            op_index, f"{what}: NaN and infinities cannot be stored inside a list or map"
+        ) from None
+    return text, kind
+
+
+def _typed_map(values: Optional[Dict[str, Any]], op_index: int, what: str) -> Tuple[Dict[str, str], Dict[str, str]]:
+    """({key: text}, {key: kind}) of a property or qualifier map; a None value is no entry."""
+    texts: Dict[str, str] = {}
+    kinds: Dict[str, str] = {}
+    for k, v in (values or {}).items():
+        if v is None:
+            continue
+        texts[str(k)], kinds[str(k)] = _typed_value(v, op_index, f"{what} {k}")
+    return texts, kinds
+
+
+#: The kinds a namespace without typed storage cannot hold: 4.8.0's changeset refused them.
+UNTYPED_REFUSED = ("null", "list", "map")
+
+#: The store each value-carrying op writes, for the fingerprint's plain-string rule: (single-value ops, map ops).
+_NODE_OPS = {"set_prop", "create_node", "upsert_node"}
+_REL_OPS = {"set_qual", "create_rel", "upsert_rel", "replace_quals"}
+
+
+def _fingerprint_op(op: Dict[str, Any]) -> Dict[str, Any]:
+    """`op` as the fingerprint has it: the kind of a string 4.8.0 reads as that string is left out (and an empty
+    ``types``), so an op holding only such strings keeps the fingerprint 4.8.0 gave it."""
+    out = dict(op)
+    if op.get("op") in _NODE_OPS:
+        store = "node"
+    elif op.get("op") in _REL_OPS:
+        store = "rel"
+    else:
+        return out
+    if "type" in out and plain(out["type"], out.get("value", ""), store):
+        del out["type"]
+    if "types" in out:
+        values = out.get("props" if store == "node" else "quals") or {}
+        kept = {k: kind for k, kind in out["types"].items() if not plain(kind, values.get(k, ""), store)}
+        if kept:
+            out["types"] = kept
+        else:
+            del out["types"]
+    return out
 
 
 def _check_reserved(key: str, op_index: int) -> None:
@@ -138,9 +177,7 @@ class Changeset:
         op: Dict[str, Any] = {"op": "create_node", "id": str(node_id)}
         if labels:
             op["labels"] = [str(lbl) for lbl in labels]
-        if properties:
-            op["props"] = self._props(properties, idx)
-        self._add(op)
+        self._add(self._with_props(op, properties, idx))
         return self
 
     def upsert_node(
@@ -153,17 +190,17 @@ class Changeset:
         op: Dict[str, Any] = {"op": "upsert_node", "id": str(node_id)}
         if labels:
             op["labels"] = [str(lbl) for lbl in labels]
-        if properties:
-            op["props"] = self._props(properties, idx)
-        self._add(op)
+        self._add(self._with_props(op, properties, idx))
         return self
 
-    def _props(self, properties: Dict[str, Any], idx: int) -> Dict[str, str]:
-        out: Dict[str, str] = {}
-        for k, v in properties.items():
+    @staticmethod
+    def _with_props(op: Dict[str, Any], properties: Optional[Dict[str, Any]], idx: int) -> Dict[str, Any]:
+        for k in properties or {}:
             _check_reserved(str(k), idx)
-            out[str(k)] = _str_value(v, idx, f"property {k}")
-        return out
+        texts, kinds = _typed_map(properties, idx, "property")
+        if texts:
+            op["props"], op["types"] = texts, kinds
+        return op
 
     def delete_node(self, node_id: str, mode: str = "strict") -> "Changeset":
         if mode not in ("strict", "detach"):
@@ -182,14 +219,8 @@ class Changeset:
     def set_property(self, node_id: str, key: str, value: Any) -> "Changeset":
         idx = self._next_index
         _check_reserved(str(key), idx)
-        self._add(
-            {
-                "op": "set_prop",
-                "id": str(node_id),
-                "key": str(key),
-                "value": _str_value(value, idx, f"property {key}"),
-            }
-        )
+        text, kind = _typed_value(value, idx, f"property {key}")
+        self._add({"op": "set_prop", "id": str(node_id), "key": str(key), "value": text, "type": kind})
         return self
 
     def remove_property(self, node_id: str, key: str) -> "Changeset":
@@ -200,8 +231,15 @@ class Changeset:
 
     # -- relationship operations ---------------------------------------------
 
-    def _quals(self, qualifiers: Optional[Dict[str, Any]], idx: int) -> Dict[str, str]:
-        return {str(k): _str_value(v, idx, f"qualifier {k}") for k, v in (qualifiers or {}).items()}
+    @staticmethod
+    def _with_quals(op: Dict[str, Any], qualifiers: Optional[Dict[str, Any]], idx: int,
+                    always: bool = False) -> Dict[str, Any]:
+        texts, kinds = _typed_map(qualifiers, idx, "qualifier")
+        if texts or always:
+            op["quals"] = texts
+        if texts:
+            op["types"] = kinds
+        return op
 
     def create_relationship(
         self,
@@ -221,9 +259,7 @@ class Changeset:
             "op": "create_rel",
             "tuple": _tuple_wire((source, rel_type, target, graph)),
         }
-        if qualifiers:
-            op["quals"] = self._quals(qualifiers, idx)
-        return OpRef(self._add(op))
+        return OpRef(self._add(self._with_quals(op, qualifiers, idx)))
 
     def upsert_relationship(
         self,
@@ -238,9 +274,7 @@ class Changeset:
             "op": "upsert_rel",
             "tuple": _tuple_wire((source, rel_type, target, graph)),
         }
-        if qualifiers:
-            op["quals"] = self._quals(qualifiers, idx)
-        return OpRef(self._add(op))
+        return OpRef(self._add(self._with_quals(op, qualifiers, idx)))
 
     def delete_relationship(
         self, ref: Optional[RelRefLike] = None, *, stmt_id: Optional[str] = None
@@ -259,14 +293,8 @@ class Changeset:
         idx = self._next_index
         if not key:
             raise ValueError("qualifier key is required")
-        self._add(
-            {
-                "op": "set_qual",
-                "ref": _rel_ref(ref, stmt_id),
-                "key": str(key),
-                "value": _str_value(value, idx, f"qualifier {key}"),
-            }
-        )
+        text, kind = _typed_value(value, idx, f"qualifier {key}")
+        self._add({"op": "set_qual", "ref": _rel_ref(ref, stmt_id), "key": str(key), "value": text, "type": kind})
         return self
 
     def replace_qualifiers(
@@ -277,13 +305,8 @@ class Changeset:
         qualifiers: Optional[Dict[str, Any]] = None,
     ) -> "Changeset":
         idx = self._next_index
-        self._add(
-            {
-                "op": "replace_quals",
-                "ref": _rel_ref(ref, stmt_id),
-                "quals": self._quals(qualifiers or {}, idx),
-            }
-        )
+        op = {"op": "replace_quals", "ref": _rel_ref(ref, stmt_id)}
+        self._add(self._with_quals(op, qualifiers, idx, always=True))
         return self
 
     def remove_qualifier(
@@ -434,6 +457,20 @@ class Changeset:
     def canonical_json(self) -> str:
         return canonical_dumps(self.to_wire())
 
+    def untyped_json(self) -> Tuple[Optional[str], Optional[Tuple[int, str]]]:
+        """The changeset as a 4.8.0 client sends it, for a namespace without typed storage (spec 266): no ``type`` or
+        ``types``, each value its text. ``(None, (op_index, reason))`` when an op holds a value 4.8.0 could not send
+        (a null, a list or a map), which such a namespace has no way to store."""
+        wire = self.to_wire()
+        for idx, op in enumerate(wire["ops"]):
+            kinds = [op.pop("type")] if "type" in op else []
+            kinds += list((op.pop("types", None) or {}).values())
+            bad = next((k for k in kinds if k in UNTYPED_REFUSED), None)
+            if bad is not None:
+                return None, (idx, f"a {bad} value needs typed storage, which this namespace does not have yet: "
+                                   "initialize_schema() deploys this release's classes and turns it on")
+        return canonical_dumps(wire), None
+
     def fingerprint(self) -> str:
         """SHA-256 hex digest used for idempotency matching.
 
@@ -452,7 +489,7 @@ class Changeset:
         scope = {
             "actor": self.actor,
             "actor_type": self.actor_type,
-            "ops": [dict(op) for op in self.ops],
+            "ops": [_fingerprint_op(op) for op in self.ops],
         }
         return hashlib.sha256(canonical_dumps(scope).encode("utf-8")).hexdigest()
 

@@ -13,7 +13,10 @@
     "Graph.KG.TypedNodeWrite.1": "spec 266 T026: the engine's typed node loaders call it; their tests (test_266_us1_node_writers_e2e.py, test_266_us1_fhir_writer_e2e.py) run against a live namespace",
     "Graph.KG.TypedPropWrite.1": "spec 266 T015: the typed writers' SQL functions call it; their tests run against a live namespace",
     "Graph.KG.Cypher.TypedProps.1": "spec 266 T015: the typed readers' SQL functions call it; their tests run against a live namespace",
-    "Graph.KG.TypedLedgerApply.1": "spec 266 skeleton: each method answers not implemented until T054",
+    "Graph.KG.TypedLedgerApply.1": "spec 266 T054: the typed ledger commit calls it; its tests run against a live namespace (tests/e2e/test_266_us4_*)",
+    "Graph.KG.TypedLedger.1": "spec 266 T054: the typed ledger commit entry; its tests run against a live namespace (tests/e2e/test_266_us4_*)",
+    "Graph.KG.TypedLedgerRedact.1": "spec 266: the typed namespace's redaction; its test runs against a live namespace (tests/e2e/test_266_us4_redact_e2e.py)",
+    "Graph.KG.TypedLedgerGenesis.1": "spec 266 T055b: the typed namespace's genesis and adoption; its tests run against a live namespace (tests/e2e/test_266_us4_genesis_e2e.py)",
     "Graph.KG.Cypher.TypedCmp.1": "spec 266 US3: CY_JCMP_T and the native executor's typed plans call it; its test (test_266_typed_cmp_e2e.py, every kind pair) runs against a live namespace"
   },
   "expected_routines": [
@@ -90,7 +93,10 @@
     "Graph.KG.TraversalKHop.1",
     "Graph.KG.TraversalPaths.1",
     "Graph.KG.Txn.1",
+    "Graph.KG.TypedLedger.1",
     "Graph.KG.TypedLedgerApply.1",
+    "Graph.KG.TypedLedgerGenesis.1",
+    "Graph.KG.TypedLedgerRedact.1",
     "Graph.KG.TypedNodeWrite.1",
     "Graph.KG.TypedPropWrite.1",
     "Graph.KG.TypedStore.1",
