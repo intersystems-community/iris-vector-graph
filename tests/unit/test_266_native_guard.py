@@ -65,3 +65,11 @@ def test_one_definition_of_the_float_guard_once_the_ledger_branch_is_in():
         return
     for var in ("tVal", "tv", "v"):
         assert shared(var) == FLOAT_GUARD(var)
+
+
+def test_gens_grouped_key_reads_a_stored_empty_string_as_empty_string():
+    """The data slot holds a stored '' as $Char(0); Props.Get answers it as '', so the compiled grouped key maps it
+    before the guard, or '' groups under $Char(0) on the compiled plan and under '' on the interpreted one (FR-017)."""
+    text = GEN.read_text()
+    mapped = 'tf = 1 Set:tv=$Char(0) tv = """" Set:(' + _guard("tv").replace('"', '""') + ") tv = ..Typed("
+    assert text.count(mapped) == 1
