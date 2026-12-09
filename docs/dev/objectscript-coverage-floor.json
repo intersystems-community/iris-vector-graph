@@ -14,6 +14,7 @@
     "Graph.KG.TypedPropWrite.1": "spec 266 T015: the typed writers' SQL functions call it; their tests run against a live namespace",
     "Graph.KG.Cypher.TypedProps.1": "spec 266 T015: the typed readers' SQL functions call it; their tests run against a live namespace",
     "Graph.KG.TypedLedgerApply.1": "spec 266 T054: the typed ledger commit calls it; its tests run against a live namespace (tests/e2e/test_266_us4_*)",
+    "Graph.KG.TypedAdmin.1": "spec 266 US5: status counts, verify_graph's marker drift and prune_type_markers; its tests run against a live namespace (tests/e2e/test_266_us5_*)",
     "Graph.KG.TypedLedger.1": "spec 266 T054: the typed ledger commit entry; its tests run against a live namespace (tests/e2e/test_266_us4_*)",
     "Graph.KG.TypedLedgerRedact.1": "spec 266: the typed namespace's redaction; its test runs against a live namespace (tests/e2e/test_266_us4_redact_e2e.py)",
     "Graph.KG.TypedLedgerGenesis.1": "spec 266 T055b: the typed namespace's genesis and adoption; its tests run against a live namespace (tests/e2e/test_266_us4_genesis_e2e.py)"
@@ -91,6 +92,7 @@
     "Graph.KG.TraversalKHop.1",
     "Graph.KG.TraversalPaths.1",
     "Graph.KG.Txn.1",
+    "Graph.KG.TypedAdmin.1",
     "Graph.KG.TypedLedger.1",
     "Graph.KG.TypedLedgerApply.1",
     "Graph.KG.TypedLedgerGenesis.1",

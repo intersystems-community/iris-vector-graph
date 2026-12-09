@@ -2546,7 +2546,8 @@ class SchemaMixin:
     def _plan_setup(self, conn, iris_obj, auto_deploy_objectscript: bool) -> dict:
         """What a run would create or build, under the keys the run replies them in (4.6.0 R050, expert walkthrough
         W4): ``tables_created``, ``routines``, ``objectscript_compiled`` and ``objectscript_skipped``,
-        ``adjacency_index`` and ``kg_built``. Read from the catalog, the deploy record and ``Graph.KG.Meta`` only.
+        ``adjacency_index``, ``kg_built`` and ``typed_storage`` (spec 266: the step's ``"present"`` or
+        ``"would install"``). Read from the catalog, the deploy record and ``Graph.KG.Meta`` only.
         ``conn`` is the connection rewritten for the IVG Schema; without the Native API (``iris_obj`` None) the
         classes and ^KG are not asked, and every routine counts as created, as a run would create it."""
         from iris_vector_graph._engine.class_deploy import SENTINEL_CLASS, class_exists, plan_packaged_classes
@@ -2565,6 +2566,7 @@ class SchemaMixin:
             compiled_after = bool(classes and (classes.unchanged or SENTINEL_CLASS in classes.compiled)) or (
                 iris_obj is not None and class_exists(iris_obj, SENTINEL_CLASS))
             adjacency = self._plan_adjacency_index(cursor, present, compiled_after)
+            typed_storage = self._plan_typed_storage(cursor, iris_obj, bool(classes and classes.compiled))
             kg_built = False
             if compiled_after and "rdf_edges" in present:
                 marked = class_exists(iris_obj, "Graph.KG.Meta") and _iris_true(
@@ -2580,6 +2582,7 @@ class SchemaMixin:
             "objectscript_skipped": dict(classes.skipped) if classes else {},
             "adjacency_index": adjacency,
             "kg_built": kg_built,
+            "typed_storage": typed_storage,
         }
 
     def _plan_routines(self, cursor, iris_obj) -> Dict[str, Any]:
@@ -2605,9 +2608,10 @@ class SchemaMixin:
         the classes just deployed (``Graph.KG.TypedStore.MarkTyped``: ``^IVG.Typed("on")`` and the deploy's
         fingerprint). Run after the deploy, which compiles ``TypedStore``; idempotent.
 
-        ``{"on": True, "triggers": {...}}`` once both are done. Without all four triggers typed storage stays off (a
-        typed write then refuses, ``ivg_typed_classes_not_deployed``), and setup says why in a warning and goes on, as
-        it does for item 11's trigger. The cursor is a ``SchemaCursor`` on a non-default IVG Schema.
+        ``{"on": True, "triggers": {...}, "step": "installed" | "present"}`` once both are done ("present": typed
+        storage was already on for these classes with every trigger declared, so the run changed nothing). Without all
+        four triggers typed storage stays off (a typed write then refuses, ``ivg_typed_classes_not_deployed``), and
+        setup says why in a warning and goes on, as it does for item 11's trigger. The cursor is a ``SchemaCursor`` on a non-default IVG Schema.
 
         The class is called once first: a class that failed to compile is still in the class dictionary, and a trigger
         calling it would fail every UPDATE and DELETE of both tables."""
@@ -2620,7 +2624,7 @@ class SchemaMixin:
         if not runs:
             logger.warning("Graph.KG.TypedStore does not run (%s); spec 266's marker triggers are not declared and "
                            "typed storage stays off", _one_line(why, 300))
-            return {"on": False, "skipped": "Graph.KG.TypedStore does not run", "error": why}
+            return {"on": False, "skipped": "Graph.KG.TypedStore does not run", "error": why, "step": "not installed"}
         try:
             triggers = GraphSchema.ensure_typed_triggers(cursor)
         except Exception as exc:  # noqa: BLE001 - said; typed storage stays off and typed writes refuse
@@ -2628,14 +2632,17 @@ class SchemaMixin:
                 "spec 266's marker triggers on rdf_props/rdf_edges not declared (%s); typed storage stays off and a "
                 "typed write raises ivg_typed_classes_not_deployed until initialize_schema() declares them", exc,
             )
-            return {"on": False, "error": str(exc)}
+            return {"on": False, "error": str(exc), "step": "not installed"}
         if not GraphSchema.typed_triggers_declared(triggers):
             logger.warning("spec 266's marker triggers not declared (%s); typed storage stays off", triggers)
-            return {"on": False, "triggers": triggers}
+            return {"on": False, "triggers": triggers, "step": "not installed"}
         try:
             self.conn.commit()
         except Exception as exc:  # noqa: BLE001 - DDL commits itself; nothing else is open here
             logger.debug("commit after spec 266's trigger DDL: %s", exc)
+        # "present": typed storage was on for these very classes and every trigger was there; else this run turns it on
+        was_on = str(_call_classmethod(self._iris_obj(), "Graph.KG.TypedStore", "Deployed")) == "1"
+        step = "present" if was_on and set(triggers.values()) == {"present"} else "installed"
         try:
             _call_classmethod(self._iris_obj(), "Graph.KG.TypedStore", "MarkTyped")
         except Exception as exc:  # noqa: BLE001 - said; typed storage stays off and a typed write refuses, loudly
@@ -2643,8 +2650,32 @@ class SchemaMixin:
                 "typed storage not turned on (Graph.KG.TypedStore.MarkTyped failed: %s); a typed write raises "
                 "ivg_typed_classes_not_deployed until initialize_schema() turns it on", exc,
             )
-            return {"on": False, "triggers": triggers, "error": str(exc)}
-        return {"on": True, "triggers": triggers}
+            return {"on": False, "triggers": triggers, "error": str(exc), "step": "not installed"}
+        try:
+            # research.md R8: a step that rebuilt rows under new keys (the 3.2.0 rdf_edges rescue, the 4.0.0 re-key)
+            # left their markers at keys no row holds; every run kills those, once the tables have their 4.9.0 shape
+            pruned = int(_call_classmethod(self._iris_obj(), "Graph.KG.TypedAdmin", "PruneOrphans") or 0)
+        except Exception as exc:  # noqa: BLE001 - said; verify_graph() reports what is left as marker_without_row
+            logger.warning("type markers without a row not pruned (Graph.KG.TypedAdmin.PruneOrphans: %s); "
+                           "verify_graph() reports them as marker_without_row", _one_line(str(exc), 300))
+        else:
+            if pruned:
+                logger.info("killed %d type marker(s) whose row a rebuild retired", pruned)
+        return {"on": True, "triggers": triggers, "step": step}
+
+    def _plan_typed_storage(self, cursor, iris_obj, compiles: bool) -> Dict[str, Any]:
+        """The typed-storage step a run would take, for ``initialize_schema(dry_run=True)``, declaring and writing
+        nothing: ``{"on": <now>, "step": "present" | "would install"}``. "present" when typed storage is on for the
+        deployed classes, all four triggers are declared and the run compiles no class (a compile records a new
+        fingerprint, which the step then marks typed)."""
+        from iris_vector_graph._engine.class_deploy import class_exists
+
+        if iris_obj is None or not class_exists(iris_obj, "Graph.KG.TypedStore"):
+            return {"on": False, "step": "would install"}
+        on = str(_call_classmethod(iris_obj, "Graph.KG.TypedStore", "On")) == "1"
+        deployed = str(_call_classmethod(iris_obj, "Graph.KG.TypedStore", "Deployed")) == "1"
+        declared = set(GraphSchema.typed_trigger_status(cursor).values()) == {"present"}
+        return {"on": on, "step": "present" if on and deployed and declared and not compiles else "would install"}
 
     def _plan_adjacency_index(self, cursor, present: set, callbacks: bool) -> Dict[str, Any]:
         """``GraphSchema.ensure_adjacency_index``'s reply for a run, declaring nothing. A table the run creates gets
@@ -2936,7 +2967,8 @@ class SchemaMixin:
         # LabelIndex, so on a fresh namespace it skipped the adjacency index. Declare it now; "present"
         # on every later run.
         adjacency_index: Dict[str, Any] = {}
-        typed_storage: Dict[str, Any] = {"on": False, "skipped": "IVG's classes are not deployed"}
+        typed_storage: Dict[str, Any] = {
+            "on": False, "skipped": "IVG's classes are not deployed", "step": "not installed"}
         arno_loaded: Optional[bool] = None
         if self.capabilities.objectscript_deployed:
             adjacency_index = GraphSchema.ensure_adjacency_index(cursor)

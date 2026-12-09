@@ -31,6 +31,7 @@ from iris_vector_graph._engine.schema import SchemaMixin
 from iris_vector_graph._engine.shacl import ShaclMixin
 from iris_vector_graph._engine.snapshot import SnapshotMixin
 from iris_vector_graph._engine.temporal import TemporalMixin
+from iris_vector_graph._engine.typed_admin import TypedAdminMixin
 from iris_vector_graph._engine.vector import VectorMixin
 from iris_vector_graph._validate import (
     BM25BuildInput,
@@ -261,6 +262,7 @@ class IRISGraphEngine(
     FhirGraphMixin,
     FhirMixin,
     AdminMixin,
+    TypedAdminMixin,
     EmbeddingsMixin,
     SchemaMixin,
     NodesEdgesMixin,

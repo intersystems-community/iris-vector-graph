@@ -58,6 +58,8 @@ IN_PLACE_266 = {
     "method:Graph.KG.TemporalIndex.PurgeRawBefore": "T037: a purged temporal edge takes its attribute markers",
     "method:Graph.KG.TemporalIndex.GetEdgeAttrs": "T037: answers each attribute as the kind it was written as",
     "method:Graph.KG.TemporalWindow.Row": "T037: answers each attribute as the kind it was written as",
+    "method:Graph.KG.GraphVerify.VerifyGraph": "US5 (FR-016): verify_graph() reports the type-marker drift kinds",
+    "method:Graph.KG.GraphVerify.Checked": "US5 (FR-016): verify_graph() checks the two marker globals",
 }
 
 
@@ -101,6 +103,12 @@ def test_every_480_name_keeps_its_body():
         "FR-026: these 4.8.0 names changed; put typed behaviour behind a new name (a 4.8.0 initialize_schema() "
         f"puts the 4.8.0 body back): {changed}"
     )
+
+
+def test_each_name_changed_in_place_is_a_480_name_that_changed():
+    for name in IN_PLACE_266:
+        assert name in AT_480, name
+        assert CURRENT.get(name) not in (None, BEFORE_266.get(name, AT_480[name])), f"{name} no longer differs"
 
 
 def test_release_490_changes_before_266_are_listed_with_their_text():

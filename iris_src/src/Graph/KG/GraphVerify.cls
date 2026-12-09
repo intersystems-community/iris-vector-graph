@@ -27,7 +27,8 @@
 /// and it does not re-derive the graph key — Graph.KG.GraphKey owns that
 /// (ADR-0003). Stores it cannot check are reported, not skipped: "unscoped" for
 /// those with no graph column at all, "unverified" for graph-scoped stores this
-/// oracle does not yet compare.
+/// oracle does not yet compare. Spec 266 adds the type markers' drift (Graph.KG.TypedAdmin.Drift):
+/// marker_contradicts_value, marker_without_row and classes_not_typed.
 Class Graph.KG.GraphVerify Extends %RegisteredObject
 {
 
@@ -172,6 +173,9 @@ ClassMethod VerifyGraph(pGraph As %String = "") As %String
 	Set tSC = ..Note(tDrift, "^KG(""in"")", "missing", tInMissing, "rows with no ^KG(""in"") entry, so inbound traversal cannot see them")
 	Set tSC = ..Note(tDrift, "^KG(""degc"")", "count", tCacheWrong, "current degree-cache entries that disagree with a recount of the out entries")
 	Set tSC = ..Note(tDrift, "Graph_KG.rdf_edges", "duplicate", tDuplicates, "triples held by two or more rows in a graph that is not a multigraph; delete the extra rows (each delete keeps the triple while another row holds it), or turn multigraph mode on when their ekeys differ and then rebuild_kg()")
+	// spec 266: the type markers of this graph's values, held against their rows, and whether typed storage is on
+	// for the deployed classes (data-model.md "Validation")
+	Set tSC = ##class(Graph.KG.TypedAdmin).Drift(tDrift, pGraph)
 
 	Set tReport = {}
 	Set tReport.graph = pGraph
@@ -207,6 +211,8 @@ ClassMethod Checked() As %DynamicArray [ Private ]
 	Do tOut.%Push("^KG(""out"")")
 	Do tOut.%Push("^KG(""in"")")
 	Do tOut.%Push("^KG(""degc"")")
+	Do tOut.%Push("^IVG.PropType")
+	Do tOut.%Push("^IVG.QualType")
 	Quit tOut
 }
 

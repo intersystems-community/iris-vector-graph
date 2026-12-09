@@ -6,8 +6,10 @@
     python scripts/fixtures/build_release_namespace.py v4.5.1 IVG262UPG --keep     (upgrade in place: no wipe, no seed)
 
 `run_ledger_commits(tag, ns, schema_prefix)` then enables the ledger and commits two changesets through that release's
-own engine, for an upgrade test that needs ledger history (4.6.0 R114). `run_arno_wrappers(tag, ns, schemas)` creates
-that release's Arno SQL functions, which it made on first Arno use and `build` therefore leaves out (4.6.0 R293).
+own engine, for an upgrade test that needs ledger history (4.6.0 R114). `run_values(tag, ns, prefix, values, ...)`
+writes values through that release's own `create_node` and `create_edge` (spec 266 US5). `run_arno_wrappers(tag, ns,
+schemas)` creates that release's Arno SQL functions, which it made on first Arno use and `build` therefore leaves out
+(4.6.0 R293).
 
 An upgrade test is only as good as its starting point, and the only exact source of what a release created is the
 release (TESTING_POLICY: legacy installs are built from frozen DDL or real old releases). So this checks `<tag>` out into
@@ -522,6 +524,73 @@ def run_arno_wrappers(tag: str, ns: str, schemas=("",)) -> dict:
     return parse_result(out.stdout)
 
 
+def _values_child(tag: str, ns: str) -> int:
+    """Runs under the old release: write each value of the JSON payload on stdin through its own `create_node`
+    (property `p` of `<prefix>n_<case>`) and `create_edge` (qualifier `p` of
+    `<prefix>a_<case> -[rel]-> <prefix>b_<case>`), and print what each refused."""
+    import iris
+    import iris_vector_graph
+    from iris_vector_graph.engine import IRISGraphEngine
+
+    here = Path(iris_vector_graph.__file__).resolve()
+    if RELEASES.resolve() not in here.parents:
+        print(f"refusing: iris_vector_graph resolved to {here}, not the {tag} worktree", file=sys.stderr)
+        return 2
+
+    def decode(v):
+        if isinstance(v, list):
+            return [decode(x) for x in v]
+        if isinstance(v, dict):
+            return float(v["$f"]) if "$f" in v else {k: decode(x) for k, x in v["$m"].items()}
+        return v
+
+    payload = json.loads(sys.stdin.read())
+    prefix, label, rel = payload["prefix"], payload["label"], payload["rel"]
+    conn = iris.connect("localhost", PORT, ns, "_SYSTEM", "SYS")
+    engine = IRISGraphEngine(conn, embedding_dimension=EMBEDDING_DIM, namespace=ns)
+    out = {"node": {}, "rel": {}}
+
+    def attempt(store, case, fn):
+        try:
+            answer = fn()
+            out[store][case] = "answered False" if answer is False else None
+        except Exception as exc:  # what the release refused is part of the namespace it left; reported
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            out[store][case] = f"{type(exc).__name__}: {exc}"[:300]
+
+    for case, raw in payload["values"].items():
+        v = decode(raw)
+        attempt("node", case, lambda: engine.create_node(f"{prefix}n_{case}", labels=[label], properties={"p": v}))
+        a, b = f"{prefix}a_{case}", f"{prefix}b_{case}"
+
+        def edge():
+            engine.create_node(a, labels=[label])
+            engine.create_node(b, labels=[label])
+            return engine.create_edge(a, rel, b, qualifiers={"p": v})
+
+        attempt("rel", case, edge)
+    conn.commit()
+    conn.close()
+    emit_result(out)
+    return 0
+
+
+def run_values(tag: str, ns: str, prefix: str, values: dict, label: str, rel: str) -> dict:
+    """Write `values` (``{case: value}``, each in tests/e2e/helpers/legacy_480.encode's JSON form) into `ns` through
+    `tag`'s own `create_node` and `create_edge` (see `_values_child`): ``{"node"|"rel": {case: error or None}}``."""
+    tree = release_worktree(tag)
+    env = dict(os.environ, PYTHONPATH=str(tree))
+    args = [sys.executable, str(Path(__file__).resolve()), tag, ns, "--values"]
+    payload = json.dumps({"prefix": prefix, "label": label, "rel": rel, "values": values})
+    out = subprocess.run(args, env=env, input=payload, capture_output=True, text=True, timeout=1200, cwd=str(tree))
+    if out.returncode != 0:
+        raise RuntimeError(f"{tag} values in {ns} failed ({out.returncode}):\n{out.stderr[-3000:]}")
+    return parse_result(out.stdout)
+
+
 def run_cypher(tag: str, ns: str, query: str, user: str = "_SYSTEM", password: str = "SYS",
                native: bool = False) -> dict:
     """Run `query` through `tag`'s own engine on `ns`, connected as `user`: `{"rows", "sql", "error"}` (rows as text).
@@ -578,9 +647,12 @@ def main() -> int:
     ap.add_argument("--ledger", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--arno", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--legacy-history", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--values", action="store_true", help=argparse.SUPPRESS)
     a = ap.parse_args()
     if a.arno:
         return _arno_child(a.tag, a.namespace)
+    if a.values:
+        return _values_child(a.tag, a.namespace)
     if a.legacy_history:
         return _legacy_history_child(a.tag, a.namespace)
     if a.ledger:
