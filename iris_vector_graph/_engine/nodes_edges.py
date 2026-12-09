@@ -2,7 +2,7 @@ import json
 import logging
 import math
 import warnings
-from typing import Any, Dict, List, NamedTuple, Optional
+from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
 from iris_vector_graph._engine.ledger import ledger_check as _ledger_check
 from iris_vector_graph._validate import (
@@ -22,6 +22,7 @@ from iris_vector_graph.errors import GraphWriteError, IVGError
 from iris_vector_graph.prop_values import decode_typed_text, prop_value, read_node_value
 from iris_vector_graph.routing import graph_scope_predicate
 from iris_vector_graph.schema import GraphSchema, guard_from
+from iris_vector_graph.typed_kinds import REL_FLOAT_WORDS, rel_marked_text, rel_marker, rel_write
 from iris_vector_graph.schema_name import rewrite_schema_text
 from iris_vector_graph.typed_writes import node_mark, val_params, val_sql
 
@@ -181,16 +182,16 @@ def _check_on_exists(writer: str, on_exists: Any) -> None:
 
 def _edge_properties(writer: str, weight: Any, qualifiers: Any) -> Dict[str, Any]:
     """The properties an edge write stores: ``qualifiers`` with ``weight`` (given) over its ``weight`` key, the weight
-    as the text Cypher's CREATE stores (R215). ValueError for qualifiers that are not a dict or a weight that is not a
-    finite number."""
+    as a number (spec 266: a JSON number, as Cypher's CREATE stores one). ValueError for qualifiers that are not a dict
+    or a weight that is not a number."""
     if qualifiers is not None and not isinstance(qualifiers, dict):
         raise ValueError(f"{writer}: qualifiers is a {type(qualifiers).__name__}, not a dict of properties")
     quals = dict(qualifiers or {})
     if weight is not None:
         try:
-            quals["weight"] = _weight_text(weight)
+            quals["weight"] = _weight_value(weight)
         except (TypeError, ValueError) as exc:
-            raise ValueError(f"{writer}: weight {weight!r} is not a finite number") from exc
+            raise ValueError(f"{writer}: weight {weight!r} is not a number") from exc
     return quals
 _CREATE_NODE_KEYS = ("id", "labels", "properties", "graph")
 
@@ -325,21 +326,40 @@ def _server_loader_node(node: Dict[str, Any], typed: bool = False) -> Dict[str, 
     return out
 
 
-def _qualifiers_json(quals: Dict[str, Any], writer: str) -> Optional[str]:
-    """The JSON a relationship's qualifiers are stored as, or None for none. JSON has no NaN or infinity: json.dumps
-    wrote the invalid `NaN`, and IRIS's JSON functions then failed every relationship read that met the row (4.6.0
-    R307), so such a value is refused, as a non-finite weight is."""
-    if not quals:
+def _typed_qualifiers(quals: Optional[Dict[str, Any]], writer: str) -> Tuple[Optional[str], Dict[str, str]]:
+    """The JSON a relationship's qualifiers are stored as (None for none) and the row marker's overrides
+    (spec 266, ``typed_kinds.rel_write``): native JSON leaves, NaN and the infinities as "NAN", "INF", "-INF" with
+    marker F, a string 4.8.0 reads as another kind with marker S. A NaN or an infinity inside a list or map is refused:
+    JSON cannot spell it (json.dumps wrote the invalid `NaN`, and IRIS's JSON functions then failed every relationship
+    read that met the row, 4.6.0 R307), and a marker types a whole leaf."""
+    leaves, marks = rel_write(quals or {})
+    return _leaves_json(leaves, writer), marks
+
+
+def _leaves_json(leaves: Dict[str, Any], writer: str) -> Optional[str]:
+    """``json.dumps`` of a row's leaves (None for none), refusing a NaN or an infinity JSON cannot spell."""
+    if not leaves:
         return None
     try:
-        return json.dumps(quals, allow_nan=False)
+        return json.dumps(leaves, allow_nan=False)
     except ValueError:
-        bad = next((k for k, v in quals.items() if _not_json_finite(v)), None)
+        bad = next((k for k, v in leaves.items() if _not_json_finite(v)), None)
         if bad is None:
             raise  # not a NaN or an infinity (a circular reference, say): json's own message
         raise ValueError(
-            f"{writer}: qualifier `{bad}` holds {quals[bad]!r}, which JSON cannot store: NaN and infinities are refused"
+            f"{writer}: qualifier `{bad}` holds {leaves[bad]!r}, which JSON cannot store: NaN and infinities are "
+            "refused inside a list or map"
         ) from None
+
+
+def _qualifiers_json(quals: Optional[Dict[str, Any]], writer: str) -> Optional[str]:
+    """The stored JSON of ``_typed_qualifiers``, for a check before anything is written."""
+    return _typed_qualifiers(quals, writer)[0]
+
+
+def _may_carry_marker(v: Any) -> bool:
+    """Whether a stored leaf can carry a row-marker override: a string a marker types (S) or a NaN/infinity word (F)."""
+    return isinstance(v, str) and (v in REL_FLOAT_WORDS or rel_marker("string", v) is not None)
 
 
 def _not_json_finite(v: Any) -> bool:
@@ -352,13 +372,13 @@ def _not_json_finite(v: Any) -> bool:
     return False
 
 
-def _weight_text(weight: Any) -> str:
-    """The text ``create_edge(weight=...)`` stores, as a Cypher ``CREATE`` of ``{weight: w}`` stores it (``str``)."""
+def _weight_value(weight: Any) -> Any:
+    """The number ``create_edge(weight=...)`` stores: an int or float as given (a JSON integer or a float with its
+    point, as Cypher's CREATE stores ``{weight: w}``), anything else as ``float()`` reads it; NaN and the
+    infinities as every relationship float (``typed_kinds.rel_write``)."""
     if isinstance(weight, bool) or not isinstance(weight, (int, float)):
         weight = float(weight)
-    if isinstance(weight, float) and not math.isfinite(weight):
-        raise ValueError(f"create_edge: weight {weight!r} is not a finite number")
-    return str(weight)
+    return weight
 
 
 def _adjacency_weight(quals: Dict[str, Any]) -> str:
@@ -1298,13 +1318,17 @@ class NodesEdgesMixin:
             predicate: Relationship type (e.g., "KNOWS", "CALLS").
             target_id: Target node identifier.
             weight: The edge's ``weight`` property, which weighted shortest-path / cost
-                traversals read. Given, it is stored as a Cypher ``CREATE`` stores
-                ``{weight: 1.0}`` (the number's text), so ``r.weight`` reads it back as
-                the same number: 1.0 as 1.0, 1 as 1. Omitted, the edge has no ``weight``
-                property (``r.weight`` is null) and traversals cost it 1.0. Before 4.6.0
-                a weight of 1.0 was not stored, and 2.0 read back as the integer 2.
+                traversals read. Given, it is stored as a JSON number, as a Cypher
+                ``CREATE`` stores ``{weight: 1.0}``, so ``r.weight`` reads it back as the
+                same number: 1.0 as 1.0, 1 as 1 (4.9.0; 4.6.0 to 4.8.0 stored its text).
+                Omitted, the edge has no ``weight`` property (``r.weight`` is null) and
+                traversals cost it 1.0.
             qualifiers: Optional relationship properties; ``weight`` overrides a
-                ``"weight"`` key here.
+                ``"weight"`` key here. Each is stored with its type (spec 266): a
+                number as a JSON number, a string as a string (with the row's type
+                marker where 4.8.0 would read its text as another type), NaN and the
+                infinities as ``"NAN"``/``"INF"``/``"-INF"`` marked as floats. A None
+                value stores no property. A NaN inside a list or map raises ValueError.
             graph: Optional named graph identifier.
             on_exists: What the call does with an edge that is already there (4.9.0).
                 ``"skip"``, the default, leaves it as it is. ``"merge"`` writes
@@ -1346,13 +1370,10 @@ class NodesEdgesMixin:
         EdgeInput(source_id=source_id, predicate=predicate, target_id=target_id)
         _check_on_exists("create_edge", on_exists)
         graph_key = graph_index_key(graph)
-        quals = dict(qualifiers or {})
-        if weight is not None:
-            # The weight lives in the row (FR-015): the adjacency index, a rebuild and Cypher's r.weight read it
-            # there. R215: as Cypher's CREATE stores {weight: 1.0}, the text of the number, which r.weight reads
-            # back with its type; 1.0 used to be left out (r.weight null) and a JSON number 2.0 read back as 2.
-            quals["weight"] = _weight_text(weight)
-        qual_json = _qualifiers_json(quals, "create_edge")
+        # The weight lives in the row (FR-015): the adjacency index, a rebuild and Cypher's r.weight read it there, as
+        # the JSON number Cypher's CREATE stores for {weight: 1.0} (spec 266)
+        quals = _edge_properties("create_edge", weight, qualifiers)
+        qual_json, marks = _typed_qualifiers(quals, "create_edge")
         cursor = self.conn.cursor()
         kg_failed = kg_written = False
         updated = None  # (the edge's properties, adopted) after an on_exists update
@@ -1370,6 +1391,8 @@ class NodesEdgesMixin:
                 [source_id, predicate, target_id, qual_json, gid, source_id, predicate, target_id, gid],
             )
             inserted = cursor.rowcount
+            if inserted:
+                self._set_row_marker(cursor, graph, source_id, predicate, target_id, marks)
             if inserted and not self._adjacency_indexed:
                 # Without the adjacency index (spec 252) ^KG is written here, before the COMMIT, so a failure rolls
                 # the rows back. 4.6.3: it ran after the COMMIT, and a failure (Graph.KG.EdgeScan not compiled on a
@@ -1414,7 +1437,7 @@ class NodesEdgesMixin:
         if updated is not None:
             return updated[1]  # True only for a temporal edge's marked row, which the update adopted
         if not inserted:
-            if self._adopt_temporal_row(source_id, predicate, target_id, graph, qual_json):
+            if self._adopt_temporal_row(source_id, predicate, target_id, graph, qual_json, marks):
                 return True
             logger.debug(f"create_edge duplicate: {source_id}-[{predicate}]->{target_id}")
             return False
@@ -1426,7 +1449,8 @@ class NodesEdgesMixin:
         and in its transaction. Answers ``(the properties written, adopted)``, adopted True when the row was a temporal
         edge's marked row (ADR-0009): its marker goes and it keeps none of its own properties. None when there is no
         such row. Stored qualifier text that is not a JSON object raises ValueError, as set_edge_weight refuses it: a
-        merge over it would drop it without a word."""
+        merge over it would drop it without a word. The row's type marker is set after the update: the written leaves'
+        overrides, and on a merge the kept leaves' own (spec 266)."""
         edges = self._t("rdf_edges")
         cursor.execute(
             f"SELECT %ID, qualifiers FROM {edges} WHERE s = ? AND p = ? AND o_id = ? "
@@ -1450,13 +1474,61 @@ class NodesEdgesMixin:
                 f"on_exists={on_exists!r} wrote nothing"
             )
         adopted = own.get("temporal") is True
-        if adopted or on_exists == "replace":
-            new = dict(quals)
-        else:
-            new = {k: _cypher_json_number(v) for k, v in own.items()}
-            new.update(quals)
-        cursor.execute(f"UPDATE {edges} SET qualifiers = ? WHERE %ID = ?", [_qualifiers_json(new, writer), row_id])
+        new, marks = self._merged_leaves(cursor, row_id, {} if adopted or on_exists == "replace" else own, quals)
+        cursor.execute(f"UPDATE {edges} SET qualifiers = ? WHERE %ID = ?", [_leaves_json(new, writer), row_id])
+        self._set_row_marker(cursor, graph, source_id, predicate, target_id, marks)
         return new, adopted
+
+    def _merged_leaves(self, cursor, row_id, own: Dict[str, Any], quals: Dict[str, Any]):
+        """``(leaves, marks)`` of row ``row_id`` after ``quals`` are written over its leaves ``own`` (parsed from its
+        JSON), in ``own``'s order with new keys after: the written leaves as ``typed_kinds.rel_write`` stores them, the
+        others as they are, each kept leaf with the marker override it had (an unmarked one stays unmarked, so it reads
+        as before the write). A None in ``quals`` removes the leaf."""
+        written, marks = rel_write(quals)
+        kept = {k: _cypher_json_number(v) for k, v in own.items() if k not in quals}
+        merged = {**kept, **written}
+        leaves = {k: merged[k] for k in {**own, **quals} if k in merged}
+        carried = self._row_overrides(cursor, row_id, [k for k, v in kept.items() if _may_carry_marker(v)])
+        return leaves, {**carried, **marks}
+
+    def _row_overrides(self, cursor, row_id, leaves: List[str]) -> Dict[str, str]:
+        """``{leaf: letter}`` of the row marker's overrides for ``leaves`` of row ``row_id``, read through
+        ``CY_RPROP_T`` on the writer's cursor (its transaction's view). Nothing is read for no leaves."""
+        out: Dict[str, str] = {}
+        ekey = "ekey" if self._ekey_guard(cursor) else "''"
+        for leaf in leaves:
+            cursor.execute(
+                f"SELECT {self._ivg_schema}.CY_RPROP_T(qualifiers, graph_id, s, p, o_id, {ekey}, ?) "
+                f"FROM {self._t('rdf_edges')} WHERE %ID = ?",
+                [leaf, row_id],
+            )
+            row = cursor.fetchone()
+            mark = rel_marked_text(row[0] if row else None)
+            if mark:
+                out[leaf] = mark
+        return out
+
+    def _row_ekey(self, cursor, row_id) -> int:
+        """The ekey of row ``row_id`` (0 before spec 234's column)."""
+        if not self._ekey_guard(cursor):
+            return 0
+        cursor.execute(f"SELECT ekey FROM {self._t('rdf_edges')} WHERE %ID = ?", [row_id])
+        row = cursor.fetchone()
+        return int(row[0] or 0) if row else 0
+
+    def _set_row_marker(self, cursor, graph, source_id, predicate, target_id, marks: Dict[str, str], ekey=0) -> None:
+        """Set the type marker of the triple's row at ``ekey`` in ``graph`` to ``marks`` (``{leaf: letter}``), after its
+        INSERT or UPDATE, on the writer's cursor and in its transaction (``CY_SET_QUAL_T``). No statement for no
+        overrides: a new row has no marker, and an UPDATE's trigger has killed the old one."""
+        if not marks:
+            return
+        if not self._ekey_guard(cursor):
+            ekey = ""
+        cursor.execute(
+            f"SELECT {self._ivg_schema}.CY_SET_QUAL_T(?, ?, ?, ?, ?, ?)",
+            [graph or "", source_id, predicate, target_id, str(ekey), json.dumps(marks)],
+        )
+        cursor.fetchone()
 
     def _update_existing_edge_txn(self, source_id, predicate, target_id, graph, quals, on_exists):
         """``_update_existing_edge`` in a transaction of its own (``create_edge`` after losing its insert race to
@@ -1498,12 +1570,15 @@ class NodesEdgesMixin:
             s, p, o = e["source_id"], e["predicate"], e["target_id"]
             gid = e.get("graph", graph) or ""
             quals = _edge_properties("bulk_create_edges", e.get("weight"), e.get("qualifiers"))
-            qual_json = _qualifiers_json(quals, "bulk_create_edges")
+            qual_json, marks = _typed_qualifiers(quals, "bulk_create_edges")
             cursor.execute(insert_sql, [s, p, o, qual_json, gid, s, p, o, gid])
             if cursor.rowcount:
+                self._set_row_marker(cursor, gid, s, p, o, marks)
                 continue
             if on_exists == "skip":
                 cursor.execute(adopt_sql, [qual_json, s, p, o, gid])
+                if cursor.rowcount:
+                    self._set_row_marker(cursor, gid, s, p, o, marks)
             else:
                 self._update_existing_edge(cursor, s, p, o, gid, quals, on_exists, writer="bulk_create_edges")
 
@@ -1525,12 +1600,12 @@ class NodesEdgesMixin:
             self._ekey_guard_cached = cached
         return cached
 
-    def _adopt_temporal_row(self, source_id, predicate, target_id, graph, qual_json) -> bool:
+    def _adopt_temporal_row(self, source_id, predicate, target_id, graph, qual_json, marks=None) -> bool:
         """ADR-0009: an explicit create of a triple whose only row is a temporal edge's marked row adopts it.
 
-        The row's qualifiers become the explicit ones and the marker goes, so no temporal delete can remove the
-        edge afterwards. False when the triple's row is not marked (a true duplicate); a failed read or update
-        raises GraphWriteError (it used to answer False, which create_edge reported as a duplicate).
+        The row's qualifiers become the explicit ones (with their type marker, ``marks``) and the temporal marker
+        goes, so no temporal delete can remove the edge afterwards. False when the triple's row is not marked (a true
+        duplicate); a failed read or update raises GraphWriteError (it used to answer False, which create_edge reported as a duplicate).
         """
         cursor = self.conn.cursor()
         try:
@@ -1549,9 +1624,11 @@ class NodesEdgesMixin:
                 return False
             if not (isinstance(parsed, dict) and parsed.get("temporal") is True):
                 return False
-            # One statement, atomic on its own; inside the caller's transaction it is the caller's (4.6.4: a
+            # The update and its type marker in IVG's transaction, nested in the caller's when it has one (4.6.4: a
             # conn.commit() here committed the caller's work, and conn.rollback() took it back)
-            cursor.execute(f"UPDATE {self._t('rdf_edges')} SET qualifiers = ? WHERE %ID = ?", [qual_json, row_id])
+            with write_txn(self.conn, self._ivg_schema, cursor):
+                cursor.execute(f"UPDATE {self._t('rdf_edges')} SET qualifiers = ? WHERE %ID = ?", [qual_json, row_id])
+                self._set_row_marker(cursor, graph, source_id, predicate, target_id, marks or {})
             return True
         except Exception as e:
             raise GraphWriteError("create_edge", e) from e
@@ -1597,7 +1674,7 @@ class NodesEdgesMixin:
             if not rows:
                 txn.rollback()
                 return False
-            new_weight = _cypher_json_number(float(weight))
+            new_weight = _weight_value(weight)
             for row_id, qual_json in rows:
                 # qualifier text that is not a JSON object is refused, not replaced: `{}` in its place dropped every
                 # other key of the relationship without a word (4.6.0)
@@ -1607,17 +1684,22 @@ class NodesEdgesMixin:
                     raise ValueError(f"the qualifiers of {source} -[{predicate}]-> {target} are not JSON: {exc}") from exc
                 if not isinstance(quals, dict):
                     raise ValueError(f"the qualifiers of {source} -[{predicate}]-> {target} are not a JSON object")
-                quals = {k: _cypher_json_number(v) for k, v in quals.items()}
-                quals["weight"] = new_weight
+                # spec 266: the weight as a JSON number (NaN as "NAN", marked), the other leaves as they are with
+                # the marker overrides they had
+                leaves, marks = self._merged_leaves(cursor, row_id, quals, {"weight": new_weight})
                 cursor.execute(
                     f"UPDATE {self._t('rdf_edges')} SET qualifiers = ? WHERE %ID = ?",
-                    [json.dumps(quals, allow_nan=False), row_id],
+                    [_leaves_json(leaves, "set_edge_weight"), row_id],
                 )
+                if marks:  # a multigraph triple has a row per edge key, each with a marker of its own
+                    ekey = self._row_ekey(cursor, row_id)
+                    self._set_row_marker(cursor, "", source, predicate, target, marks, ekey=ekey)
+                adjacency_weight = leaves["weight"]
             if not self._adjacency_indexed:
                 # before the COMMIT, so a failure keeps the old weight in the rows (4.6.3: a WARNING, and True)
                 kg_failed = True
                 self._iris_obj().classMethodVoid(
-                    "Graph.KG.EdgeScan", "WriteAdjacency", source, predicate, target, str(new_weight)
+                    "Graph.KG.EdgeScan", "WriteAdjacency", source, predicate, target, str(adjacency_weight)
                 )
                 kg_failed = False
             txn.commit()
@@ -2874,7 +2956,7 @@ class NodesEdgesMixin:
         """
         _ledger_check(self, "store_edge")
         graph_id = graph if graph is not None else ""
-        qual_json = _qualifiers_json(qualifiers, "store_edge")
+        qual_json, marks = _typed_qualifiers(qualifiers, "store_edge")
         cursor = self.conn.cursor()
         txn = WriteTxn(self.conn, self._ivg_schema, cursor)
         try:
@@ -2886,6 +2968,7 @@ class NodesEdgesMixin:
                     "VALUES (?, ?, ?, ?, ?)",
                     [source_id, predicate, target_id, qual_json, graph_id],
                 )
+                self._set_row_marker(cursor, graph_id, source_id, predicate, target_id, marks)
             except Exception as e:
                 _swallow_duplicate(
                     self.conn,
