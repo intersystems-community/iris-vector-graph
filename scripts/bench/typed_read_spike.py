@@ -31,7 +31,8 @@ The native executor's typed reads (Graph.KG.Cypher.Exec and Gen, exempt from FR-
 the same data (`--setup` with the same `--seed` and `--nodes`) whose Exec and Gen are 4.8.0's (a checkout with those two
 files from v4.8.0, installed by scripts/dev/make_scratch_namespace.py). The off arm runs the shape's plan in NS, the on
 arm in IVG_NAMESPACE, both through the engine's plan runner (`_run_native_plan`, every page read) with one plan: this
-checkout's, never parallel, in the compiled-walk mode `sync` (Graph.KG.Cypher.Gen) after the warm runs built it.
+checkout's, with "typed": 1 when the on arm's namespace is typed (the plan `_try_native` sends; 4.8.0's Exec ignores
+the key), never parallel, in the compiled-walk mode `sync` (Graph.KG.Cypher.Gen) after the warm runs built it.
 """
 
 from __future__ import annotations
@@ -256,8 +257,8 @@ def _run(cur, sql, params):
 
 
 def native_plan_for(engine, cypher: str) -> dict:
-    """The plan both native arms run: this checkout's planner, the columns its translation names (as
-    `_try_native` adds them), never parallel."""
+    """The plan both native arms run: this checkout's planner, the columns its translation names and, on a typed
+    namespace, "typed": 1 (as `_try_native` adds them), never parallel."""
     from iris_vector_graph.cypher import native_plan
     from iris_vector_graph.cypher.parser import parse_query
 
@@ -266,7 +267,8 @@ def native_plan_for(engine, cypher: str) -> dict:
     if plan is None:
         raise SystemExit(f"no native plan for {cypher}")
     columns = [a for a in engine._native_translation(parsed, {}).select_aliases if not a.startswith("__")]
-    return dict(plan, columns=columns, parallel_min=-1, v=native_plan.PLAN_VERSION)
+    plan = dict(plan, columns=columns, parallel_min=-1, v=native_plan.PLAN_VERSION)
+    return dict(plan, typed=1) if getattr(engine, "_typed_storage", False) else plan
 
 
 def check_native_against(baseline: str, ns: str) -> None:

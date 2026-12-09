@@ -50,3 +50,21 @@ def test_native_against_is_an_option_and_must_name_a_scratch_namespace():
     with pytest.raises(SystemExit):
         spike.check_native_against("IVG470N5", "IVG470N5")
     spike.check_native_against("IVG470N6", "IVG470N5")
+
+
+@pytest.mark.parametrize("typed", [True, False])
+def test_the_shared_plan_is_the_one_the_on_arms_engine_sends(typed):
+    """`_try_native` adds "typed": 1 on a typed namespace, and Exec then compares and sorts by kind (TypedCmp). The
+    gate measures that plan, so it carries the key exactly when the on arm's engine would send it; 4.8.0's Exec, the
+    off arm, ignores the key."""
+    class Translation:
+        select_aliases = ["a"]
+
+    class Engine:
+        _typed_storage = typed
+
+        def _native_translation(self, parsed, params):
+            return Translation()
+
+    plan = spike.native_plan_for(Engine(), "MATCH (n:L) RETURN n.a")
+    assert plan.get("typed") == (1 if typed else None)
