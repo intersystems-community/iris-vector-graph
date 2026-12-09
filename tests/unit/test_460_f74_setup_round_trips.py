@@ -346,8 +346,11 @@ def _fresh_setup(monkeypatch, grants_per_object=0):
 #: fake runs no class it loaded, so the install stops there; on a fresh namespace it goes on to three catalog reads,
 #: four trigger DDL and one more class call (tests/unit/test_266_typed_triggers.py counts its SQL). 578 with spec
 #: 266's 15 typed routines (the CY_*_T and CY_*_ID functions and Prop_SetT), one CREATE OR REPLACE each. 579 with
-#: CY_PJSON_T (spec 266 US1: one node value as JSON with its marker).
-FRESH_SETUP_ROUND_TRIPS = 579
+#: CY_PJSON_T (spec 266 US1: one node value as JSON with its marker). 580 with CY_RPJSON_T (US2: one relationship leaf
+#: as JSON with its marker). 582 with CY_VLP_PATHS_T and CY_VLP_CHAIN_T (US2: the walks, reading each relationship's
+#: properties by its marker). 585 with CY_QMERGE_T, CY_QCOPY_T and CY_JLEAF_T (US2: a typed relationship SET's
+#: marker and copy, and a typed path relationship's leaf in a list).
+FRESH_SETUP_ROUND_TRIPS = 585
 
 
 def test_a_fresh_setup_makes_a_fixed_number_of_round_trips(monkeypatch):

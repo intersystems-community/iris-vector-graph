@@ -155,4 +155,5 @@ def test_every_typed_reader_starts_with_the_block_for_its_table():
                      "CY_TYPED_T": "Graph_KG.rdf_props", "CY_PKIND_T": "Graph_KG.rdf_props",
                      "CY_PJSON_T": "Graph_KG.rdf_props",
                      "CY_PROPS_MAP_T": "Graph_KG.rdf_props", "CY_RPROP_T": "Graph_KG.rdf_edges",
-                     "CY_RPROPS_MAP_T": "Graph_KG.rdf_edges"}
+                     "CY_RPROPS_MAP_T": "Graph_KG.rdf_edges", "CY_RPJSON_T": "Graph_KG.rdf_edges",
+                     "CY_VLP_PATHS_T": "Graph_KG.rdf_edges", "CY_VLP_CHAIN_T": "Graph_KG.rdf_edges"}

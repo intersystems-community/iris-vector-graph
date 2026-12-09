@@ -133,8 +133,9 @@ ClassMethod PKind(pGraph As %RawString, pS As %RawString, pKey As %RawString) As
 }
 
 /// CY_RPROPS_MAP_T: the properties of relationship qualifiers pJ (row pGraph, pS, pP, pO, pEkey) as a JSON map, each
-/// leaf with the kind of its marker; text that is not a JSON object is answered as it is.
-ClassMethod RPropsMap(pJ As %RawString, pGraph As %RawString, pS As %RawString, pP As %RawString, pO As %RawString, pEkey As %RawString) As %RawString
+/// leaf with the kind of its marker; text that is not a JSON object is answered as it is. pJsonOnly: the map is JSON
+/// IRIS parses, so a float leaf marked NaN or an infinity is its stored text ("NAN", "INF", "-INF").
+ClassMethod RPropsMap(pJ As %RawString, pGraph As %RawString, pS As %RawString, pP As %RawString, pO As %RawString, pEkey As %RawString, pJsonOnly As %Boolean = 0) As %RawString
 {
 	Quit:(pJ="")||(pJ=$Char(0)) pJ
 	Set tObj = ""
@@ -152,45 +153,85 @@ ClassMethod RPropsMap(pJ As %RawString, pGraph As %RawString, pS As %RawString, 
 	While tIt.%GetNext(.tK, .tV, .tT) {
 		Set tMT = ""
 		Set:(tT="string")&&(tK'="") tMT = $Get(tMK(tK))
-		Set:(tT="string")&&(tV=$Char(0))&&(tMT="") tV = ""
-		If tMT = "S" {
-			Set tA = ##class(%Library.DynamicArray).%New()
-			Do tA.%Push(tV)
-			Set tJV = $Extract(tA.%ToJSON(), 2, *-1)
-		} ElseIf (tMT = "F") && ((tV = "NAN") || (tV = "INF") || (tV = "-INF")) {
-			Set tJV = $Case(tV, "NAN": "NaN", "INF": "Infinity", : "-Infinity")
-		} ElseIf tT = "number" {
-			Set tJV = tObj.%Get(tK, , "json")
-		} ElseIf tT = "boolean" {
-			Set tJV = $Select(tV: "true", 1: "false")
-		} ElseIf tT = "null" {
-			Set tJV = "null"
-		} ElseIf (tT = "object") || (tT = "array") {
-			Set tJV = tV.%ToJSON()
-		} ElseIf $Length(##class(Graph.KG.funcCYJSONLISTMAP).CYJSONLISTMAP(tV)) > 0 {
-			Set tJV = tV
-		} ElseIf tV = "true" {
-			Set tJV = "true"
-		} ElseIf tV = "false" {
-			Set tJV = "false"
-		} ElseIf $Match(tV, "-{0,1}(0|[1-9][0-9]*)([.][0-9]+){0,1}") {
-			If (tV [ ".") || (tV [ "e") || (tV [ "E") {
-				Set tJV = ##class(Graph.KG.funcCYFLOATTEXT).CYFLOATTEXT(""_(+tV))
-			} Else {
-				Set tA = ##class(%Library.DynamicArray).%New()
-				Do tA.%Push(+tV, "number")
-				Set tJV = $Extract(tA.%ToJSON(), 2, *-1)
-			}
-		} Else {
-			Set tA = ##class(%Library.DynamicArray).%New()
-			Do tA.%Push(tV)
-			Set tJV = $Extract(tA.%ToJSON(), 2, *-1)
-		}
+		Set:pJsonOnly&&(tMT="F") tMT = "S"
+		Set tJV = ..LeafJson(tObj, tK, tV, tT, tMT)
 		Set tA = ##class(%Library.DynamicArray).%New()
 		Do tA.%Push(tK)
 		Set tOut = tOut_tSep_$Extract(tA.%ToJSON(), 2, *-1)_":"_tJV, tSep = ","
 	}
 	Quit "{"_tOut_"}"
+}
+
+/// CY_RPJSON_T: leaf pLeaf of relationship qualifiers pJ (row pGraph, pS, pP, pO, pEkey) as the JSON CY_RPROPS_MAP_T
+/// writes for it; null for a missing or null leaf, or text that is not a JSON object.
+ClassMethod RLeafJson(pJ As %RawString, pGraph As %RawString, pS As %RawString, pP As %RawString, pO As %RawString, pEkey As %RawString, pLeaf As %RawString) As %RawString
+{
+	Quit:(pJ="")||(pJ=$Char(0)) "null"
+	Set tObj = ""
+	Try {
+		Set tObj = ##class(%Library.DynamicObject).%FromJSON(pJ)
+	} Catch tEx {
+		Set tObj = ""
+	}
+	Quit:'$IsObject(tObj) "null"
+	Set tT = tObj.%GetTypeOf(pLeaf)
+	Quit:tT="unassigned" "null"
+	Set tMT = ""
+	If (tT = "string") && (pLeaf '= "") {
+		Set tML = $Get(^IVG.QualType($Select(pGraph = "": $Char(0), 1: pGraph), pS, pP, pO, $Select(pEkey = "": $Char(0), 1: pEkey)))
+		For tI = 1:2:$ListLength(tML) - 1 {
+			If $ListGet(tML, tI) = pLeaf {
+				Set tMT = $ListGet(tML, tI + 1)
+				Quit
+			}
+		}
+	}
+	Quit ..LeafJson(tObj, pLeaf, tObj.%Get(pLeaf), tT, tMT)
+}
+
+/// One relationship of a typed walk (CY_VLP_PATHS_T, CY_VLP_CHAIN_T) as JSON text {"type": pP, "props": ...}, its
+/// properties RPropsMap's map of qualifiers pJ (row pGraph, pS, pP, pO, pEkey) in JSON IRIS parses (a walk's
+/// relationships are read again by JSON_TABLE): a float leaf marked NaN or an infinity is its stored text.
+ClassMethod RelJson(pP As %RawString, pJ As %RawString, pGraph As %RawString, pS As %RawString, pO As %RawString, pEkey As %RawString) As %RawString
+{
+	Set tA = ##class(%Library.DynamicArray).%New()
+	Do tA.%Push(pP _ "")
+	Set tProps = ..RPropsMap(pJ, pGraph, pS, pP, pO, pEkey, 1)
+	Set:(tProps="")||(tProps=$Char(0)) tProps = "{}"
+	Quit "{""type"":"_$Extract(tA.%ToJSON(), 2, *-1)_",""props"":"_tProps_"}"
+}
+
+/// The JSON of leaf pK of pObj (value pV, %GetTypeOf pT) with marker letter pMT ("" none): a marked string its JSON
+/// string, a marked float NaN, Infinity or -Infinity, a JSON number, boolean, null, list or map as it is, and a string
+/// with no marker as 4.8.0 reads it (typed_kinds.rel_reading_480).
+ClassMethod LeafJson(pObj As %DynamicObject, pK As %RawString, pV As %RawString, pT As %String, pMT As %String) As %RawString [ Private ]
+{
+	Set:(pT="string")&&(pV=$Char(0))&&(pMT="") pV = ""
+	If pMT = "S" {
+		Set tA = ##class(%Library.DynamicArray).%New()
+		Do tA.%Push(pV)
+		Quit $Extract(tA.%ToJSON(), 2, *-1)
+	}
+	If (pMT = "F") && ((pV = "NAN") || (pV = "INF") || (pV = "-INF")) {
+		Quit $Case(pV, "NAN": "NaN", "INF": "Infinity", : "-Infinity")
+	}
+	Quit:pT="number" pObj.%Get(pK, , "json")
+	Quit:pT="boolean" $Select(pV: "true", 1: "false")
+	Quit:pT="null" "null"
+	Quit:(pT="object")||(pT="array") pV.%ToJSON()
+	Quit:$Length(##class(Graph.KG.funcCYJSONLISTMAP).CYJSONLISTMAP(pV))>0 pV
+	Quit:(pV="true")||(pV="false") pV
+	If $Match(pV, "-{0,1}(0|[1-9][0-9]*)([.][0-9]+){0,1}") {
+		If (pV [ ".") || (pV [ "e") || (pV [ "E") {
+			Quit ##class(Graph.KG.funcCYFLOATTEXT).CYFLOATTEXT(""_(+pV))
+		}
+		Set tA = ##class(%Library.DynamicArray).%New()
+		Do tA.%Push(+pV, "number")
+		Quit $Extract(tA.%ToJSON(), 2, *-1)
+	}
+	Set tA = ##class(%Library.DynamicArray).%New()
+	Do tA.%Push(pV)
+	Quit $Extract(tA.%ToJSON(), 2, *-1)
 }
 
 /// GetT as JSON {"found": bool, "val": value, "kind": letter} (tests and callers over the Native API).

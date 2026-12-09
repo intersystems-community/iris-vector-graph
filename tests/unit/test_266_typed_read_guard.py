@@ -1,8 +1,8 @@
 """Spec 266 T017: the typed read path in the translator, behind `translator.TYPED_READS`.
 
 On, `RETURN n.p` and `ORDER BY n.p` read the rdf_props row by its %ID (CY_TYPED_ID, CY_SORT_ID), `properties(n)` reads
-through CY_PROPS_MAP_T, and `RETURN r.p` through CY_RPROP_T behind the leaf guard of iris_vector_graph.typed_kinds;
-off, the SQL is 4.8.0's, byte for byte. Filters are not part of T017.
+through CY_PROPS_MAP_T, and `RETURN r.p` through CY_RPROP_T for every row (spec 266 T038: it marks each leaf, and
+CY_REL_PROP, the reader a guard would fall back to, cannot read a JSON number such as 1e300); off, the SQL is 4.8.0's, byte for byte. Filters are not part of T017.
 """
 
 from __future__ import annotations
@@ -59,11 +59,11 @@ def test_filter_is_not_part_of_t017(monkeypatch):
     assert on[on.index("WHERE"):] == off[off.index("WHERE"):]
 
 
-def test_rel_return_reads_behind_the_leaf_guard(monkeypatch):
+def test_rel_return_reads_every_row_typed(monkeypatch):
     sql = _sql(SHAPES["rel"], True, monkeypatch)
-    assert tk.rel_guard_sql("e3.qualifiers", "p") in sql
+    assert tk.rel_guard_sql("e3.qualifiers", "p") not in sql
     assert "Graph_KG.CY_RPROP_T(e3.qualifiers, e3.graph_id, e3.s, e3.p, e3.o_id, e3.ekey, 'p')" in sql
-    assert "ELSE Graph_KG.CY_REL_PROP(e3.qualifiers, '$.p') END" in sql
+    assert "CY_REL_PROP(" not in sql
 
 
 def test_rel_key_without_a_guard_reads_every_row_typed(monkeypatch):

@@ -64,6 +64,55 @@ STALE_EDGE_CLASSES = ("Graph.KG.Edge", "Graph.KG.TestEdge")
 #: blocking ``CREATE VIEW`` as already present.
 RDF_EDGES_COMPAT_VIEW_DDL = "CREATE VIEW SQLUser.rdf_edges AS SELECT * FROM Graph_KG.rdf_edges"  # 4.5.x legacy
 
+_RETYPE_CALL = "##class(Graph.KG.funcCYRETYPEMAP).CYRETYPEMAP("
+_REL_OBJECT = ('Set ro = ##class(%Library.DynamicObject).%New() Do ro.%Set("type", {p} _ ""), ro.%Set("props", '
+               "##class(%Library.DynamicObject).%FromJSON(" + _RETYPE_CALL + "{q}))), ra.%Push(ro)")
+_REL_TEXT = 'Set ra = ra _ $Select(ra = "": "", 1: ",") _ ##class(Graph.KG.Cypher.TypedProps).RelJson({p}, {q}, {g}, {s}, {o}, {k})'
+_REL_LIST = (("ra = ##class(%Library.DynamicArray).%New()", 'ra = ""', 1), ("ra.%ToJSON()", '"[" _ ra _ "]"', 1))
+#: Spec 266 T038: the walks a typed namespace takes, 4.8.0's CY_VLP_PATHS and CY_VLP_CHAIN (FR-026 keeps those
+#: bodies) with each relationship read as CY_RPROPS_MAP_T reads it, by the row's marker, where 4.8.0 reads
+#: CY_RETYPE_MAP. The relationships are JSON text (TypedProps.RelJson): a map may hold a float leaf the marker calls
+#: NaN or Infinity, which %FromJSON refuses. Each edit is (old text, new text, how often the old text occurs).
+_TYPED_WALK_EDITS = {
+    "CY_VLP_PATHS": (
+        ('"SELECT edge_id, s, p, o_id, qualifiers FROM "', '"SELECT edge_id, s, p, o_id, qualifiers, graph_id, ekey FROM "',
+         2),
+        ("rs.%GetData(2), rs.%GetData(4))", "rs.%GetData(2), rs.%GetData(4), rs.%GetData(6), rs.%GetData(7))", 1),
+        (_REL_OBJECT.format(p="$List(a, 3)", q="$List(a, 4)"),
+         _REL_TEXT.format(p="$List(a, 3)", q="$List(a, 4)", g="$List(a, 7)", s="$List(a, 5)", o="$List(a, 6)",
+                          k="$List(a, 8)"), 1),
+        *_REL_LIST,
+    ),
+    "CY_VLP_CHAIN": (
+        ('"SELECT s, p, o_id, qualifiers FROM "', '"SELECT s, p, o_id, qualifiers, graph_id, ekey FROM "', 1),
+        ("es, ep, eo, eq, qv,", "es, ep, eo, eq, eg, ek, qv,", 1),
+        ('qv = "": "{}", 1: qv) }', 'qv = "": "{}", 1: qv), eg(i) = rs.%GetData(5), ek(i) = rs.%GetData(6) }', 1),
+        (_REL_OBJECT.format(p="ep(i)", q="eq(i)"),
+         _REL_TEXT.format(p="ep(i)", q="eq(i)", g="eg(i)", s="es(i)", o="eo(i)", k="ek(i)"), 1),
+        *_REL_LIST,
+    ),
+}
+
+
+def typed_walks(statements: Sequence[str]) -> List[str]:
+    """CY_VLP_PATHS_T and CY_VLP_CHAIN_T, made from the 4.8.0 bodies in `statements` (written for `Graph_KG`) by
+    `_TYPED_WALK_EDITS`, each starting with the SELECT check for rdf_edges its marker reads stand for."""
+    from iris_vector_graph._engine.legacy import typed_select_check
+
+    out = []
+    for name, edits in _TYPED_WALK_EDITS.items():
+        head = f"CREATE OR REPLACE FUNCTION Graph_KG.{name}("
+        (ddl,) = [s for s in statements if head in s]
+        ddl = ddl.replace(head, f"CREATE OR REPLACE FUNCTION Graph_KG.{name}_T(")
+        ddl = ddl.replace("LANGUAGE OBJECTSCRIPT { ",
+                          "LANGUAGE OBJECTSCRIPT { " + typed_select_check("Graph_KG.rdf_edges"), 1)
+        for old, new, count in edits:
+            if ddl.count(old) != count:
+                raise AssertionError(f"{name}: {old!r} occurs {ddl.count(old)} times, not {count}")
+            ddl = ddl.replace(old, new)
+        out.append(ddl)
+    return out
+
 
 class RdfEdgesRescueError(RuntimeError):
     """A class-owned ``rdf_edges`` was emptied but its rows did not all come back.
@@ -2517,16 +2566,26 @@ CREATE OR REPLACE FUNCTION Graph_KG.CY_PROPS_MAP_T(nid VARCHAR(256), tbl VARCHAR
             """
 CREATE OR REPLACE FUNCTION Graph_KG.CY_PJSON_T(v VARCHAR(32000), g VARCHAR(256), s VARCHAR(256), k VARCHAR(256)) RETURNS VARCHAR(32000) LANGUAGE OBJECTSCRIPT { If (("," _ $Roles _ ",") [ ",%All,") = 0 { New zc, zn Set zc = $Get(%IVGTyped("Graph_KG.rdf_props", $Namespace, $Username, $Roles)), zn = $ZHorolog If (zc < zn) || ((zc - zn) > 1) { Do ##class(Graph.KG.SqlPrivilege).RequireSelect("Graph_KG.rdf_props") Set %IVGTyped("Graph_KG.rdf_props", $Namespace, $Username, $Roles) = $ZHorolog + 1 } } New a, m, j If v = "" { Quit "null" } Set m = "" If (v = "true") || (v = "false") || (v = $Char(0)) || ($Extract(v) = "[") || ($Extract(v) = "{") || ($Extract(v) = $Char(1)) { If ($Length(s) > 0) && ($Length(k) > 0) { Set m = $Get(^IVG.PropType($Select(g = "": $Char(0), 1: g), s, k)) } } Set a = ##class(%Library.DynamicArray).%New() If m = "S" { Do a.%Push(v) Quit $Extract(a.%ToJSON(), 2, *-1) } If v = $Char(0) { Quit $Char(34, 34) } Set j = ##class(Graph.KG.funcCYJSONNUM).CYJSONNUM(v) If j = "" { Set j = ##class(Graph.KG.funcCYJSONLISTMAP).CYJSONLISTMAP(v) } If j = "" { If (v = "true") || (v = "false") { Quit v } Do a.%Push(v) Set j = $Extract(a.%ToJSON(), 2, *-1) } Quit j }
 """,
-            # CY_REL_PROP of one leaf (its bare key), with the row's marker: a string leaf the marker calls a string is
-            # $Char(1) "S" and its text, one it calls a float (NAN, INF, -INF) $Char(1) "D" and its text. Only a string
-            # leaf is looked up (a JSON number, boolean, list or map says its kind).
+            # One leaf (its bare key) of a relationship, as marked text that says its kind (prop_values.decode_typed_text):
+            # a JSON integer "N" and its JSON, any other JSON number "D" and its JSON (1e300 included), a boolean, list
+            # or map "J" and its JSON. A string leaf has the row's marker looked up: one the marker calls a string is
+            # "S" and its text, one it calls a float (NAN, INF, -INF) "D". A string with no marker is 4.8.0's reading of
+            # it (typed_kinds.rel_reading_480): 'true' / 'false' "J", a canonical number "N" or "D", text spelling a
+            # list or map "J", anything else "S" ($Char(0) the empty string). A missing or null leaf is "" (NULL). The
+            # marker is looked up only for a string a marker can type (rel_guard's strings): any other is "S" at once.
             """
-CREATE OR REPLACE FUNCTION Graph_KG.CY_RPROP_T(j VARCHAR(32000), g VARCHAR(256), s VARCHAR(256), p VARCHAR(128), o VARCHAR(256), ek VARCHAR(32), lf VARCHAR(1000)) RETURNS VARCHAR(4000) LANGUAGE OBJECTSCRIPT { If (("," _ $Roles _ ",") [ ",%All,") = 0 { New zc, zn Set zc = $Get(%IVGTyped("Graph_KG.rdf_edges", $Namespace, $Username, $Roles)), zn = $ZHorolog If (zc < zn) || ((zc - zn) > 1) { Do ##class(Graph.KG.SqlPrivilege).RequireSelect("Graph_KG.rdf_edges") Set %IVGTyped("Graph_KG.rdf_edges", $Namespace, $Username, $Roles) = $ZHorolog + 1 } } New obj, t, val, jt, f, ml, i, mk If (j = "") || (j = $Char(0)) { Quit "" } Set obj = ##class(%Library.DynamicObject).%FromJSON(j), t = obj.%GetTypeOf(lf), val = obj.%Get(lf) If $IsObject(val) { Quit val.%ToJSON() } If t = "number" { Set jt = obj.%Get(lf, , "json") If ($Find(jt, ".") + $Find(jt, "e") + $Find(jt, "E")) = 0 { Quit jt } Set f = "" _ (+jt) If $Extract(f) = "." { Set f = "0" _ f } ElseIf $Extract(f, 1, 2) = "-." { Set f = "-0" _ $Extract(f, 2, *) } If $Find(f, ".") = 0 { Set f = f _ ".0" } Quit f } If t = "boolean" { Quit $Select(val: "true", 1: "false") } If t = "string" { Set ml = $Get(^IVG.QualType($Select(g = "": $Char(0), 1: g), s, p, o, $Select(ek = "": $Char(0), 1: ek))), mk = "", i = 1 While (i < $ListLength(ml)) && (mk = "") { If $ListGet(ml, i) = lf { Set mk = $ListGet(ml, i + 1) } Set i = i + 2 } If mk = "S" { Quit $Char(1) _ "S" _ val } If mk = "F" { Quit $Char(1) _ "D" _ val } If val = "" { Quit $Char(0) } } Quit val _ "" }
+CREATE OR REPLACE FUNCTION Graph_KG.CY_RPROP_T(j VARCHAR(32000), g VARCHAR(256), s VARCHAR(256), p VARCHAR(128), o VARCHAR(256), ek VARCHAR(32), lf VARCHAR(1000)) RETURNS VARCHAR(4000) LANGUAGE OBJECTSCRIPT { If (("," _ $Roles _ ",") [ ",%All,") = 0 { New zc, zn Set zc = $Get(%IVGTyped("Graph_KG.rdf_edges", $Namespace, $Username, $Roles)), zn = $ZHorolog If (zc < zn) || ((zc - zn) > 1) { Do ##class(Graph.KG.SqlPrivilege).RequireSelect("Graph_KG.rdf_edges") Set %IVGTyped("Graph_KG.rdf_edges", $Namespace, $Username, $Roles) = $ZHorolog + 1 } } New obj, t, val, jt, ml, i, mk, ok, u If (j = "") || (j = $Char(0)) { Quit "" } Set obj = ##class(%Library.DynamicObject).%FromJSON(j), t = obj.%GetTypeOf(lf), val = obj.%Get(lf) If $IsObject(val) { Quit $Char(1) _ "J" _ val.%ToJSON() } If t = "number" { Set jt = obj.%Get(lf, , "json") Quit $Char(1) _ $Select(($Find(jt, ".") + $Find(jt, "e") + $Find(jt, "E")) = 0: "N", 1: "D") _ jt } If t = "boolean" { Quit $Char(1) _ "J" _ $Select(val: "true", 1: "false") } If (t = "string") = 0 { Quit "" } If ((val = "true") || (val = "false") || (val = "") || (val = $Char(0)) || (val = "NAN") || (val = "INF") || ($Length(val) && (("-0123456789[{" _ $Char(1)) [ $Extract(val)))) = 0 { Quit $Char(1) _ "S" _ val } Set ml = $Get(^IVG.QualType($Select(g = "": $Char(0), 1: g), s, p, o, $Select(ek = "": $Char(0), 1: ek))), mk = "", i = 1 While (i < $ListLength(ml)) && (mk = "") { If $ListGet(ml, i) = lf { Set mk = $ListGet(ml, i + 1) } Set i = i + 2 } If mk = "S" { Quit $Char(1) _ "S" _ val } If mk = "F" { Quit $Char(1) _ "D" _ val } If (val = "true") || (val = "false") { Quit $Char(1) _ "J" _ val } If ($Length(val) > 0) && ("-0123456789" [ $Extract(val)) { Set u = $Select($Extract(val) = "-": $Extract(val, 2, *), 1: val) If ($Length(u) > 0) && ($Translate(u, "0123456789.", "") = "") && ($Length(u, ".") < 3) && (($Extract(u) = ".") = 0) && (($Extract(u, *) = ".") = 0) && ((($Extract(u) = "0") = 0) || ($Length(u) = 1) || ($Extract(u, 2) = ".")) { Quit $Char(1) _ $Select(u [ ".": "D", 1: "N") _ val } } If (($Extract(val) = "[") && ($Extract(val, *) = "]")) || (($Extract(val) = "{") && ($Extract(val, *) = "}")) { Set ok = 1 Try { Do ##class(%Library.DynamicObject).%FromJSON(val) } Catch { Set ok = 0 } If ok { Quit $Char(1) _ "J" _ val } } Quit $Char(1) _ "S" _ $Select(val = $Char(0): "", 1: val) }
 """,
             # CY_RETYPE_MAP with the row's marker: a leaf the marker calls a string is its JSON string, one it calls a
             # float NaN, Infinity or -Infinity (the tokens the engine's JSON decode accepts).
             """
 CREATE OR REPLACE FUNCTION Graph_KG.CY_RPROPS_MAP_T(j VARCHAR(32000), g VARCHAR(256), s VARCHAR(256), p VARCHAR(128), o VARCHAR(256), ek VARCHAR(32)) RETURNS VARCHAR(32000) LANGUAGE OBJECTSCRIPT { If (("," _ $Roles _ ",") [ ",%All,") = 0 { New zc, zn Set zc = $Get(%IVGTyped("Graph_KG.rdf_edges", $Namespace, $Username, $Roles)), zn = $ZHorolog If (zc < zn) || ((zc - zn) > 1) { Do ##class(Graph.KG.SqlPrivilege).RequireSelect("Graph_KG.rdf_edges") Set %IVGTyped("Graph_KG.rdf_edges", $Namespace, $Username, $Roles) = $ZHorolog + 1 } } Quit ##class(Graph.KG.Cypher.TypedProps).RPropsMap(j, g, s, p, o, ek) }
+""",
+            # One leaf (its bare key) of a relationship as the JSON a list or map element holds, with its kind, as
+            # CY_RPROPS_MAP_T writes that leaf: collect(r.k), [r.k] and {k: r.k} read through it. A missing or null
+            # leaf is null.
+            """
+CREATE OR REPLACE FUNCTION Graph_KG.CY_RPJSON_T(j VARCHAR(32000), g VARCHAR(256), s VARCHAR(256), p VARCHAR(128), o VARCHAR(256), ek VARCHAR(32), lf VARCHAR(1000)) RETURNS VARCHAR(32000) LANGUAGE OBJECTSCRIPT { If (("," _ $Roles _ ",") [ ",%All,") = 0 { New zc, zn Set zc = $Get(%IVGTyped("Graph_KG.rdf_edges", $Namespace, $Username, $Roles)), zn = $ZHorolog If (zc < zn) || ((zc - zn) > 1) { Do ##class(Graph.KG.SqlPrivilege).RequireSelect("Graph_KG.rdf_edges") Set %IVGTyped("Graph_KG.rdf_edges", $Namespace, $Username, $Roles) = $ZHorolog + 1 } } Quit ##class(Graph.KG.Cypher.TypedProps).RLeafJson(j, g, s, p, o, ek, lf) }
 """,
             # A sort key in openCypher's order by the value's marker kind (CY_PKIND_T; "" none): a marked string sorts
             # with strings ("\x00" after ''), and a value with no marker exactly as CY_SORT_KEY(v, x) sorts it.
@@ -2544,6 +2603,25 @@ CREATE OR REPLACE FUNCTION Graph_KG.CY_JCMP_T(a VARCHAR(32000), ta VARCHAR(1), b
             # its JSON text, and a new leaf goes last.
             """
 CREATE OR REPLACE FUNCTION Graph_KG.CY_QSET_T(j VARCHAR(32000), lf VARCHAR(1000), tx VARCHAR(32000), kd VARCHAR(16)) RETURNS VARCHAR(32000) LANGUAGE OBJECTSCRIPT { New obj, out, it, k, v, a, sep, done, nv, u If (j = "") || (j = $Char(0)) { Set obj = ##class(%Library.DynamicObject).%New() } Else { Set obj = ##class(%Library.DynamicObject).%FromJSON(j) } Set a = ##class(%Library.DynamicArray).%New(), u = $ZConvert(tx, "U") If kd = "integer" { Set nv = "" _ tx } ElseIf kd = "float" { If u = "NAN" { Set nv = $Char(34) _ "NAN" _ $Char(34) } ElseIf (u = "INF") || (u = "+INF") || (u = "INFINITY") { Set nv = $Char(34) _ "INF" _ $Char(34) } ElseIf (u = "-INF") || (u = "-INFINITY") { Set nv = $Char(34) _ "-INF" _ $Char(34) } Else { Set nv = tx If ($Find(nv, ".") + $Find(nv, "e") + $Find(nv, "E")) = 0 { Set nv = nv _ ".0" } } } ElseIf kd = "boolean" { Set nv = $Select((tx = "true") || (tx = 1): "true", 1: "false") } ElseIf (kd = "list") || (kd = "map") { Do ##class(%Library.DynamicObject).%FromJSON(tx) Set nv = tx } ElseIf kd = "null" { Set nv = "null" } Else { Do a.%Push($Select(tx = $Char(0): "", 1: tx)) Set nv = $Extract(a.%ToJSON(), 2, *-1) } Set out = "", sep = "", done = 0, it = obj.%GetIterator() While it.%GetNext(.k, .v) { Set a = ##class(%Library.DynamicArray).%New() Do a.%Push(k) Set out = out _ sep _ $Extract(a.%ToJSON(), 2, *-1) _ ":", sep = "," If k = lf { Set out = out _ nv, done = 1 } Else { Set out = out _ obj.%Get(k, , "json") } } If done = 0 { Set a = ##class(%Library.DynamicArray).%New() Do a.%Push(lf) Set out = out _ sep _ $Extract(a.%ToJSON(), 2, *-1) _ ":" _ nv } Quit "{" _ out _ "}" }
+""",
+            # A typed UPDATE's row marker after it writes leaves w (JSON {"leaf": letter, ...}): the row's marker
+            # (none when rp is 1, a write that replaces every property), with each written leaf's letter set, or taken
+            # away for "", or copied from leaf x's letter in the row's marker for "=x" (SET r.p = r.q). The UPDATE
+            # stages the answer (CY_STAGE_QUAL_T) for the AFTER UPDATE trigger, which kills the row's marker.
+            """
+CREATE OR REPLACE FUNCTION Graph_KG.CY_QMERGE_T(g VARCHAR(256), s VARCHAR(256), p VARCHAR(128), o VARCHAR(256), ek VARCHAR(32), w VARCHAR(4000), rp INTEGER) RETURNS VARCHAR(4000) LANGUAGE OBJECTSCRIPT { Do ##class(Graph.KG.SqlPrivilege).RequireSelect("Graph_KG.rdf_edges") Do ##class(Graph.KG.SqlPrivilege).RequireWrite("Graph_KG.rdf_edges", "u") Do ##class(Graph.KG.TypedStore).CheckDeployed() New ml, old, out, i, it, k, v, a Set ml = ##class(Graph.KG.TypedStore).GetQual(g, s, p, o, ek) For i = 1 : 2 : ($ListLength(ml) - 1) { Set old($ListGet(ml, i)) = $ListGet(ml, i + 1) } If rp = 0 { Merge out = old } If (w = "") || (w = $Char(0)) { Set w = "{}" } Set it = ##class(%Library.DynamicObject).%FromJSON(w).%GetIterator() While it.%GetNext(.k, .v) { Set k = ##class(Graph.KG.TypedStore).Sub(k) If $Extract(v) = "=" { Set v = $Get(old(##class(Graph.KG.TypedStore).Sub($Extract(v, 2, *)))) } If v = "" { Kill out(k) } Else { Set out(k) = v } } Set a = ##class(%Library.DynamicObject).%New(), k = "" For { Set k = $Order(out(k)) If k = "" { Quit } Do a.%Set(k, out(k)) } Quit a.%ToJSON() }
+""",
+            # The qualifiers JSON j with leaf lf set to leaf fl of the qualifiers JSON src as src stores it (its JSON
+            # text, so a float keeps its point), or without lf when src has no fl or holds null; every other leaf of j
+            # keeps its JSON text. SET r.p = r.q, src the row before the write.
+            """
+CREATE OR REPLACE FUNCTION Graph_KG.CY_QCOPY_T(j VARCHAR(32000), lf VARCHAR(1000), src VARCHAR(32000), fl VARCHAR(1000)) RETURNS VARCHAR(32000) LANGUAGE OBJECTSCRIPT { New obj, so, t, nv, out, sep, it, k, v, a, done If (src = "") || (src = $Char(0)) { Set src = "{}" } Set so = ##class(%Library.DynamicObject).%FromJSON(src), t = so.%GetTypeOf(fl), nv = "" If (t = "unassigned") || (t = "null") { Set nv = "" } Else { Set nv = so.%Get(fl, , "json") } If (j = "") || (j = $Char(0)) { Set obj = ##class(%Library.DynamicObject).%New() } Else { Set obj = ##class(%Library.DynamicObject).%FromJSON(j) } Set out = "", sep = "", done = 0, it = obj.%GetIterator() While it.%GetNext(.k, .v) { If k = lf { Set done = 1 If $Length(nv) = 0 { Continue } } Set a = ##class(%Library.DynamicArray).%New() Do a.%Push(k) Set out = out _ sep _ $Extract(a.%ToJSON(), 2, *-1) _ ":" _ $Select(k = lf: nv, 1: obj.%Get(k, , "json")), sep = "," } If (done = 0) && ($Length(nv) > 0) { Set a = ##class(%Library.DynamicArray).%New() Do a.%Push(lf) Set out = out _ sep _ $Extract(a.%ToJSON(), 2, *-1) _ ":" _ nv } Quit "{" _ out _ "}" }
+""",
+            # The JSON text of leaf lf of JSON object j, null for none: a path's relationship object on a typed
+            # translation (a typed walk's, CY_VLP_PATHS_T, or a fixed path's, CY_RPROPS_MAP_T) holds each leaf with
+            # its kind already, so a list of a leaf lists it as it is.
+            """
+CREATE OR REPLACE FUNCTION Graph_KG.CY_JLEAF_T(j VARCHAR(32000), lf VARCHAR(1000)) RETURNS VARCHAR(32000) LANGUAGE OBJECTSCRIPT { New o, t If (j = "") || (j = $Char(0)) { Quit "null" } Set o = ##class(%Library.DynamicObject).%FromJSON(j), t = o.%GetTypeOf(lf) If (t = "unassigned") || (t = "null") { Quit "null" } Quit o.%Get(lf, , "json") }
 """,
             # 4.6.0 R310: an element of a list a row holds, unwound (JSON_TABLE's VARCHAR column), read as its JSON type.
             # JSON_TABLE hands a JSON integer on as $LIST type 4 or 5 and a number spelled with a fraction or an
@@ -3077,6 +3155,7 @@ LANGUAGE OBJECTSCRIPT
 }}
 """,
         ]
+        statements += typed_walks(statements)
         return [rewrite_schema_text(s, table_schema) for s in statements]
 
     # ------------------------------------------------------------------

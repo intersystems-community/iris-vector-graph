@@ -96,8 +96,9 @@ def test_the_docs_state_counts_this_test_reads():
 #: current docs the current ones. 4.6.4: Txn_Begin, Txn_End and Txn_Undo (Graph.KG.SqlProcs). 4.7.0: Prop_Set, and
 #: the function CY_LIST_KINDS (row 21), a routine setup creates that reads nothing outside the caller's privileges.
 #: 4.9.0 (spec 266): 16 typed routines, the 15 CY_*_T and CY_*_ID functions on the read path (each checks the caller's
-#: privileges before it reads a marker; CY_PJSON_T is US1's) and Prop_SetT, which reads the row it updates.
-ADDED_SINCE_460 = {"projected": 4, "catalog": 21, "routines": 17, "read_path": 16}
+#: privileges before it reads a marker; CY_PJSON_T is US1's, CY_RPJSON_T US2's) and Prop_SetT, which reads the row it
+#: updates; and US2's walks CY_VLP_PATHS_T and CY_VLP_CHAIN_T, on the read path the same way.
+ADDED_SINCE_460 = {"projected": 4, "catalog": 27, "routines": 23, "read_path": 22}
 
 
 @pytest.mark.parametrize("doc, what, number, context", _stated(), ids=lambda v: v if isinstance(v, str) else None)

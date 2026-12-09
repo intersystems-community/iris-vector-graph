@@ -147,11 +147,11 @@ def _answer(world: mx.World, reader: mx.Reader, graph, case_id: str):
 
 
 #: Cells that fail for a reason outside this task, each a strict xfail naming it (a cell that starts to pass fails).
-_NOT_STRINGS = ("str_nul", "str_empty", "bool_true", "bool_false", "list_12", "list_empty", "map_a1", "map_empty",
+_NOT_STRINGS = ("str_nul", "bool_true", "bool_false", "list_12", "list_empty", "map_a1", "map_empty",
                 "float_1_0", "float_0_95")
 KNOWN = {
     **{("list_element", c): "`[n.p][0]` reads its element through JSON_TABLE's VARCHAR column: a boolean as 1 / 0, a "
-       "list or map as null, '' as null (outside spec 266: the findings file)" for c in _NOT_STRINGS},
+       "list or map as null (outside spec 266: the findings file)" for c in _NOT_STRINGS},
     **{(r, "str_nul"): "a list or map's \"\\u0000\" reads as '' (_decode_empty_json_strings, 4.6.0 R274), and on a typed "
        "namespace it is the marked string NUL: open design question for the lead" for r in ("collect", "properties",
                                                                                             "map_element")},
