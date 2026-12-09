@@ -10,6 +10,7 @@ written by 4.8.0 or by an op that sent no kind, and its values are the texts it 
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Iterable, List, Optional, Tuple, Union
 
 from iris_vector_graph.typed_kinds import KIND_LETTERS, _kind_of, node_marker, rel_marker
@@ -164,5 +165,45 @@ def export_value(value: Any, store: str) -> Any:
     return {"type": kind, "value": str(value)}
 
 
-__all__ = ["KINDS", "REL_FLOAT_LEAVES", "VERSION_FLAG", "TypedText", "export_value", "kind_of", "ledger_value", "plain",
-           "record_kinds", "type_flags", "typed", "value_of", "without_kinds"]
+_INTEGER_TEXT = re.compile(r"-?[0-9]+")
+_FLOAT_TEXT = re.compile(r"-?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?|nan|inf|-inf")
+
+
+def import_value(wire: Any) -> Any:
+    """The value a ledger export of version 3 writes as `wire` (contracts/ledger-format.md, "Export"): a plain string
+    is itself, and ``{"type", "value"}`` the value of that kind its canonical text spells (:func:`value_of`).
+
+    ValueError for anything else, a text its kind cannot spell included (``{"type": "integer", "value": "x"}``)."""
+    if isinstance(wire, str):
+        return wire
+    if not (isinstance(wire, dict) and set(wire) == {"type", "value"} and isinstance(wire["value"], str)):
+        raise ValueError(f"{json.dumps(wire)[:200]} is neither a string nor a typed value {{\"type\", \"value\"}}")
+    kind, text = wire["type"], wire["value"]
+    if kind not in KINDS or kind == "null":
+        raise ValueError(f"{kind!r} is no kind a value is exported with")
+    if kind == "integer":
+        spelled = _INTEGER_TEXT.fullmatch(text) is not None
+    elif kind == "float":
+        spelled = _FLOAT_TEXT.fullmatch(text) is not None
+    elif kind == "boolean":
+        spelled = text in ("true", "false")
+    elif kind == "list":
+        spelled = isinstance(_json_or_none(text), list)
+    elif kind == "map":
+        spelled = isinstance(_json_or_none(text), dict)
+    else:
+        spelled = True
+    if not spelled:
+        raise ValueError(f"{text[:200]!r} is not the text of a {kind}")
+    return value_of(text, kind)
+
+
+def _json_or_none(text: str) -> Any:
+    try:
+        return json.loads(text)
+    except ValueError:
+        return None
+
+
+__all__ = ["KINDS", "REL_FLOAT_LEAVES", "VERSION_FLAG", "TypedText", "export_value", "import_value", "kind_of",
+           "ledger_value", "plain", "record_kinds", "type_flags", "typed", "value_of", "without_kinds"]

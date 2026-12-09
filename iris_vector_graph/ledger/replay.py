@@ -1098,6 +1098,29 @@ def _qual_same(ledger: Optional[str], table: Optional[str]) -> bool:
         return False
 
 
+def _typed_same(ledger: Optional[str], table: Optional[str]) -> bool:
+    """Spec 266: whether a node value a typed record names is the value the tables hold, where the two texts differ.
+
+    A float is compared by value, the sign of zero included: a node float a 4.9.0 writer stores is a ``$DOUBLE``,
+    which the two drivers read differently (5.4.0 a Python float, 5.4.1 IRIS's text, ``.5``), and the ledger records
+    its FloatText (``0.5``). The string NUL is IRIS's ``''`` (``$Char(0)``), which SQL answers as the empty string; its
+    marker tells the two apart, and verify() reads no marker. An untyped record keeps 4.8.0's comparison of texts."""
+    kind = kind_of(ledger)
+    if kind == "string":
+        return str(ledger) == "\x00" and table == ""
+    if kind != "float" or table is None:
+        return False
+    if not (_NUMBER_TEXT.fullmatch(table) or table.lower().lstrip("-") in ("nan", "inf")):
+        return False
+    try:
+        a, b = float(ledger), float(table)
+    except ValueError:
+        return False
+    if math.isnan(a) or math.isnan(b):
+        return math.isnan(a) and math.isnan(b)
+    return a == b and math.copysign(1.0, a) == math.copysign(1.0, b)
+
+
 def _plain(text: Optional[str]) -> Optional[str]:
     """A difference reports plain text, not the comparison's :class:`_TableValue`."""
     return None if text is None else str(text)
@@ -1264,7 +1287,7 @@ def compare(replayed: GraphState, canonical: GraphState) -> Tuple[List[DiffEntry
             if va is UNREADABLE:
                 if vb is not None:
                     entries.append(DiffEntry("node", nid, f"prop:{k}", UNREADABLE, vb, graph))
-            elif va != vb:
+            elif va != vb and not _typed_same(va, vb):
                 entries.append(DiffEntry("node", nid, f"prop:{k}", va, vb, graph))
     unreadable_a = a["unreadable_rels"]
     for t in sorted(
@@ -1391,6 +1414,11 @@ def _adoption_items(entries: List[DiffEntry], replayed: GraphState) -> List[Dict
             # marker object never goes into the adoption payload, which is JSON text)
             items[-1]["prior"] = None
             items[-1]["prior_unreadable"] = True
+        elif kind_of(e.before) is not None and items:
+            # spec 266: the kind a typed record gave the value the ledger held; the payload carries its plain text,
+            # and Graph.KG.TypedLedgerGenesis.Adopt reads the adopted value's kind from the store
+            items[-1]["prior"] = str(e.before)
+            items[-1]["prior_type"] = kind_of(e.before)
     return items
 
 

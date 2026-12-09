@@ -354,8 +354,10 @@ class GraphLedger:
     ) -> RevisionInfo:
         self._refuse_in_caller_transaction("ledger.enable()")
         # The schema whose tables the genesis reads, named as commit names it (4.6.0 R106): it came from
-        # Enable's compiled default, right only because the deploy rewrites that default too.
-        resp = self._call_json("Enable", 1 if strict else 0, int(max_ops), int(recon_bound), self._schema())
+        # Enable's compiled default, right only because the deploy rewrites that default too. A typed namespace's
+        # genesis records each value's kind (spec 266 T055b, Graph.KG.TypedLedgerGenesis).
+        cls = TYPED_LEDGER_CLASS if _typed_on(self._iris()) else LEDGER_CLASS
+        resp = self._call_json("Enable", 1 if strict else 0, int(max_ops), int(recon_bound), self._schema(), cls=cls)
         self._refresh_guard()
         if not resp.get("ok", False):
             raise from_commit_error(resp)
@@ -404,14 +406,15 @@ class GraphLedger:
         Never raises. All errors are encoded in the result's ``ok=False`` path.
         Has no side effects on the engine or store — purely I/O. ``via``: as :meth:`_call`'s.
 
-        ``kind="adoption"`` goes to ``Graph.KG.Ledger.CommitAdoption``, the one entry point that writes it; ``Commit``
+        ``kind="adoption"`` goes to ``CommitAdoption``, the one entry point that writes it (``Graph.KG.TypedLedger``'s on
+        a typed namespace, whose adoption records each value's kind: spec 266 T055b); ``Commit``
         writes a changeset and refuses every other kind. ``unshaped=True`` says the caller found no shape registered:
         the server, holding the head lock, refuses with ``shapes_registered`` when one has been registered since
         (spec 265 FR-030).
         """
         iris_obj = self._iris() if via is None else via
         try:
-            typed = kind != "adoption" and _typed_on(iris_obj)
+            typed = _typed_on(iris_obj)
         except Exception as exc:
             return _CommitWireResult(
                 ok=False, revision_id=None, replayed=False, stmt_ids={},

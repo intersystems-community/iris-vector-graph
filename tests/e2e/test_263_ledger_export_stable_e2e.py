@@ -223,11 +223,6 @@ def test_one_graph_built_three_ways_exports_to_the_file_written_by_hand(spaces, 
 # --------------------------------------------------------------------------- #
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="spec 266 T055b: the file is export version 3 (typed strings that spell numbers), which import_graph_ndjson "
-    "does not read yet, and the genesis enable() writes after an import records values untyped",
-)
 def test_export_then_import_into_a_fresh_graph_then_export_again_is_the_same_file(spaces, tmp_path):
     (conn1, ns1), (conn2, ns2) = spaces
     eng1 = _fresh(conn1, ns1)
@@ -238,7 +233,9 @@ def test_export_then_import_into_a_fresh_graph_then_export_again_is_the_same_fil
     eng2 = _fresh(conn2, ns2)
     result = eng2.import_graph_ndjson(str(tmp_path / "first.ndjson"))
     assert result == {"nodes": 4, "edges": 4, "temporal_edges": 0, "skipped": 0}
-    eng2.ledger.enable()  # the ledger adopts the imported graph
+    # the ledger adopts the imported graph. Spec 266 T055b (repinned 2026-12-09): the file is export version 3, whose
+    # typed strings import as strings, and the genesis records each value's kind, so the second export is the first
+    eng2.ledger.enable()
     second, summary = export(eng2, tmp_path / "second.ndjson")
     assert (summary.nodes, summary.rels) == (4, 4)
     assert second == first

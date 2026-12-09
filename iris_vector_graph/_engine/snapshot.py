@@ -439,8 +439,11 @@ def kg_export_subscripts() -> List[List[str]]:
     ]
 
 
-#: The ledger export format versions ``import_graph_ndjson`` reads (spec 263; the header line names one).
-LEDGER_EXPORT_VERSIONS = (1,)
+#: The ledger export format versions ``import_graph_ndjson`` reads (spec 263; the header line names one). Version 3
+#: (spec 266) writes a typed value as ``{"type", "value"}``.
+LEDGER_EXPORT_VERSIONS = (1, 3)
+#: The version whose values may be typed.
+_TYPED_EXPORT_VERSION = 3
 
 
 def _archive_holds_ledger(global_names: List[str], schema: str) -> bool:
@@ -479,6 +482,43 @@ def _check_ledger_export_header(header: Dict[str, Any], path: str) -> None:
             f"(it reads version(s) {readable}); upgrade IVG to import it. "
             "Nothing was written"
         )
+
+
+def _export_line_values(event: Dict[str, Any]):
+    """The property or qualifier map of a ledger export's node or relationship line, else None."""
+    values = event.get("props") if event.get("type") == "node" else event.get("quals")
+    return values if isinstance(values, dict) else None
+
+
+def _check_typed_export(path: str) -> None:
+    """Raise ``ValueError`` naming the line when a version 3 ledger export (spec 266) holds what the tables cannot:
+    an item marked unreadable (as version 2 does, spec 265) or a value that is no typed value
+    (``record_types.import_value``). Read before anything is written."""
+    from iris_vector_graph.ledger.record_types import import_value
+
+    with open(path, "r", encoding="utf-8") as f:
+        for lineno, line in enumerate(f, start=1):
+            try:
+                event = json.loads(line) if line.strip() else None
+            except json.JSONDecodeError:
+                continue  # the import skips it with a warning
+            if not isinstance(event, dict) or event.get("type") not in ("node", "rel"):
+                continue
+            values = _export_line_values(event) or {}
+            marked = [k for k, v in values.items() if v == {"unreadable": True}]
+            if event.get("unreadable") or event.get("labels") == {"unreadable": True} or marked:
+                raise ValueError(
+                    f"import_graph_ndjson: {path} line {lineno} marks an item that could not be read (unreadable), "
+                    "and the live tables cannot hold one, so loading it would turn it into an absent item. "
+                    "Nothing was written"
+                )
+            for key, wire in values.items():
+                try:
+                    import_value(wire)
+                except ValueError as e:
+                    raise ValueError(
+                        f"import_graph_ndjson: {path} line {lineno}, {key!r}: {e}. Nothing was written"
+                    ) from None
 
 
 class SnapshotMixin:
@@ -1812,18 +1852,24 @@ class SnapshotMixin:
         edge lines missing their id, source, predicate or target are logged with their line number and skipped.
         A ledger export's first line is a header (``{"format":"ivg-ledger-export","type":"header","version":1}``,
         spec 263): it is read without a warning and counted nowhere. A header of a version this IVG does not read
-        raises ``ValueError`` naming it, before anything is written. Files with no header (written before 4.8.0)
+        raises ``ValueError`` naming it, before anything is written. In a version 3 file (spec 266) a typed value
+        ``{"type": "integer", "value": "30"}`` is written as the value of its kind (``30``) and a plain string as
+        itself; a version 3 file that marks an item unreadable, or holds a value that is neither, raises
+        ``ValueError`` naming the line, before anything is written. Files with no header (written before 4.8.0)
         import as before, and a ``stmt_id`` on a relationship line is ignored. The file is read as UTF-8.
         Returns ``nodes``, ``edges`` and ``temporal_edges``, the lines processed (not rows created), and
         ``skipped``, the lines skipped.
         """
         _ledger_check(self, "import_graph_ndjson")
+        from iris_vector_graph.ledger.record_types import import_value
+
         nodes = 0
         edges = 0
         temporal_edges = 0
         skipped = 0
         temporal_batch = []
         first_line = True
+        typed_export = False
 
         with open(path, "r", encoding="utf-8") as f:
             for lineno, line in enumerate(f, start=1):
@@ -1848,7 +1894,16 @@ class SnapshotMixin:
                 etype = event.get("type", "")
                 if at_first_line and not kind and etype == "header":
                     _check_ledger_export_header(event, path)
+                    if event["version"] == _TYPED_EXPORT_VERSION:
+                        _check_typed_export(path)
+                        typed_export = True
                     continue
+                if typed_export and not kind and etype in ("node", "rel"):
+                    # spec 266: each typed value is written as the value of its kind
+                    values = _export_line_values(event)
+                    if values is not None:
+                        event["props" if etype == "node" else "quals"] = {
+                            k: import_value(v) for k, v in values.items()}
                 if not kind and etype == "node":
                     kind = "node"
                     event = {

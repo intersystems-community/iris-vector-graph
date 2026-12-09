@@ -452,21 +452,29 @@ ClassMethod RelLeaves(pSchema As %String, pEdgeId As %String, pS, pP, pO, pG, Ou
     Set tRS = ..Run("SELECT qualifiers, ekey FROM " _ pSchema _ ".rdf_edges WHERE %ID = ?", pEdgeId)
     If tRS.%SQLCODE < 0 Return "qualifier lookup failed: " _ tRS.%Message
     If 'tRS.%Next() Return "relationship row " _ pEdgeId _ " not found"
-    Set tRaw = tRS.%GetData(1), pEkey = tRS.%GetData(2)
-    If (tRaw '= "") && (tRaw '= $Char(0)) {
-        Set tObj = ##class(%Library.DynamicObject).%FromJSON(tRaw)
+    Set pEkey = tRS.%GetData(2)
+    Do ..RawLeaves(tRS.%GetData(1), ##class(Graph.KG.TypedStore).GetQual(pG, pS, pP, pO, pEkey), .pL, .pM)
+    Return ""
+}
+
+/// The leaves of qualifiers text pRaw with the row marker pMarks (Graph.KG.TypedStore.GetQual's list): pL(key) = leaf
+/// JSON (a JSON null is no leaf), pM(key) = its marker letter. Throws when pRaw is not JSON.
+ClassMethod RawLeaves(pRaw As %String, pMarks As %RawString, Output pL, Output pM)
+{
+    Kill pL, pM
+    If (pRaw '= "") && (pRaw '= $Char(0)) {
+        Set tObj = ##class(%Library.DynamicObject).%FromJSON(pRaw)
         Set tIt = tObj.%GetIterator()
         While tIt.%GetNext(.tK, .tV, .tT) {
             Continue:tT="null"
             Set pL(tK) = $Select((tT = "object") || (tT = "array"): tV.%ToJSON(), 1: tObj.%Get(tK, , "json"))
         }
     }
-    Set tList = ##class(Graph.KG.TypedStore).GetQual(pG, pS, pP, pO, pEkey), tPtr = 0
-    While $ListNext(tList, tPtr, tLeaf) {
-        Quit:'$ListNext(tList, tPtr, tKind)
+    Set tPtr = 0
+    While $ListNext(pMarks, tPtr, tLeaf) {
+        Quit:'$ListNext(pMarks, tPtr, tKind)
         Set:$Data(pL(tLeaf)) pM(tLeaf) = tKind
     }
-    Return ""
 }
 
 /// The qualifiers JSON of leaves pL, keys sorted by code point.

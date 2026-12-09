@@ -1,8 +1,9 @@
 /// Spec 266: the entry a 4.9.0 client commits a changeset at when the namespace has typed storage on
 /// (contracts/ledger-format.md). Graph.KG.Ledger keeps 4.8.0's bodies (FR-026), so a 4.8.0 client, which calls it, still
 /// commits untyped on 4.9.0's classes. This subclass inherits Commit, CommitAdoption and CommitAs, whose calls of
-/// CommitInTxn dispatch to the override below; the only difference is the apply, Graph.KG.TypedLedgerApply, which types
-/// the value ops and records their kinds. Everything else (the head lock, idempotency, the chain, the revision) is
+/// CommitInTxn dispatch to the override below; the only differences are the apply, Graph.KG.TypedLedgerApply, which types
+/// the value ops and records their kinds, and the genesis and adoption, Graph.KG.TypedLedgerGenesis, which record them
+/// too (Enable below). Everything else (the head lock, idempotency, the chain, the revision) is
 /// Graph.KG.Ledger's, on the same globals.
 ///
 /// Pure ObjectScript (AGENTS.md hard rule 2).
@@ -129,7 +130,7 @@ ClassMethod CommitInTxn(pPayload As %String, pMetaJson As %String, ByRef pBump A
     Set tRecords = 0, tFirst = "", tLast = ""
     Set tStmtIds = {}
     If tKind = "adoption" {
-        Set tErr = ##class(Graph.KG.LedgerGenesis).Adopt(tOps, tSeq, tSchema, .tRecords, .tFirst, .tLast)
+        Set tErr = ##class(Graph.KG.TypedLedgerGenesis).Adopt(tOps, tSeq, tSchema, .tRecords, .tFirst, .tLast)
     } Else {
         Set tErr = ##class(Graph.KG.TypedLedgerApply).ApplyAll(tOps, tSeq, tSchema, .tRecords, .tStmtIds, .tFirst, .tLast)
     }
@@ -167,6 +168,91 @@ ClassMethod CommitInTxn(pPayload As %String, pMetaJson As %String, ByRef pBump A
     If tKey '= "" Set ^IVG.Ledger("idem", tKey) = $ListBuild(tSeq, tFp)
     Set pOk = 1
     Return ..RevisionResponse(tSeq, 0, tStmtIds)
+}
+
+/// Graph.KG.Ledger.Enable, word for word, but for its genesis: Graph.KG.TypedLedgerGenesis.Capture, which records each
+/// value with its kind (spec 266 T055b), and the refusal first when the typed classes are not deployed.
+ClassMethod Enable(pStrict As %Boolean = 0, pMaxOps As %Integer = 50000, pReconBound As %Integer = 250000, pSchema As %String = "Graph_KG") As %String
+{
+    // a typed genesis refuses when 4.9.0's classes are not the deployed ones (a 4.8.0 redeploy)
+    If '##class(Graph.KG.TypedStore).Deployed() Return ..Err("inconsistent", ##class(Graph.KG.TypedStore).#NOTDEPLOYED)
+    Set tState = ..State()
+    If tState = "enabled" {
+        Set tJson = ..RevisionResponse(+$Get(^IVG.Ledger("head"), 0), 0, {})
+        Set tObj = {}.%FromJSON(tJson)
+        Do tObj.%Set("adoption_needed", 0, "boolean")
+        Return tObj.%ToJSON()
+    }
+    If $TLevel > 0 Return ..Err("transaction_open", "a transaction is already open ($TLEVEL=" _ $TLevel _ ")")
+    Set tResult = ""
+    Set tTxnLevel = $TLevel
+    Try {
+        TSTART
+        Lock +^IVG.Ledger("head"):..#LOCKTIMEOUT
+        If '$Test {
+            TROLLBACK 1
+            Return ..Err("lock_timeout", "could not acquire ledger head lock")
+        }
+        If tState = "disabled" {
+            Set ^IVG.Ledger("meta", "state") = "enabled"
+            Set ^IVG.Ledger("meta", "strict") = +pStrict
+            Set tStats = ##class(Graph.KG.LedgerStats).Ensure()
+            Set tStats.State = "enabled", tStats.Strict = +pStrict, tStats.EnabledMs = ..NowMs()
+            Set tSC = tStats.%Save()
+            If $$$ISERR(tSC) {
+                Lock -^IVG.Ledger("head")
+                TROLLBACK 1
+                Return ..Err("inconsistent", $System.Status.GetErrorText(tSC))
+            }
+            Lock -^IVG.Ledger("head")
+            TCOMMIT
+            Set tObj = {}.%FromJSON(..RevisionResponse(+$Get(^IVG.Ledger("head"), 0), 0, {}))
+            Do tObj.%Set("adoption_needed", 1, "boolean")
+            Return tObj.%ToJSON()
+        }
+        // never-enabled → genesis
+        Set ^IVG.Ledger("meta", "state") = "enabled"
+        Set ^IVG.Ledger("meta", "strict") = +pStrict
+        Set ^IVG.Ledger("meta", "maxOps") = +pMaxOps
+        Set ^IVG.Ledger("meta", "reconBound") = +pReconBound
+        Set ^IVG.Ledger("head") = 0
+        Set ^IVG.Ledger("stmtNext") = 1
+        // Spec 265 FR-009: the replayed state and the state-root tree start empty and reflect revision 0
+        Do ##class(Graph.KG.LedgerState).Reset()
+        Set tSeq = 1
+        Kill tRecords
+        Set tRecords = 0, tFirst = "", tLast = ""
+        Set tErr = ##class(Graph.KG.TypedLedgerGenesis).Capture(tSeq, pSchema, .tRecords, .tFirst, .tLast)
+        If tErr '= "" {
+            Lock -^IVG.Ledger("head")
+            TROLLBACK 1
+            Return tErr
+        }
+        Set tErr = ..WriteRevision(tSeq, "genesis", "system:ledger", "system", "genesis", "", "", "", "", .tRecords, tFirst, tLast)
+        If tErr '= "" {
+            Lock -^IVG.Ledger("head")
+            TROLLBACK 1
+            Return tErr
+        }
+        Set tStats = ##class(Graph.KG.LedgerStats).Ensure()
+        Set tStats.State = "enabled", tStats.Strict = +pStrict, tStats.EnabledMs = ..NowMs()
+        Set tSC = tStats.%Save()
+        If $$$ISERR(tSC) {
+            Lock -^IVG.Ledger("head")
+            TROLLBACK 1
+            Return ..Err("inconsistent", $System.Status.GetErrorText(tSC))
+        }
+        Lock -^IVG.Ledger("head")
+        TCOMMIT
+        Set tObj = {}.%FromJSON(..RevisionResponse(tSeq, 0, {}))
+        Do tObj.%Set("adoption_needed", 0, "boolean")
+        Set tResult = tObj.%ToJSON()
+    } Catch ex {
+        While $TLevel > tTxnLevel { TROLLBACK 1 }
+        Lock -^IVG.Ledger("head")
+        Set tResult = ..Err("inconsistent", ex.DisplayString())
+    }
+    Return tResult
 }
 
 }

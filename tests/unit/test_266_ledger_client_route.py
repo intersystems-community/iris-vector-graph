@@ -4,7 +4,7 @@ A namespace with typed storage on (``^IVG.Typed("on") = 1``) takes a changeset a
 4.9.0's new entry, with each op's ``type``; ``Graph.KG.Ledger`` keeps its 4.8.0 bodies (FR-026), so a 4.8.0 client
 there still commits untyped. A namespace without typed storage (4.8.0's classes) takes the changeset at
 ``Graph.KG.Ledger.Commit`` as a 4.8.0 client sends it: no kinds, and a value 4.8.0 could not send (a null, a list, a
-map) is refused before anything is called. Adoption goes to ``Graph.KG.Ledger.CommitAdoption`` either way.
+map) is refused before anything is called. Adoption goes to the same class as a commit (T055b).
 
 ``post_commit_properties`` on a typed namespace binds each value as a 4.9.0 node writer does
 (``typed_kinds.node_stored``) and sets its marker beside the INSERT on the same cursor.
@@ -89,12 +89,13 @@ def test_an_untyped_namespace_refuses_what_4_8_0_could_not_send(build):
     assert native.calls == [], "nothing is called for a changeset that is refused"
 
 
-@pytest.mark.parametrize("typed_on", ["1", ""])
-def test_adoption_stays_at_the_4_8_0_ledger(typed_on):
+@pytest.mark.parametrize("typed_on, cls", [("1", TYPED_LEDGER_CLASS), ("", LEDGER_CLASS)])
+def test_adoption_goes_to_the_typed_ledger_on_a_typed_namespace(typed_on, cls):
+    """spec 266 T055b: the typed adoption (Graph.KG.TypedLedgerGenesis.Adopt) records each adopted value's kind."""
     gl, native, _ = _ledger(typed_on)
     cs = Changeset(actor="user:a", actor_type="human").upsert_node("n1")
     gl._send_changeset(cs, kind="adoption")
-    assert [(c, m) for c, m, _ in native.calls] == [(LEDGER_CLASS, "CommitAdoption")]
+    assert [(c, m) for c, m, _ in native.calls] == [(cls, "CommitAdoption")]
 
 
 def test_a_staged_typed_commit_stages_at_the_4_8_0_ledger_and_commits_at_the_typed_one(monkeypatch):
