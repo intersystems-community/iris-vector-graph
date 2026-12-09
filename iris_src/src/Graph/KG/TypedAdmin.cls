@@ -143,7 +143,8 @@ ClassMethod LeafHolds(pLetter As %String, pQ, pLeaf As %String) As %Boolean
 }
 
 /// Hold every marker of graph pGraph against its row; with pRepair kill the ones reported. Answers JSON
-/// {"marker_contradicts_value": n, "marker_without_row": m}, counting node values and relationship leaves.
+/// {"marker_contradicts_value": n, "marker_without_row": m, "by_store": {"^IVG.PropType": {...}, "^IVG.QualType":
+/// {...}}}: the totals count node values and relationship leaves, by_store the same two counts per marker global.
 ClassMethod Check(pGraph As %RawString = "", pRepair As %Boolean = 0) As %String
 {
 	Set tG = ##class(Graph.KG.TypedStore).Sub(pGraph)
@@ -170,6 +171,7 @@ ClassMethod Check(pGraph As %RawString = "", pRepair As %Boolean = 0) As %String
 			}
 		}
 	}
+	Set tBadN = tBad, tGoneN = tGone
 	// relationship rows
 	Set tS = ""
 	For {
@@ -229,7 +231,10 @@ ClassMethod Check(pGraph As %RawString = "", pRepair As %Boolean = 0) As %String
 			}
 		}
 	}
-	Quit {"marker_contradicts_value": (tBad), "marker_without_row": (tGone)}.%ToJSON()
+	Set tBy = {}
+	Do tBy.%Set("^IVG.PropType", {"marker_contradicts_value": (tBadN), "marker_without_row": (tGoneN)})
+	Do tBy.%Set("^IVG.QualType", {"marker_contradicts_value": (tBad - tBadN), "marker_without_row": (tGone - tGoneN)})
+	Quit {"marker_contradicts_value": (tBad), "marker_without_row": (tGone), "by_store": (tBy)}.%ToJSON()
 }
 
 /// Kill every marker in every graph that no row holds, which a step that rebuilt rows under new keys (the legacy
@@ -315,13 +320,16 @@ ClassMethod ClassesNotTyped() As %Boolean [ CodeMode = expression ]
 ClassMethod Drift(pDrift As %DynamicArray, pGraph As %RawString = "") As %Status
 {
 	Set tSC = $$$OK
-	Set tCheck = {}.%FromJSON(..Check(pGraph, 0))
-	Set tStore = "^IVG.PropType/^IVG.QualType"
-	If tCheck."marker_contradicts_value" > 0 {
-		Do pDrift.%Push({"store": (tStore), "kind": "marker_contradicts_value", "count": (tCheck."marker_contradicts_value"), "detail": ("type markers whose kind the stored value cannot hold; repair: "_..#PRUNE)})
-	}
-	If tCheck."marker_without_row" > 0 {
-		Do pDrift.%Push({"store": (tStore), "kind": "marker_without_row", "count": (tCheck."marker_without_row"), "detail": ("type markers at a key no row holds; repair: "_..#PRUNE)})
+	Set tBy = {}.%FromJSON(..Check(pGraph, 0)).%Get("by_store")
+	// one entry per marker global: ^IVG.PropType holds node markers, ^IVG.QualType relationship leaf markers
+	For tStore = "^IVG.PropType", "^IVG.QualType" {
+		Set tCounts = tBy.%Get(tStore)
+		If tCounts."marker_contradicts_value" > 0 {
+			Do pDrift.%Push({"store": (tStore), "kind": "marker_contradicts_value", "count": (tCounts."marker_contradicts_value"), "detail": ("type markers whose kind the stored value cannot hold; repair: "_..#PRUNE)})
+		}
+		If tCounts."marker_without_row" > 0 {
+			Do pDrift.%Push({"store": (tStore), "kind": "marker_without_row", "count": (tCounts."marker_without_row"), "detail": ("type markers at a key no row holds; repair: "_..#PRUNE)})
+		}
 	}
 	If ..ClassesNotTyped() {
 		Do pDrift.%Push({"store": "^IVG.Typed", "kind": "classes_not_typed", "count": 1, "detail": "typed storage is on for other classes than the deployed ones (another release's initialize_schema() replaced them), so typed writes refuse; repair: run initialize_schema()"})
