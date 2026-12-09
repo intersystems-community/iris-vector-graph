@@ -348,19 +348,39 @@ def test_the_marker_is_found_inside_a_list_or_a_map_a_statement_returns(scratch)
 # --------------------------------------------------------------------------- #
 
 
-def test_a_reconstruction_holding_a_marked_value_reads_through_the_marker_readers(scratch):
+#: what spec 266 added to the IVG Schema and an untyped namespace's as-of SQL must not name
+_NAMES_4_9_0 = ("CY_TYPED_AT", "CY_RPROP_AT", "_T(", "_ID(", "vmark", "qmarks")
+_READS = ("MATCH (n:Person) RETURN n.name AS n_name",
+          "MATCH (a:Person)-[r:KNOWS]->(b) RETURN r.w AS w, properties(a) AS p ORDER BY w")
+
+
+def _typed(engine, on):
+    engine._typed_storage = on
+    return engine
+
+
+@pytest.mark.parametrize("text", _READS)
+@pytest.mark.parametrize("marked", [True, False], ids=["marked", "unmarked"])
+def test_a_typed_namespaces_as_of_read_reads_through_the_marker_readers_whatever_its_rows_carry(scratch, text, marked):
+    """A relationship -0.0 needs no marker (a JSON number), and CY_REL_PROP, 4.8.0's reader, answers it 0.0: on a
+    typed namespace every as-of read goes through CY_TYPED_AT and CY_RPROP_AT, marked rows or not."""
     from iris_vector_graph.ledger.record_types import typed
 
     st = GraphState()
-    st.nodes["a"] = NodeState({"Person"}, {"name": typed("true", "string")})
-    eng = Engine(st, FakeStore(rows=[("\x01Strue",)]))
-    run(eng, "MATCH (n:Person) RETURN n.name AS n_name")
+    st.nodes["a"] = NodeState({"Person"}, {"name": typed("true", "string") if marked else "Ann"})
+    eng = _typed(Engine(st, FakeStore(rows=[("Ann",)])), True)
+    run(eng, text)
     [(sql, _)] = eng._store.sqls
-    assert "CY_TYPED_AT(" in sql and ".vmark" in sql, sql
+    assert ("CY_RPROP_AT(" if "r.w" in text else "CY_TYPED_AT(") in sql, sql
 
 
-def test_a_reconstruction_with_no_marker_reads_as_before(scratch):
+@pytest.mark.parametrize("text", _READS)
+@pytest.mark.parametrize("typed_attr", [False, None], ids=["untyped", "unknown"])
+def test_an_untyped_namespaces_as_of_read_names_no_4_9_0_function(scratch, text, typed_attr):
+    """An untyped namespace may hold the functions an earlier release deployed: its as-of SQL is 4.8.0's."""
     eng = Engine(_state(), FakeStore(rows=[("Ann",)]))
-    run(eng, "MATCH (n:Person) RETURN n.name AS n_name")
+    if typed_attr is not None:
+        _typed(eng, typed_attr)
+    run(eng, text)
     [(sql, _)] = eng._store.sqls
-    assert "_AT(" not in sql and "vmark" not in sql, sql
+    assert not [n for n in _NAMES_4_9_0 if n in sql], sql

@@ -32,11 +32,7 @@ T055_PREFIXES = ("test_an_as_of_read",)
 
 
 #: (test function prefix, case id fragment or None, limit) for a run after T053-T055 (typed266_us4.WHY)
-LIMITS = (
-    ("test_an_as_of_read_answers_each_qualifier", "float_neg0", "L-asof-neg0"),
-    ("test_an_as_of_read_answers_each_qualifier", "float_nan", "L-asof-nonfinite"),
-    ("test_an_as_of_read_answers_each_qualifier", "float_inf", "L-asof-nonfinite"),
-)
+LIMITS: tuple = ()
 
 
 def limit_of(name: str) -> str:

@@ -185,15 +185,17 @@ def _scratch(records):
 
 
 @pytest.mark.parametrize("text, kind, stored", [
-    ("30", "integer", 30), ("0.5", "float", 0.5), ("1e+20", "float", 1e20), ("-0.0", "float", "-0.0"),
+    ("30", "integer", 30), ("0.5", "float", "0.5"), ("1e+20", "float", "1e+20"), ("1e+300", "float", "1e+300"),
+    ("-0.0", "float", "-0.0"), ("nan", "float", "nan"), ("-inf", "float", "-inf"),
     ("true", "boolean", "true"),
     ("[1,2]", "list", "[1, 2]"), ('{"a":1}', "map", '{"a": 1}'), ("", "string", "\x00"), ("x", "string", "x"),
     ("30", None, "30"), ("", None, ""),
 ])
 def test_a_scratch_node_value_is_stored_as_a_typed_writer_stores_it(text, kind, stored):
     """An as-of read's rows hold a typed value as the 4.9.0 node writer binds it (typed_kinds.node_stored), so the
-    readers type it as they type the live row, but -0.0, which a bound $DOUBLE stores as 0: its FloatText with marker
-    F, as a ledger commit stores it. An untyped (4.8.0) record's text is stored as 4.8.0 stored it."""
+    readers type it as they type the live row, but a float: its FloatText with marker F, as a ledger commit stores it
+    (a $DOUBLE reaches CY_TYPED_AT as IRIS's text, 301 digits for 1e300 and 0 for -0.0). An untyped (4.8.0) record's
+    text is stored as 4.8.0 stored it."""
     recs = [_node(1), _rec(1, 2, "set_prop", "node", "n", "k", None, text, "null" if kind else None, kind)]
     ((g, s, k, val, val_key, _mark),) = _scratch(recs)["rdf_props"]
     assert (val, type(val)) == (stored, type(stored))
@@ -218,7 +220,7 @@ def test_a_scratch_qualifier_is_the_leaf_a_typed_writer_stores(text, kind, leaf)
 @pytest.mark.parametrize("text, kind, mark", [
     ("true", "string", "S"), ("[1,2]", "string", "S"), ("\x00", "string", "S"), ("x", "string", None),
     ("", "string", None), ("1", "string", None), ("30", "integer", None), ("true", "boolean", None),
-    ("0.5", "float", None), ("nan", "float", None), ("-0.0", "float", "F"), ("true", None, None),
+    ("0.5", "float", "F"), ("nan", "float", "F"), ("-0.0", "float", "F"), ("1e+300", "float", "F"), ("true", None, None),
     ("[1,2]", None, None),
 ])
 def test_a_scratch_node_value_carries_the_marker_the_typed_writer_sets(text, kind, mark):
@@ -240,16 +242,6 @@ def test_a_scratch_relationship_carries_the_leaf_markers_the_typed_writer_sets(t
     ((*_, got),) = _scratch(recs)["rdf_edges"]
     assert (json.loads(got) if got else None) == marks
 
-
-def test_rows_have_marks_only_when_a_value_carries_one():
-    from iris_vector_graph.ledger import asof_scratch
-
-    plain = [_node(1), _rec(1, 2, "set_prop", "node", "n", "k", None, "true", None, None)]
-    assert asof_scratch.rows_have_marks(_scratch(plain)) is False
-    typed = [_node(1), _rec(1, 2, "set_prop", "node", "n", "k", None, "true", "null", "string")]
-    assert asof_scratch.rows_have_marks(_scratch(typed)) is True
-    rel = [_node(1), _rel(1), _rec(2, 1, "set_qual", "rel", "1", "k", None, "1", "null", "string")]
-    assert asof_scratch.rows_have_marks(_scratch(rel)) is True
 
 
 def test_the_oracle_reads_a_version_3_file_to_the_same_root(tmp_path):

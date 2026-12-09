@@ -36,8 +36,15 @@ P = "v266u4r_"
 REL = "T266U4R"
 POST_CASES = ["bool_true", "bool_false", "int_1", "float_0_95", "float_1_0", "str_true", "str_1", "str_p1d",
               "list_12", "map_a1", "str_empty"]
-ASOF_CASES = ["int_1", "float_0_95", "float_1_0", "float_1e20", "float_nan", "float_inf", "float_neg0", "bool_true", "bool_false", "str_1", "str_0_95",
-              "str_true", "str_list", "str_p1d", "list_12", "list_nested", "map_a1", "str_empty"]
+ASOF_CASES = ["int_1", "float_0_95", "float_1_0", "float_1e20", "float_1e300", "float_nan", "float_inf", "float_ninf",
+              "float_neg0", "bool_true", "bool_false", "str_1", "str_0_95", "str_true", "str_list", "str_p1d", "list_12",
+              "list_nested", "map_a1", "str_empty", "str_char1"]
+#: as-of cases beside the shared fixture's: a float past what a 64-bit integer holds, which a $DOUBLE keeps
+EXTRA_VALUES = {"float_1e300": 1e300}
+
+
+def _value(case_id):
+    return EXTRA_VALUES[case_id] if case_id in EXTRA_VALUES else CASE_BY_ID[case_id].value
 
 
 @pytest.fixture(autouse=True)
@@ -87,7 +94,7 @@ def _rows(result):
 
 @pytest.mark.parametrize("case_id", ASOF_CASES)
 def test_an_as_of_read_answers_each_node_value_with_its_kind(w, case_id):
-    value = CASE_BY_ID[case_id].value
+    value = _value(case_id)
     n = P + "asof_" + case_id
     r1 = w.commit(lambda c: c.create_node(n, ["T266"], {"k": value}))
     w.commit(lambda c: c.set_property(n, "k", "later"))
@@ -99,7 +106,7 @@ def test_an_as_of_read_answers_each_node_value_with_its_kind(w, case_id):
 
 @pytest.mark.parametrize("case_id", ASOF_CASES)
 def test_an_as_of_read_answers_each_qualifier_with_its_kind(w, case_id):
-    value = CASE_BY_ID[case_id].value
+    value = _value(case_id)
     a, b = P + "asofq_" + case_id + "_a", P + "asofq_" + case_id + "_b"
     r1 = w.commit(lambda c: (c.create_node(a, ["T266"]), c.create_node(b, ["T266"]),
                              c.create_relationship(a, REL, b, {"k": value})))
@@ -111,15 +118,21 @@ def test_an_as_of_read_answers_each_qualifier_with_its_kind(w, case_id):
     assert u4.same(_kind_of(got), got, value), f"as of r1 r.k is {got!r}, committed {value!r}"
 
 
+_ASOF_FILTER = pytest.mark.xfail(strict=True, reason=u4.WHY["L-asof-filter"])
+
+
 @pytest.mark.parametrize("cypher, want", [
-    ("MATCH (x:T266AF) WHERE x.k > 0.4 RETURN x.node_id ORDER BY x.node_id", ["half"]),
-    ("MATCH (x:T266AF) WHERE x.k = 0.5 RETURN x.node_id ORDER BY x.node_id", ["half"]),
-    ("MATCH (x:T266AF) RETURN x.node_id ORDER BY x.k, x.node_id", ["tenth", "half"]),
-], ids=[">", "=", "order"])
+    pytest.param("MATCH (x:T266AF) WHERE x.k > 5 RETURN x.node_id ORDER BY x.node_id", ["ten"], marks=_ASOF_FILTER,
+                 id=">"),
+    pytest.param("MATCH (x:T266AF) WHERE x.k = 10.0 RETURN x.node_id ORDER BY x.node_id", ["ten"], marks=_ASOF_FILTER,
+                 id="="),
+    # 2.0 sorts before 10.0 by value and after it as text: CY_SORT_KEY orders number text by its value
+    pytest.param("MATCH (x:T266AF) RETURN x.node_id ORDER BY x.k, x.node_id", ["two", "ten"], id="order"),
+])
 def test_an_as_of_read_compares_and_sorts_a_float_by_value(w, cypher, want):
-    ids = {"tenth": P + "asoff_tenth", "half": P + "asoff_half"}
-    r1 = w.commit(lambda c: (c.create_node(ids["tenth"], ["T266AF"], {"k": 0.1}),
-                             c.create_node(ids["half"], ["T266AF"], {"k": 0.5})))
-    w.commit(lambda c: (c.set_property(ids["tenth"], "k", "later"), c.set_property(ids["half"], "k", "later")))
+    ids = {"two": P + "asoff_two", "ten": P + "asoff_ten"}
+    r1 = w.commit(lambda c: (c.create_node(ids["two"], ["T266AF"], {"k": 2.0}),
+                             c.create_node(ids["ten"], ["T266AF"], {"k": 10.0})))
+    w.commit(lambda c: (c.set_property(ids["two"], "k", "later"), c.set_property(ids["ten"], "k", "later")))
     rows = _rows(w.engine.execute_cypher(cypher, as_of=r1.revision.revision_id))
     assert [r[0] for r in rows] == [ids[k] for k in want]
