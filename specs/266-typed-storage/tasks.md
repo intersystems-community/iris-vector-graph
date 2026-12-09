@@ -250,35 +250,37 @@ n.b, n.c`, `properties(n)`, `ORDER BY n.p`, a filter, a relationship `RETURN r.p
 
 ### Tests first
 
-- [ ] T057 [P] [US5] E2E upgrade tests from 4.8.0, 4.7.x, 3.x and 2.x namespaces (frozen DDL, the
+- [x] T057 [P] [US5] E2E upgrade tests from 4.8.0, 4.7.x, 3.x and 2.x namespaces (frozen DDL, the
       `tests/e2e/test_upgrade_dry_run_2x.py` pattern) holding the T002 fixture: every value reads as 4.8.0 read it
       (FR-011), pre-4.1.0 spellings read as strings (FR-012), in `tests/e2e/test_266_us5_upgrade_e2e.py`
-- [ ] T058 [P] [US5] E2E dry-run test proven read-only by a whole-namespace before/after snapshot, and an interrupted
+- [x] T058 [P] [US5] E2E dry-run test proven read-only by a whole-namespace before/after snapshot, and an interrupted
       upgrade resumed, in `tests/e2e/test_266_us5_dry_run_e2e.py`
 - [ ] ~~T059~~ [US5] Dropped (Tom, 2026-12-09; spec FR-017): an older IVG on an upgraded namespace is unsupported, so
       no test runs the 4.8.0 wheel against one. The upgrade tests (T057) hold that values written before the upgrade
       read as before.
-- [ ] T060 [P] [US5] E2E tests for `status()["typed_storage"]` and the three `verify()` drift kinds with their
+- [x] T060 [P] [US5] E2E tests for `status()["typed_storage"]` and the three `verify()` drift kinds with their
       repairs, in `tests/e2e/test_266_us5_status_verify_e2e.py`
-- [ ] T061 [P] [US5] E2E tests for `retype_legacy_booleans(properties, graph=, dry_run=)`: dry run read-only by
+- [x] T061 [P] [US5] E2E tests for `retype_legacy_booleans(properties, graph=, dry_run=)`: dry run read-only by
       snapshot, counts, the write, a named graph, in `tests/e2e/test_266_us5_retype_e2e.py`
-- [ ] T062 [P] [US5] E2E round trips: NDJSON export and import (4.8.0 file into 4.9.0, 4.9.0 file into an empty
+- [x] T062 [P] [US5] E2E round trips: NDJSON export and import (4.8.0 file into 4.9.0, 4.9.0 file into an empty
       namespace, the `$ivg_type` map escape), snapshot and restore (4.8.0 archive, 4.9.0 archive), spec 263 export
-      byte-stable twice, in `tests/e2e/test_266_us5_export_e2e.py`
-- [ ] T063 [P] [US5] E2E tests that a re-key, the legacy rescue and a graph move carry or kill markers (research R8),
+      byte-stable twice, in `tests/e2e/test_266_us5_export_e2e.py` (the export twice of a typed revision is
+      `tests/e2e/test_266_us4_history_e2e.py`'s)
+- [x] T063 [P] [US5] E2E tests that a re-key, the legacy rescue and a graph move carry or kill markers (research R8),
       and a case per existing delete path for the new dimension (AGENTS.md), in `tests/e2e/test_266_us5_rebuilds_e2e.py`
 
 ### Implementation
 
-- [ ] T064 [US5] `initialize_schema()` typed-storage step and its dry-run report; `status()["typed_storage"]` in
+- [x] T064 [US5] `initialize_schema()` typed-storage step and its dry-run report; `status()["typed_storage"]` in
       `iris_vector_graph/_engine/schema.py`
-- [ ] T065 [US5] `retype_legacy_booleans()` in `iris_vector_graph/_engine/nodes_edges.py` with the engine facade in
-      `iris_vector_graph/engine.py`
-- [ ] T066 [US5] Drift kinds `marker_contradicts_value`, `marker_without_row`, `classes_not_typed` in
+- [x] T065 [US5] `retype_legacy_booleans()` and its repair twin `prune_type_markers()` in
+      `iris_vector_graph/_engine/typed_admin.py` (`TypedAdminMixin`, a base of the engine in `iris_vector_graph/engine.py`)
+- [x] T066 [US5] Drift kinds `marker_contradicts_value`, `marker_without_row`, `classes_not_typed` in
       `iris_src/src/Graph/KG/GraphVerify.cls` and the Python `verify()` wrapper
-- [ ] T067 [US5] Typed NDJSON export/import and snapshot globals in `iris_vector_graph/_engine/snapshot.py`
-- [ ] T068 [US5] Re-key, legacy rescue and graph-move steps move or kill markers in `iris_vector_graph/schema.py`
-      and `iris_vector_graph/migrations/graph_scoped_embeddings.py`
+- [x] T067 [US5] Typed NDJSON export/import and snapshot globals in `iris_vector_graph/_engine/snapshot.py`
+- [x] T068 [US5] Re-key, legacy rescue and graph-move steps kill markers: the update and delete triggers kill the
+      marker of each row they touch, and `initialize_schema()`'s typed-storage step calls
+      `Graph.KG.TypedAdmin.PruneOrphans` for the markers at keys no row holds (data-model.md "Lifecycle")
 - [ ] T069 [US5] Phase gate: T057-T063 pass
 
 ## Phase 8: User Story 6 - ObjectScript callers get the same types (P3)

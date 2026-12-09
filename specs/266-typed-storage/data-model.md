@@ -105,7 +105,7 @@ fingerprint 4.9.0 deployed; a typed write compares it with `^IVG.Deploy("fingerp
 | `TRUNCATE TABLE`                               | fires no trigger: the truncating path kills the markers of its scope       |
 | older-IVG write that runs a statement          | killed by the trigger; value reads by bytes                                |
 | older-IVG write that runs no statement         | kept (the stated exception, FR-017)                                        |
-| re-key, legacy rescue, graph move              | moved or killed in the same step                                           |
+| re-key, legacy rescue, graph move              | killed: the row's UPDATE or DELETE fires the trigger; setup prunes orphans |
 | snapshot / NDJSON export                       | written as the value's kind                                                |
 | restore / import                               | set from the file's kind; a 4.8.0 file has none                            |
 
@@ -122,11 +122,19 @@ for each, and
 `BulkLoader`'s `%NOTRIGGER` insert kills any marker at the keys it inserts. The `val_key` backfill (`UPDATE ... SET
 val = val`, route N22) saves and restores the markers of the rows it touches, because its own trigger kills them.
 
+A re-key, the legacy rescue and a graph move change rows by statement, so the update and delete triggers kill the
+markers of every row they touch; the moved value reads by its bytes until a typed writer writes it again. Every
+`initialize_schema()` run's typed-storage step then calls `Graph.KG.TypedAdmin.PruneOrphans`, which kills every marker
+at a key no row holds; it runs there because the tables have this release's shape by then (the re-key runs on tables
+that do not yet). Markers are killed rather than moved because these paths rebuild a namespace before 4.9.0's typed
+writes have written to it.
+
 ## Validation (`verify()`, FR-016)
 
 - `marker_contradicts_value`: a marker kind the bytes cannot hold (`L` over text that is no JSON list, `I` over text
-  that is no number). Repair: kill the marker.
-- `marker_without_row`: a marker whose row is gone. Repair: kill it.
+  that is no number, `F` over text that is no number). Repair: kill the marker
+  (`engine.prune_type_markers(graph, dry_run=False)`).
+- `marker_without_row`: a marker whose row is gone. Repair: kill it (the same call).
 - `classes_not_typed`: `^IVG.Typed("fingerprint")` differs from the deployed classes. Repair: `initialize_schema()`.
 
 ## Ledger record (spec 213)
