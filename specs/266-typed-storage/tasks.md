@@ -157,8 +157,9 @@ n.b, n.c`, `properties(n)`, `ORDER BY n.p`, a filter, a relationship `RETURN r.p
 - [ ] T036 [US2] `create_edge(weight=)` writes a JSON number; `set_edge_weight`, `bulk_create_edges`, `store_edge`,
       `BulkLoader.load_edges`, temporal adoption rows set row markers, in `iris_vector_graph/_engine/nodes_edges.py`
       and `iris_vector_graph/bulk_loader.py`
-- [ ] ~~T037~~ [US2] Deferred to the release after 4.9.0 (Tom, 2026-12-08; spec Clarifications): temporal edge
-      attributes keep 4.8.0's typing; the i5 cells stay strict xfail with that reason
+- [ ] T037 [US2] Typed temporal edge attributes (FR-002; Tom, 2026-12-09, in place): `Graph.KG.TemporalIndex`
+      writes and reads `^KG("edgeprop")` values with their kinds, starting from the draft diff in the 4.9.0 bench
+      notes; the i5 cells flip from strict xfail to pass
 - [ ] T038 [US2] Relationship readers (`CY_REL_PROP` sites, `CY_RETYPE_MAP`, `RETURN r`, `properties(r)`) through
       `CY_RPROP_T` / `CY_RPROPS_MAP_T`; remove `parse_rel_prop_text`'s Python guess (AGENTS.md hard rule 1) in
       `iris_vector_graph/cypher/translator.py`, `iris_vector_graph/prop_values.py`, `iris_vector_graph/_engine/query.py`

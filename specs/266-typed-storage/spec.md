@@ -27,10 +27,6 @@ it ships in 4.9.0.
   for the process for at most 1 second, so a REVOKE takes effect on a live connection within 1 second; a refusal is
   never cached. SC-005 is split: within 5% for a caller holding %All, within 15% for one without it, documented in the
   UPGRADE notes (FR-010, SC-005).
-- Q: Temporal edge attributes (`^KG("edgeprop")`) are written by 4.8.0's `Graph.KG.TemporalIndex`, which FR-026 keeps
-  unchanged, and typing them in place changes three stored forms 4.8.0 reads. What does 4.9.0 do with them? → A: They
-  keep 4.8.0's typing in 4.9.0, documented in KNOWN_ISSUES and the UPGRADE notes; typing them moves to the release
-  after (FR-002, Out of Scope).
 - Q: 5 of the 261 pinned ledger-bytes tests commit strings that spell numbers (`"1"`, `"2"`), which 4.9.0 records as
   typed strings (contracts/ledger-format.md), so their records and exports change bytes. What happens to them? → A:
   Repin those 5, each with the reason written beside it; the other 256 stay byte for byte, 4.8.0 chains still
@@ -51,6 +47,8 @@ it ships in 4.9.0.
   2026-12-06 answer that the older IVG still works. The upgrade itself must keep every existing value's reading and
   be reasonably fast (SC-006), and existing ledger chains still verify (SC-007), because both are the namespace's
   data (FR-017, FR-026).
+- Q: With in-place changes allowed, are temporal edge attributes (`^KG("edgeprop")`) typed in 4.9.0? → A: Yes;
+  `Graph.KG.TemporalIndex` types them in place (FR-002). This replaces the 2026-12-08 answer that deferred them.
 
 ## Background
 
@@ -277,7 +275,8 @@ value and its kind with the Python answer.
   `create_node`, `create_edge` (all `on_exists` modes), `bulk_create_nodes`, `bulk_create_edges`, `store_node`,
   `BulkLoader` (`load_nodes`, `load_edges`, `bulk_ingest_edges` and the server-side loader), the NDJSON import,
   snapshot restore, Cypher `CREATE`, `SET` (`=`, `+=`, map replace), `MERGE` and its `ON CREATE` / `ON MATCH` sets,
-  the ledger's apply and its `post_commit_properties`, reification properties, and the ObjectScript writers in `Graph.KG.*` (`PropWrite`, including `SetVal`'s direct
+  the ledger's apply and its `post_commit_properties`, reification properties, temporal edge attributes
+  (`^KG("edgeprop")`), and the ObjectScript writers in `Graph.KG.*` (`PropWrite`, including `SetVal`'s direct
   global write, `LedgerApply`, the bulk classes).
 - **FR-003**: A write MUST happen when only the type changes (same text, other type), on every writer.
 - **FR-004**: Relationship property values MUST keep their type through Cypher writes: a number is stored as a
@@ -415,6 +414,4 @@ value and its kind with the Python answer.
 - The refusal of `SET r.total = r.a * r.b` (and `-`, `/`) on a relationship (line 203): the translator refuses the
   shape whatever the types are.
 - Temporal values (date, time, duration) as stored property types; they stay ISO strings as today.
-- Typed temporal edge attributes (`^KG("edgeprop")`): they keep 4.8.0's typing in 4.9.0 (Clarifications
-  2026-12-08).
 - Changing `Graph_KG.nodes`, `rdf_labels` or the embedding tables.
