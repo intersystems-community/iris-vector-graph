@@ -241,7 +241,9 @@ compares text; export versions 1 and 2 write values as strings.
 3. **State root.** It stays over text (rule L2), so 4.8.0 and 4.9.0 commits can interleave. A root that covers types
    (L1) would make 4.9.0's `verify()` fail after any 4.8.0 commit, which FR-017 rules out.
 4. **Diff, merge, revert (spec 265).** They compare (text, kind), never the state root alone: a type-only change
-   is a change to diff, merge and revert, though the root does not move. A test pins it (T052).
+   is a change to diff, merge and revert, though the root does not move. A test pins it (T052). A revert across a
+   record a 4.8.0 client wrote writes that record's value back untyped, because the record holds no kind: an
+   untyped write is what the record says, so the revert is faithful to it.
 5. **No-op skip.** `SetProp` and `MergeQuals` compare (kind, value), numbers by value; a type-only change is written
    through the typed `Prop_Set` twin and recorded.
 6. **Replay, diff, export.** State holds (text, kind or none). The export is version 3 only when a typed value is
