@@ -36,6 +36,15 @@ it ships in 4.9.0.
   Repin those 5, each with the reason written beside it; the other 256 stay byte for byte, 4.8.0 chains still
   verify, and the state-root oracle learns export version 3 (SC-007).
 
+### Session 2026-12-09
+
+- Q: The native query path (`Graph.KG.Cypher.Exec` and `Graph.KG.Cypher.Gen`) reads values by 4.8.0's rules, and
+  sending typed plans through SQL instead costs 4 to 10 times as much (ORDER BY with LIMIT +391%, a 1-hop ORDER BY
+  +536%, group and count +983%). How does 4.9.0 type the native path? → A: Exempt those two classes from FR-026: their
+  value reads become typed in place, with every method signature unchanged. The exemption holds only while the FR-017
+  tests that run the released 4.8.0 wheel's native queries against an upgraded namespace pass. A 4.8.0 client then
+  reads 4.9.0's marked values by their type and unmarked values as before (FR-026, FR-017).
+
 ## Background
 
 A stored property value does not always read back as the type it was written with. The two stores hold values
@@ -320,7 +329,10 @@ value and its kind with the Python answer.
 - **FR-026**: Typed behaviour MUST live behind new SQL function, procedure and method names. Every existing name keeps
   4.8.0's behaviour, because a 4.8.0 `initialize_schema()` puts 4.8.0's bodies back under the shared names. Before a
   typed write, 4.9.0 MUST check that its own classes are deployed, and redeploy them or refuse with an error naming
-  the cause.
+  the cause. Two classes are exempt: `Graph.KG.Cypher.Exec` and `Graph.KG.Cypher.Gen` read values typed in place,
+  with their method signatures unchanged, as long as the FR-017 tests that run the released 4.8.0 wheel's native
+  queries against an upgraded namespace pass. The deploy fingerprint covers both, so a 4.8.0 redeploy over them makes
+  4.9.0 refuse or redeploy as for any other class.
 
 #### Ledger
 
