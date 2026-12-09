@@ -8,11 +8,13 @@ setting the engine's flag (``_typed_on``) explicitly, never by a fake raising.
 from __future__ import annotations
 
 import json
+import math
 from unittest.mock import MagicMock
 
+import numpy as np
 import pytest
 
-from iris_vector_graph import typed_kinds
+from iris_vector_graph import prop_values, typed_kinds
 from iris_vector_graph._engine.nodes_edges import _server_loader_node
 from iris_vector_graph.engine import IRISGraphEngine
 from iris_vector_graph.schema import GraphSchema
@@ -185,3 +187,17 @@ def test_a_fhir_rebuild_kills_the_projected_keys_markers_in_a_typed_namespace(mo
     assert engine.fhir_graph_rebuild("fhir:NS:X") == {"status": "ok"}
     calls = [c.args[:2] for c in native.classMethodValue.call_args_list]
     assert (("Graph.KG.TypedNodeWrite", "KillProjected") in calls) is typed
+
+
+@pytest.mark.parametrize("value", [math.inf, -math.inf, math.nan, np.float64("inf"), np.float64("-inf"),
+                                   np.float64("nan")], ids=repr)
+def test_a_nan_or_infinity_is_marked_as_a_float(value):
+    """prop_value stores NaN and the infinities as their text ('nan', 'inf', '-inf'), the text the string 'inf' is
+    stored as; the marker F says it is the float, as it does for a float the ledger applies (data-model.md). Unmarked,
+    typed comparisons read it as the string and `n.p < 1` missed a stored -inf (SC-002)."""
+    assert prop_values.prop_value(value) in ("nan", "inf", "-inf")
+    assert node_mark(value) == "F"
+
+
+def test_a_finite_float_and_the_string_inf_carry_no_float_marker():
+    assert node_mark(2.5) == node_mark(np.float64(2.5)) == node_mark("inf") == node_mark("-inf") == ""

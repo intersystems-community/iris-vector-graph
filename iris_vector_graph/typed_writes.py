@@ -8,12 +8,15 @@ EXISTS`` the function runs only for a row the statement inserts, so a skipped du
 the value is bound bare, as in 4.8.0.
 
 The marker is ``typed_kinds.node_marker``'s: "S" for a string 4.8.0 reads back as another kind or value ('true',
-'false', JSON list or map text, the one-character ``"\\x00"``, text starting ``$Char(1)``), none for every other value,
-whose bytes say its kind.
+'false', JSON list or map text, the one-character ``"\\x00"``, text starting ``$Char(1)``); "F" for NaN or an
+infinity, which ``prop_values.prop_value`` stores as its text ('nan', 'inf', '-inf'), the FloatText a float the
+ledger applies is stored as with the same marker (data-model.md); none for every other value, whose bytes say its kind.
 """
 
 from __future__ import annotations
 
+import math
+import numbers
 from typing import Any, List
 
 from iris_vector_graph.typed_kinds import node_marker
@@ -23,8 +26,14 @@ NO_MARK = ""
 
 
 def node_mark(value: Any) -> str:
-    """The marker letter a node value is written with: "S" for a string 4.8.0 reads as another kind, else ''."""
-    return (node_marker("string", value) or NO_MARK) if isinstance(value, str) else NO_MARK
+    """The marker letter a node value is written with: "S" for a string 4.8.0 reads as another kind, "F" for NaN or an
+    infinity (stored as its text), else ''."""
+    if isinstance(value, str):
+        return node_marker("string", value) or NO_MARK
+    if (isinstance(value, numbers.Real) and not isinstance(value, (bool, numbers.Integral, numbers.Rational))
+            and not math.isfinite(float(value))):
+        return "F"
+    return NO_MARK
 
 
 def val_sql(schema: str, typed: bool) -> str:
