@@ -128,19 +128,20 @@ def test_a_body_reading_through_indirection_reads_around_privileges():
 
 
 def test_the_typed_check_block_checks_unless_all_or_a_fresh_pass():
-    """Spec 266: a typed reader's inline check passes for a process holding %All ($Roles contains it and $ListFind
-    confirms it), or when this process's last check of the table passed under the same $Namespace, $Username and
-    $Roles no more than 1 second ago (the entry's expiry lies between now and now + 1, so neither a clock step back nor
-    a stale entry passes); otherwise it runs RequireSelect and stores the entry only after RequireSelect returns, so a
-    refusal is never cached and a REVOKE takes effect within 1 second."""
+    """Spec 266: a typed reader's inline check passes for a process holding %All (",%All," in "," $Roles ","), or when
+    this process's last check of the table passed under the same $Namespace, $Username and $Roles no more than 1 second
+    ago (the entry's expiry lies between now and now + 1, so neither a clock step back nor a stale entry passes);
+    otherwise it runs RequireSelect and stores the entry only after RequireSelect returns, so a refusal is never cached
+    and a REVOKE takes effect within 1 second. A %All caller touches no variable (the body is no procedure block, so a
+    New costs every later access; measured 121 ns a call against 44 for this form, IVG470U4, 1M rows); the others New
+    the two the cache test uses, so the caller's own are untouched."""
     block = legacy.typed_select_check("S.t")
     entry = '%IVGTyped("S.t", $Namespace, $Username, $Roles)'
-    assert block.startswith('New ok, zc, zn Set ok = 0 If $Roles [ "%All" { If $ListFind($ListFromString($Roles), '
-                            '"%All") { Set ok = 1 } } ')
-    assert f"Set zc = $Get({entry}), zn = $ZHorolog If zc >= zn {{ If (zc - zn) <= 1 {{ Set ok = 1 }} }}" in block
-    assert block.endswith(f'If ok = 0 {{ Do {CHECK}"S.t") Set {entry} = $ZHorolog + 1 }} ')
-    assert block.count("Set ok = 1") == 2 and block.count(entry) == 2 and "^" not in block
-    tail = block[block.rindex("If ok = 0"):]
+    assert block.startswith('If (("," _ $Roles _ ",") [ ",%All,") = 0 { New zc, zn ')
+    assert f"Set zc = $Get({entry}), zn = $ZHorolog If (zc < zn) || ((zc - zn) > 1) {{ " in block
+    assert block.endswith(f'{{ Do {CHECK}"S.t") Set {entry} = $ZHorolog + 1 }} }} ')
+    assert block.count(entry) == 2 and "^" not in block and " ok" not in block
+    tail = block[block.rindex("If (zc"):]
     assert tail.index(CHECK) < tail.index(f"Set {entry}")
     # the DDL tokenizer's three characters (tests/unit/test_266_typed_udfs_ddl.py)
     assert "'" not in block and "?" not in block and not re.search(r":\d", block)
