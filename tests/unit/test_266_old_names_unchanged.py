@@ -1,8 +1,10 @@
 """Spec 266 FR-026 (T012): every SQL function, procedure and Graph.KG.* method 4.8.0 shipped keeps 4.8.0's body.
 
 A 4.8.0 ``initialize_schema()`` reinstalls 4.8.0's classes and ``CREATE OR REPLACE``s its functions under every
-shared name, and leaves names it does not know in place. So typed storage lives behind new names only: a changed body
-under an old name would answer one way until a 4.8.0 engine redeploys and another way after.
+shared name, and leaves names it does not know in place. So typed storage lives behind new names: a changed body
+under an old name would answer one way until a 4.8.0 engine redeploys and another way after. FR-026 (2026-12-09) lets
+typed behaviour change an existing name in place where that is simpler; each such name is in ``IN_PLACE_266`` with
+the task that changed it, and no other name may change.
 
 The 4.8.0 fingerprints are in ``tests/fixtures/bodies_480.json`` (``scripts/dev/gen_bodies_480.py`` from the tag).
 Release-4.9.0 had already changed eight method bodies before spec 266 (item 11's adjacency triggers, the BM25
@@ -46,6 +48,18 @@ CY_VALUE_TYPE_480 = (
 
 CURRENT = gen.bodies(*gen.sources_in_tree(REPO))
 
+#: 4.8.0 names spec 266 changes in place (FR-026, 2026-12-09), each with why.
+IN_PLACE_266 = {
+    "method:Graph.KG.TemporalIndex.WriteStores": "T037: stores each temporal edge attribute with its kind",
+    "method:Graph.KG.TemporalIndex.RemoveTemporalRow": "T037: a removed temporal edge takes its attribute markers",
+    "method:Graph.KG.TemporalIndex.EraseGraph": "T037: an erased graph takes its attribute markers",
+    "method:Graph.KG.TemporalIndex.EraseAll": "T037: erasing every graph takes every attribute marker",
+    "method:Graph.KG.TemporalIndex.PurgeBefore": "T037: a purged temporal edge takes its attribute markers",
+    "method:Graph.KG.TemporalIndex.PurgeRawBefore": "T037: a purged temporal edge takes its attribute markers",
+    "method:Graph.KG.TemporalIndex.GetEdgeAttrs": "T037: answers each attribute as the kind it was written as",
+    "method:Graph.KG.TemporalWindow.Row": "T037: answers each attribute as the kind it was written as",
+}
+
 
 def test_known_480_bodies_are_in_the_file():
     assert AT_480["sql:CY_TYPED"] == [gen.fingerprint(CY_TYPED_480)]
@@ -77,6 +91,8 @@ def test_the_file_is_what_the_tag_ships():
 def test_every_480_name_keeps_its_body():
     changed = {}
     for name, fps in AT_480.items():
+        if name in IN_PLACE_266:
+            continue
         now = CURRENT.get(name)
         allowed = BEFORE_266[name] if name in BEFORE_266 else fps
         if now != allowed:
@@ -91,3 +107,8 @@ def test_release_490_changes_before_266_are_listed_with_their_text():
     # each name release-4.9.0 changed is a 4.8.0 name, and its 4.9.0 text is recorded (no blanket exemption)
     assert set(BEFORE_266) <= set(AT_480)
     assert all(v for v in BEFORE_266.values()), "a 4.8.0 name was removed before spec 266"
+
+
+def test_a_name_changed_in_place_is_a_480_name_that_still_exists():
+    assert set(IN_PLACE_266) <= set(AT_480)
+    assert all(CURRENT.get(name) for name in IN_PLACE_266), "a name changed in place was removed"

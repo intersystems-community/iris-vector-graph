@@ -233,6 +233,9 @@ GROUPS: Dict[str, Group] = {
     "us266": Group("IVG_NS_IVG470TUS", "266US", "graph_kg"),
     # spec 266 US2: what each relationship writer stores, US2's scenarios and the row granularity of a marker
     "us2266": Group("IVG_NS_IVG470U2", "266U2", "graph_kg"),
+    # spec 266 T037: typed temporal edge attributes through every TemporalIndex route, the ledger's among them (it
+    # enables the ledger, so the namespace is the file's own)
+    "t037266": Group("IVG_NS_IVG470T7", "266T7", "graph_kg"),
 }
 #: Namespace variables an E2E module cannot be given per run, and why (tests/unit/test_460_gate_namespace_vars.py).
 SESSION_NAMESPACES: Dict[str, str] = {
