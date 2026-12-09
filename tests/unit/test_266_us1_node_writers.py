@@ -142,6 +142,7 @@ def test_bulk_create_nodes_server_path_calls_the_typed_twin_in_a_typed_namespace
 
     engine, _ = _engine(typed)
     engine.capabilities = IRISCapabilities(objectscript_deployed=True)
+    engine.__dict__["_typed_on"] = typed  # setting the capabilities clears the flag (engine.capabilities): pin it again
     monkeypatch.setattr(nodes_edges, "_ledger_check", lambda *a: None)  # no ledger on a fake connection
     monkeypatch.setattr(engine, "_iris_obj", lambda: MagicMock())
     monkeypatch.setattr(engine, "_check_nodes_written", lambda *a: None)
@@ -165,6 +166,7 @@ def test_bulk_ingest_edges_server_path_calls_the_typed_twin_in_a_typed_namespace
 
     engine, _ = _engine(typed)
     engine.capabilities = IRISCapabilities(objectscript_deployed=True)
+    engine.__dict__["_typed_on"] = typed  # setting the capabilities clears the flag (engine.capabilities): pin it again
     monkeypatch.setattr(nodes_edges, "_ledger_check", lambda *a: None)  # no ledger on a fake connection
     monkeypatch.setattr(engine, "_iris_obj", lambda: MagicMock())
     calls = []
