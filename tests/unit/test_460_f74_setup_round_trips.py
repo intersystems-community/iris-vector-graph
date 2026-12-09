@@ -351,7 +351,9 @@ def _fresh_setup(monkeypatch, grants_per_object=0):
 #: properties by its marker). 585 with CY_QMERGE_T, CY_QCOPY_T and CY_JLEAF_T (US2: a typed relationship SET's
 #: marker and copy, and a typed path relationship's leaf in a list).
 #: 590 with spec 266 US1's routine CY_MARK_PROP_T and the class Graph.KG.TypedNodeWrite at four round trips.
-FRESH_SETUP_ROUND_TRIPS = 590
+#: 604 with spec 266 US4's Graph.KG.TypedLedger and Graph.KG.TypedLedgerRedact (four calls each), its as-of readers
+#: CY_TYPED_AT and CY_RPROP_AT (one CREATE OR REPLACE each) and Graph.KG.TypedLedgerGenesis (four calls).
+FRESH_SETUP_ROUND_TRIPS = 604
 
 
 def test_a_fresh_setup_makes_a_fixed_number_of_round_trips(monkeypatch):

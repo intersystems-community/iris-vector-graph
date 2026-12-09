@@ -73,8 +73,9 @@ def test_a_digest_or_chain_hash_is_never_removed_by_any_class_but_the_admin_rese
 
 def test_only_the_commit_path_moves_the_head_and_its_names():
     got = _writers(r'Set\s+\^IVG\.Ledger\("(?:head|idBySeq|revById)"\)?\s*(?:,[^=]*)?=')
-    # Enable sets the head to 0 for the first genesis; WriteRevision moves it to each new revision
-    assert got == {("Ledger.cls", "WriteRevision"), ("Ledger.cls", "Enable")}, got
+    # Enable sets the head to 0 for the first genesis; WriteRevision moves it to each new revision. Spec 266 T055b:
+    # TypedLedger.Enable is Ledger.Enable with the typed genesis, and sets it the same way
+    assert got == {("Ledger.cls", "WriteRevision"), ("Ledger.cls", "Enable"), ("TypedLedger.cls", "Enable")}, got
 
 
 def test_the_eraser_touches_only_the_statement_index_of_the_ledger():

@@ -40,10 +40,13 @@ ROUTES = {"create_node": "N1", "store_node": "N2", "bulk_create_nodes": "N3", "c
           "cypher_set": "N17", "create_edge": "E1", "cypher_create_rel": "E10", "cypher_set_rel": "E13"}
 
 
-def venv_dir() -> Path:
-    if os.environ.get("IVG_VENV480"):
-        return Path(os.environ["IVG_VENV480"]).expanduser()
-    return Path.home() / ".cache" / "ivg-bench" / "spec-266" / "venv480"
+def venv_dir(version: str = VERSION) -> Path:
+    """The venv of `version` (4.8.0 by default; spec 266 T050 also runs 4.7.2): ``IVG_VENV<digits>`` when set (e.g.
+    ``IVG_VENV480``, ``IVG_VENV472``), else ``~/.cache/ivg-bench/spec-266/venv<digits>``."""
+    digits = version.replace(".", "")
+    if os.environ.get(f"IVG_VENV{digits}"):
+        return Path(os.environ[f"IVG_VENV{digits}"]).expanduser()
+    return Path.home() / ".cache" / "ivg-bench" / "spec-266" / f"venv{digits}"
 
 
 def _python(venv: Path) -> Path:
@@ -75,10 +78,10 @@ def installed_version(venv: Optional[Path] = None) -> Optional[str]:
     return probe["version"]
 
 
-def ensure_venv(venv: Optional[Path] = None) -> Path:
-    """The venv's python, with the 4.8.0 wheel installed from PyPI (made on first use)."""
-    venv = venv or venv_dir()
-    if installed_version(venv) == VERSION:
+def ensure_venv(venv: Optional[Path] = None, version: str = VERSION) -> Path:
+    """The venv's python, with the `version` wheel (4.8.0 by default) installed from PyPI (made on first use)."""
+    venv = venv or venv_dir(version)
+    if installed_version(venv) == version:
         return _python(venv)
     if str(venv.resolve()).startswith(("/tmp", "/private/tmp")) or str(venv).startswith("/tmp"):
         raise RuntimeError(f"refusing a venv under /tmp ({venv}): it does not survive a reboot")
@@ -86,10 +89,10 @@ def ensure_venv(venv: Optional[Path] = None) -> Path:
     if not _python(venv).is_file():
         subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True, timeout=600)
     subprocess.run([str(_python(venv)), "-I", "-m", "pip", "install", "--quiet", "--only-binary", DIST,
-                    f"{DIST}=={VERSION}"], check=True, cwd=str(venv), timeout=1800)
+                    f"{DIST}=={version}"], check=True, cwd=str(venv), timeout=1800)
     got = installed_version(venv)
-    if got != VERSION:
-        raise RuntimeError(f"{venv} imports iris-vector-graph {got!r} after installing {VERSION}")
+    if got != version:
+        raise RuntimeError(f"{venv} imports iris-vector-graph {got!r} after installing {version}")
     return _python(venv)
 
 
@@ -123,13 +126,14 @@ def decode(v):
 """
 
 
-def _run(code: str, payload: dict, timeout: int = 1800) -> dict:
-    """Run `code` in the 4.8.0 child with `payload` as JSON on stdin; answer the JSON of its last stdout line."""
-    py = ensure_venv()
+def _run(code: str, payload: dict, timeout: int = 1800, version: str = VERSION) -> dict:
+    """Run `code` in the `version` child (4.8.0 by default) with `payload` as JSON on stdin; answer the JSON of its
+    last stdout line."""
+    py = ensure_venv(version=version)
     venv = py.parent.parent
     prologue = (
         "import json, sys\nfrom pathlib import Path\nimport importlib.metadata as md\nimport iris_vector_graph\n"
-        f"assert md.version('iris-vector-graph') == {VERSION!r}, md.version('iris-vector-graph')\n"
+        f"assert md.version('iris-vector-graph') == {version!r}, md.version('iris-vector-graph')\n"
         f"assert Path(iris_vector_graph.__file__).resolve().is_relative_to(Path({str(venv.resolve())!r})), "
         "iris_vector_graph.__file__\n"
         "payload = json.loads(sys.stdin.read())\n"
@@ -138,7 +142,7 @@ def _run(code: str, payload: dict, timeout: int = 1800) -> dict:
                            capture_output=True, text=True, cwd=str(venv), timeout=timeout,
                            env=dict(os.environ, IVG_FORCE_CLASS_DEPLOY="1"))
     if child.returncode != 0:
-        raise RuntimeError(f"the 4.8.0 child failed ({child.returncode}):\n{child.stderr[-4000:]}")
+        raise RuntimeError(f"the {version} child failed ({child.returncode}):\n{child.stderr[-4000:]}")
     return json.loads(child.stdout.strip().splitlines()[-1])
 
 

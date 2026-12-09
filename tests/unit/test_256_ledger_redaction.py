@@ -222,6 +222,11 @@ class FakeServer:
         self.redact_response = redact_response or RECEIPT
         self.in_progress = in_progress
 
+    def get(self, name, *subs):
+        """^IVG.Typed("on") is unset: a namespace without typed storage, which redacts at Graph.KG.LedgerRedact."""
+        assert (name, subs) == ("^IVG.Typed", ("on",)), (name, subs)
+        return ""
+
     def classMethodValue(self, cls, method, *args):
         self.calls.append((cls, method, args))
         if cls == "Graph.KG.LedgerRedact" and method == "Redact":

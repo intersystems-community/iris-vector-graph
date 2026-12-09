@@ -47,7 +47,7 @@ def test_labels_are_rows_and_an_unreadable_label_set_is_the_marker_label():
 
 
 def test_properties_keep_the_empty_string_and_an_unreadable_one_is_the_marker():
-    rows = {(g, s, k): v for g, s, k, v, _vk in S.state_rows(_state())["rdf_props"]}
+    rows = {(g, s, k): v for g, s, k, v, _vk, _m in S.state_rows(_state())["rdf_props"]}
     assert rows[("", "a", "name")] == "Ann"
     assert rows[("", "a", "empty")] == ""  # an empty string is a value, and is not the marker
     assert rows[("", "b", "name")] == M
@@ -56,13 +56,13 @@ def test_properties_keep_the_empty_string_and_an_unreadable_one_is_the_marker():
 
 
 def test_the_value_key_is_the_first_128_characters():
-    props = {(g, s, k): vk for g, s, k, _v, vk in S.state_rows(_state())["rdf_props"]}
+    props = {(g, s, k): vk for g, s, k, _v, vk, _m in S.state_rows(_state())["rdf_props"]}
     assert props[("", "a", "long")] == "x" * 128
     assert props[("", "a", "name")] == "Ann"
 
 
 def test_a_relationship_is_a_row_with_its_qualifiers_typed_by_their_text():
-    edges = {(g, s, p, o): json.loads(q) for g, s, p, o, q, _ek in S.state_rows(_state())["rdf_edges"] if q}
+    edges = {(g, s, p, o): json.loads(q) for g, s, p, o, q, _ek, _qm in S.state_rows(_state())["rdf_edges"] if q}
     assert edges[("", "a", "KNOWS", "b")] == {"w": 1, "f": 0.5, "flag": True, "t": "text", "n": "007x"}
     assert edges[("g1", "a", "KNOWS", "d")] == {"w": M}
 
@@ -126,6 +126,36 @@ def test_the_tables_are_made_when_they_are_not_there_as_global_temporary_tables_
     assert any(d.startswith("CREATE SCHEMA") and S.SCHEMA in d for d in ddl)
     for t in ("nodes", "rdf_labels", "rdf_props", "rdf_edges"):
         assert any(f"CREATE GLOBAL TEMPORARY TABLE {S.SCHEMA}.{t}(" in d for d in ddl), t
+
+
+def test_tables_an_earlier_release_made_get_the_marker_columns(monkeypatch):
+    """Spec 266: IVGASOF1 tables a 4.8.0 read made have no marker columns. ensure adds them (it writes: ALTER TABLE)
+    and makes nothing else; a 4.8.0 client's inserts name their columns, so the added ones are no change to it."""
+    conn = MagicMock()
+    cur = MagicMock()
+    conn.cursor.return_value = cur
+    seen = []
+
+    def execute(sql, params=None):
+        text = " ".join(sql.split())
+        seen.append(text)
+        if " OR (" in text:
+            cur.fetchone.return_value = (2,)  # nodes and rdf_labels are as they were; the two marker columns are not
+        elif "COLUMN_NAME" in text:
+            cur.fetchone.return_value = (0,)
+        else:
+            cur.fetchone.return_value = (1,)
+
+    cur.execute.side_effect = execute
+    S.AsOfScratch(conn).ensure()
+    assert not [s for s in seen if s.upper().startswith("CREATE")]
+    alters = [s for s in seen if s.upper().startswith("ALTER")]
+    assert alters == [f"ALTER TABLE {S.SCHEMA}.rdf_props ADD COLUMN vmark VARCHAR(1)",
+                      f"ALTER TABLE {S.SCHEMA}.rdf_edges ADD COLUMN qmarks VARCHAR(4000)"]
+
+
+def test_new_tables_have_the_marker_columns():
+    assert "vmark VARCHAR(1)" in S._DDL["rdf_props"] and "qmarks VARCHAR(4000)" in S._DDL["rdf_edges"]
 
 
 def test_a_failure_to_make_them_says_so_and_what_to_do():

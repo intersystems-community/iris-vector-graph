@@ -63,8 +63,10 @@ _translation_typed: contextvars.ContextVar = contextvars.ContextVar("ivg_transla
 
 def _typed_on() -> bool:
     """Whether this translation reads and writes through spec 266's typed names: a typed namespace's engine, or
-    TYPED_READS forced on."""
-    return TYPED_READS or _translation_typed.get()
+    TYPED_READS forced on. Off for an as-of read (spec 265): the typed row readers read the live rdf_props by %ID and
+    the live markers, and an as-of read's rows are the scratch tables', so it reads as off and the readers type each
+    value from the bytes and markers its scratch row holds (`_as_of_marked`)."""
+    return (TYPED_READS and _translation_data_schema.get() is None) or _translation_typed.get()
 
 _PROP_VAL_COL = re.compile(r"^%EXACT\((p\d+)\.val\)$|^(p\d+)\.val$")
 
@@ -81,10 +83,18 @@ def _typed_prop_alias(sql: str) -> Optional[str]:
     return (m.group(1) or m.group(2)) if m else None
 
 
+def _as_of_marked() -> bool:
+    """An as-of read (spec 265) whose scratch rows carry markers (spec 266 T055, ``as_of_marks``)."""
+    return _as_of_marks.get() and _translation_data_schema.get() is not None
+
+
 def _typed_return_sql(sql: str) -> str:
-    """A RETURN column of a stored node value, `CY_TYPED(sql)`, or under TYPED_READS `CY_TYPED_ID` of its row."""
-    alias = _typed_prop_alias(sql) if _typed_on() else None
-    if alias is None:
+    """A RETURN column of a stored node value, `CY_TYPED(sql)`, or on a typed translation `CY_TYPED_ID` of its row. An
+    as-of read whose rows carry markers passes the row's own (`vmark`) to CY_TYPED_AT."""
+    alias = _typed_prop_alias(sql)
+    if alias is not None and _as_of_marked():
+        return f"{_fn('CY_TYPED_AT')}({sql}, {alias}.vmark)"
+    if alias is None or not _typed_on():
         return f"{_fn('CY_TYPED')}({sql})"
     return f"{_fn('CY_TYPED_ID')}({alias}.%ID)"
 
@@ -228,6 +238,22 @@ def unwind_by_index(used: list):
 #: Spec 265 (an as-of read): the schema that holds the four data tables (``_GRAPH_SCOPED_TABLES``) for the translation in
 #: progress, or None for the engine's own. The functions stay in the IVG Schema: only where the rows are read changes.
 _translation_data_schema: contextvars.ContextVar = contextvars.ContextVar("ivg_translation_data_schema", default=None)
+
+
+#: Spec 266 T055: the scratch rows of the as-of read being translated carry markers (``rdf_props.vmark``,
+#: ``rdf_edges.qmarks``), so its RETURN reads go through CY_TYPED_AT and CY_RPROP_AT. Off for a reconstruction with none,
+#: whose SQL then names no 4.9.0 function.
+_as_of_marks: contextvars.ContextVar = contextvars.ContextVar("ivg_as_of_marks", default=False)
+
+
+@contextlib.contextmanager
+def as_of_marks(on: bool):
+    """Translate an as-of read (inside ``data_schema``) whose scratch rows carry markers when ``on``."""
+    token = _as_of_marks.set(bool(on))
+    try:
+        yield
+    finally:
+        _as_of_marks.reset(token)
 
 
 @contextlib.contextmanager
@@ -7871,7 +7897,9 @@ def translate_to_sql(
     prefix when there is no engine, or the engine has none)."""
     schema = getattr(engine, "_schema_prefix", None)
     prop_set = _translation_prop_set.set(getattr(engine, "_prop_set_deployed", True) is not False)
-    typed = _translation_typed.set(getattr(engine, "_typed_storage", False) is True)
+    # an as-of read's rows are a reconstruction's scratch rows, read by their own bytes and markers (`_typed_on`)
+    typed = _translation_typed.set(getattr(engine, "_typed_storage", False) is True
+                                   and _translation_data_schema.get() is None)
     # whether the deployed CY_VLP_PATHS takes the `cols` argument (4.7.2); False leaves every path column in
     vlp_cols = getattr(engine, "_vlp_cols_deployed", True) is not False
     schema_token = _translation_schema.set(schema) if isinstance(schema, str) and schema else None
@@ -25424,7 +25452,12 @@ def _expr_propref_edge_alias(expr, context, alias):
         return "NULL"
     qualifiers = f"{alias}.qualifiers"
     read = f"{_rel_prop_fn(context)}({qualifiers}, '$.{_jsonpath_key(expr.property_name)}')"
-    read = _typed_rel_return_read(expr, qualifiers, read, context)
+    if _rel_prop_fn(context) == _fn("CY_REL_PROP") and _as_of_marked():
+        # the row's markers by its edge_id, which the undirected UNION CTE carries as a scratch row does
+        marks = f"(SELECT _m.qmarks FROM {_translation_data_schema.get()}.rdf_edges _m WHERE _m.edge_id = {alias}.edge_id)"
+        read = f"{_fn('CY_RPROP_AT')}({qualifiers}, {marks}, '$.{_jsonpath_key(expr.property_name)}')"
+    else:
+        read = _typed_rel_return_read(expr, qualifiers, read, context)
     return f"CASE WHEN {qualifiers} IS NULL THEN NULL ELSE {read} END"
 
 

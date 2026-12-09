@@ -323,8 +323,10 @@ def test_4_state_root_of_a_revision_and_an_export_read_by_the_oracle_agree_with_
         led.export_reconstruction(head.revision_id, path)
         with open(path, encoding="utf-8") as f:
             text = f.read()
-    # the head holds unreadable items, so it is an export of version 2: the oracle reads the markers itself
-    assert json.loads(text.splitlines()[0])["version"] == 2
+    # the head holds unreadable items and, since spec 266, qualifier strings that spell numbers, which are recorded
+    # typed (contracts/ledger-format.md; repinned by Tom 2026-12-09): an export of version 3, whose markers and typed
+    # values the oracle reads itself
+    assert json.loads(text.splitlines()[0])["version"] == 3
     assert oracle.state_root_from_export_text(text) == history.expected_root[head.seq]
 
 

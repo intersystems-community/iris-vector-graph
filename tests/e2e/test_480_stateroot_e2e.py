@@ -469,13 +469,19 @@ def _ref_root_of_export_file(path):
     """The root of an export file computed by the second implementation (tests/unit/test_480_ledger_state_root), from the
     file's lines alone: it imports nothing of IVG's tree."""
     nodes, rels = {}, {}
+
+    def text(values):
+        # spec 266: a qualifier string that spells a number is recorded typed, so the file is version 3 and holds it
+        # as {"type", "value"}; the root hashes its text (contracts/ledger-format.md; repinned by Tom 2026-12-09)
+        return {k: v["value"] if isinstance(v, dict) and set(v) == {"type", "value"} else v for k, v in values.items()}
+
     with open(path, encoding="utf-8") as f:
         for line in f:
             obj = json.loads(line)
             if obj["type"] == "node":
-                nodes[obj["id"]] = (list(obj["labels"]), dict(obj["props"]))
+                nodes[obj["id"]] = (list(obj["labels"]), text(obj["props"]))
             elif obj["type"] == "rel":
-                rels[(obj["s"], obj["p"], obj["o"], obj["graph"])] = dict(obj["quals"])
+                rels[(obj["s"], obj["p"], obj["o"], obj["graph"])] = text(obj["quals"])
     return _ref_root(nodes, rels)
 
 

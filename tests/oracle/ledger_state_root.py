@@ -142,7 +142,20 @@ def state_root(nodes: Dict[str, Any], statements: Iterable[Tuple[Any, ...]] = ()
     return interior({"n": _kind_root(node_entities), "r": _kind_root(rel_entities)}).hex()
 
 
-# --- reading an export file (version 1 and 2) ----------------------------------------------------------------------
+# --- reading an export file (versions 1, 2 and 3) ----------------------------------------------------------------------
+
+
+#: The kinds a version 3 typed value names (docs/ledger-state-root.md, "Reading a spec 263 export file", step 5).
+TYPED_KINDS = ("integer", "float", "boolean", "string", "list", "map")
+
+
+def _typed_text(value: Any) -> Optional[str]:
+    """The text of a version 3 typed value ``{"type": <kind>, "value": <text>}``, None for any other value."""
+    if isinstance(value, dict) and set(value) == {"type", "value"}:
+        if value["type"] not in TYPED_KINDS or not isinstance(value["value"], str):
+            raise ValueError("bad typed value: %r" % (value,))
+        return value["value"]
+    return None
 
 
 def _marker(value: Any) -> bool:
@@ -158,7 +171,7 @@ def state_root_from_export_text(text: str) -> str:
     version = 1
     if lines and lines[0].get("type") == "header":
         header = lines.pop(0)
-        if header.get("format") != "ivg-ledger-export" or header.get("version") not in (1, 2):
+        if header.get("format") != "ivg-ledger-export" or header.get("version") not in (1, 2, 3):
             raise ValueError("unknown export format")
         version = header["version"]
     nodes: Dict[str, Any] = {}
@@ -167,8 +180,11 @@ def state_root_from_export_text(text: str) -> str:
     def values(obj: Dict[str, Any]) -> Dict[str, Any]:
         out = {}
         for name, value in obj.items():
-            if _marker(value):
-                if version != 2:
+            text = _typed_text(value) if version == 3 else None
+            if text is not None:
+                out[name] = text  # the root hashes a typed value's text
+            elif _marker(value):
+                if version == 1:
                     raise ValueError("marker in a version 1 file")
                 out[name] = UNREADABLE
             else:
@@ -180,7 +196,7 @@ def state_root_from_export_text(text: str) -> str:
         if kind == "node":
             unread_node = False
             if "unreadable" in line:
-                if line["unreadable"] is not True or version != 2:
+                if line["unreadable"] is not True or version == 1:
                     raise ValueError("bad unreadable node line")
                 unread_node = True
                 if not line.get("labels") and not line.get("props"):
@@ -188,14 +204,14 @@ def state_root_from_export_text(text: str) -> str:
                     continue
             labels = line["labels"]
             if _marker(labels):
-                if version != 2:
+                if version == 1:
                     raise ValueError("marker in a version 1 file")
                 labels = UNREADABLE
             entry = (labels, values(line["props"]))
             nodes[line["id"]] = entry + (UNREADABLE,) if unread_node else entry
         elif kind == "rel":
             if "unreadable" in line:
-                if line["unreadable"] is not True or version != 2:
+                if line["unreadable"] is not True or version == 1:
                     raise ValueError("bad unreadable rel line")
                 statements.append((line["s"], line["p"], line["o"], line.get("graph"), UNREADABLE))
                 continue

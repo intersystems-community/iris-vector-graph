@@ -16,6 +16,7 @@ from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Set,
 
 from .append_only import RedactionAccount
 from .errors import LedgerVerificationReadError, ReconstructionTooLargeError
+from .record_types import REL_FLOAT_LEAVES, kind_of, record_kinds, typed
 from . import state_root as _state_root
 from .state_root import UNREADABLE, _Unreadable
 
@@ -65,6 +66,21 @@ class MutationRecord:
         return self.op == REDACTED_OP
 
     @property
+    def prior_kind(self) -> Optional[str]:
+        """Spec 266: the kind of the prior value a typed (version 2) record carries in its flags; None untyped."""
+        return record_kinds(self.flags)[0]
+
+    @property
+    def new_kind(self) -> Optional[str]:
+        """Spec 266: the kind of the new value a typed record carries; None for a version 1 record."""
+        return record_kinds(self.flags)[1]
+
+    @property
+    def version(self) -> int:
+        """2 for a record with type flags (``rv=2``), 1 for every other (4.8.0's canonical bytes)."""
+        return record_kinds(self.flags)[2]
+
+    @property
     def is_unreadable_mark(self) -> bool:
         """The record says an item could not be read (spec 265 FR-012)."""
         return self.op == MARK_UNREADABLE
@@ -98,6 +114,19 @@ class MutationRecord:
         (seq, ordinal, op, kind, eid, attr, prior, prior_null, new, new_null, graph, flags) = row[:12]
         digest, redacted_op = (row[12], row[13]) if len(row) >= 14 else (None, None)
         flag_list = [f for f in str(flags or "").split(",") if f]
+        # SQL sends a record text of "" as NULL and of $Char(0) as ''. A typed record means the string "\x00" by
+        # $Char(0); a 4.8.0 record is read as 4.8.0 reads it, both as "".
+        nul = "\x00" if record_kinds(flag_list)[2] == 2 else ""
+
+        def text(value, is_null):
+            if int(is_null or 0):
+                return None
+            if value is None:
+                return ""
+            if value == "":
+                return nul
+            return str(value)
+
         return cls(
             seq=int(seq),
             ordinal=int(ordinal),
@@ -105,8 +134,8 @@ class MutationRecord:
             entity_kind=str(kind),
             entity_id=str(eid),
             attr=str(attr or ""),
-            prior=None if int(prior_null or 0) else str(prior if prior is not None else ""),
-            new=None if int(new_null or 0) else str(new if new is not None else ""),
+            prior=text(prior, prior_null),
+            new=text(new, new_null),
             graph=_graph_key(graph),
             flags=flag_list,
             digest=str(digest) if digest else None,
@@ -390,7 +419,7 @@ class GraphState:
                     if not node.labels_unreadable:
                         node.labels.discard(r.attr)
                 elif op == "set_prop":
-                    node.props[r.attr] = r.new if r.new is not None else ""
+                    node.props[r.attr] = typed(r.new, r.new_kind) if r.new is not None else ""
                 elif op == "remove_prop":
                     node.props.pop(r.attr, None)
                 if node.implicit and not node.labels and not node.props:
@@ -425,7 +454,7 @@ class GraphState:
             if st is None:
                 return
             if op == "set_qual":
-                st.quals[r.attr] = r.new if r.new is not None else ""
+                st.quals[r.attr] = typed(r.new, r.new_kind) if r.new is not None else ""
             elif op == "remove_qual":
                 st.quals.pop(r.attr, None)
 
@@ -673,6 +702,20 @@ class DiffEntry:
         return DiffEntry(self.entity_kind, self.entity_id, self.attr, self.after, self.before, self.graph)
 
     @property
+    def before_kind(self) -> Optional[str]:
+        """Spec 266: the kind the record of the ``before`` value carried; None for an untyped value or none."""
+        return kind_of(self.before)
+
+    @property
+    def after_kind(self) -> Optional[str]:
+        """Spec 266: the kind the record of the ``after`` value carried; None for an untyped value or none."""
+        return kind_of(self.after)
+
+    def changes(self) -> bool:
+        """Whether the two sides differ: in text, or (spec 266) in the kind their records carry."""
+        return self.before != self.after or self.before_kind != self.after_kind
+
+    @property
     def rel_info(self) -> Optional[Dict[str, Any]]:
         """For relationship diff entries, return the parsed (s, p, o, graph) tuple.
 
@@ -707,6 +750,11 @@ class DiffEntry:
         }
         if self.graph is not None:
             wire["graph"] = self.graph
+        # spec 266: a side's kind, only when its record carried one, so an untyped diff's wire is 4.8.0's
+        if self.before_kind is not None:
+            wire["before_kind"] = self.before_kind
+        if self.after_kind is not None:
+            wire["after_kind"] = self.after_kind
         return wire
 
 
@@ -866,8 +914,8 @@ def compute_diff(records: Iterable[MutationRecord]) -> Diff:
             if r.prior_unreadable and lc.existed_before:
                 lc.attrs_before[ak] = UNREADABLE
             else:
-                lc.attrs_before[ak] = r.prior if lc.existed_before else None
-        lc.attrs_after[ak] = UNREADABLE if r.is_unreadable_mark else r.new
+                lc.attrs_before[ak] = typed(r.prior, r.prior_kind) if lc.existed_before else None
+        lc.attrs_after[ak] = UNREADABLE if r.is_unreadable_mark else typed(r.new, r.new_kind)
 
     # flush live lifecycles
     for (kind, eid, graph), lc in live.items():
@@ -887,9 +935,9 @@ def compute_diff(records: Iterable[MutationRecord]) -> Diff:
                     entries.append(DiffEntry(kind, eid, ak, None, after, graph))
         else:
             for ak, after in lc.attrs_after.items():
-                before = lc.attrs_before.get(ak)
-                if before != after:
-                    entries.append(DiffEntry(kind, eid, ak, before, after, graph))
+                entry = DiffEntry(kind, eid, ak, lc.attrs_before.get(ak), after, graph)
+                if entry.changes():
+                    entries.append(entry)
     entries.sort(key=_sort_key)
     return Diff(entries, redacted)
 
@@ -1031,6 +1079,9 @@ def _qual_same(ledger: Optional[str], table: Optional[str]) -> bool:
     """Whether the ledger's qualifier text and the tables' name the same value."""
     if ledger == table:
         return True
+    # spec 266: a relationship float NaN or infinity is stored as the JSON string "NAN", "INF" or "-INF"
+    if kind_of(ledger) == "float" and table == REL_FLOAT_LEAVES.get(str(ledger)):
+        return True
     if ledger is None or not isinstance(table, _TableValue):
         return False
     value = table.value
@@ -1045,6 +1096,29 @@ def _qual_same(ledger: Optional[str], table: Optional[str]) -> bool:
         return Decimal(ledger) == Decimal(str(value)) or float(ledger) == float(value)
     except (InvalidOperation, OverflowError, ValueError):
         return False
+
+
+def _typed_same(ledger: Optional[str], table: Optional[str]) -> bool:
+    """Spec 266: whether a node value a typed record names is the value the tables hold, where the two texts differ.
+
+    A float is compared by value, the sign of zero included: a node float a 4.9.0 writer stores is a ``$DOUBLE``,
+    which the two drivers read differently (5.4.0 a Python float, 5.4.1 IRIS's text, ``.5``), and the ledger records
+    its FloatText (``0.5``). The string NUL is IRIS's ``''`` (``$Char(0)``), which SQL answers as the empty string; its
+    marker tells the two apart, and verify() reads no marker. An untyped record keeps 4.8.0's comparison of texts."""
+    kind = kind_of(ledger)
+    if kind == "string":
+        return str(ledger) == "\x00" and table == ""
+    if kind != "float" or table is None:
+        return False
+    if not (_NUMBER_TEXT.fullmatch(table) or table.lower().lstrip("-") in ("nan", "inf")):
+        return False
+    try:
+        a, b = float(ledger), float(table)
+    except ValueError:
+        return False
+    if math.isnan(a) or math.isnan(b):
+        return math.isnan(a) and math.isnan(b)
+    return a == b and math.copysign(1.0, a) == math.copysign(1.0, b)
 
 
 def _plain(text: Optional[str]) -> Optional[str]:
@@ -1213,7 +1287,7 @@ def compare(replayed: GraphState, canonical: GraphState) -> Tuple[List[DiffEntry
             if va is UNREADABLE:
                 if vb is not None:
                     entries.append(DiffEntry("node", nid, f"prop:{k}", UNREADABLE, vb, graph))
-            elif va != vb:
+            elif va != vb and not _typed_same(va, vb):
                 entries.append(DiffEntry("node", nid, f"prop:{k}", va, vb, graph))
     unreadable_a = a["unreadable_rels"]
     for t in sorted(
@@ -1340,6 +1414,11 @@ def _adoption_items(entries: List[DiffEntry], replayed: GraphState) -> List[Dict
             # marker object never goes into the adoption payload, which is JSON text)
             items[-1]["prior"] = None
             items[-1]["prior_unreadable"] = True
+        elif kind_of(e.before) is not None and items:
+            # spec 266: the kind a typed record gave the value the ledger held; the payload carries its plain text,
+            # and Graph.KG.TypedLedgerGenesis.Adopt reads the adopted value's kind from the store
+            items[-1]["prior"] = str(e.before)
+            items[-1]["prior_type"] = kind_of(e.before)
     return items
 
 

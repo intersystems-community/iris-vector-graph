@@ -111,9 +111,9 @@ def test_node_guard(name, value, kind):
     elif kind in ("integer", "float", "null"):
         assert not guard  # an IRIS number or no row: never a marker
     elif kind == "string":
-        # the unmarked strings the guard lets through: '' (stored $Char(0), the bytes of the marked "\x00") and
-        # text starting [ or { that is no JSON list or map
-        assert guard == (name in ("str_empty", "str_bracket_text"))
+        # the unmarked strings the guard lets through: '' (stored $Char(0), the bytes of the marked "\x00"), text
+        # starting [ or { that is no JSON list or map, and text a ledger-applied float could be (marker F)
+        assert guard == (name in ("str_empty", "str_bracket_text", "str_0_95", "str_inf", "str_1e20"))
     else:
         # a boolean, list or map has the bytes of the string spelling it: the guard must let it through, and the
         # lookup finds no marker
@@ -164,7 +164,10 @@ def test_the_row_readers_guard_is_the_tables(name):
         assert f"(v = {_os_literal(text)})" in guard, text
     for prefix in tk.NODE_MARKED_PREFIXES:
         assert f"($Extract(v) = {_os_literal(prefix)})" in guard, prefix
-    assert guard.count(" || ") == len(tk.NODE_MARKED_TEXTS) + len(tk.NODE_MARKED_PREFIXES) - 1
+    float_guard = tk.node_float_guard_os("v")
+    assert float_guard in guard
+    rest = guard.replace(float_guard, "")
+    assert rest.count(" || ") == len(tk.NODE_MARKED_TEXTS) + len(tk.NODE_MARKED_PREFIXES)  # the last one joins F's
     assert body.count("^IVG.PropType(") == 1
 
 
@@ -185,3 +188,51 @@ def test_rel_stored_float_keeps_its_point():
     assert tk.rel_stored("float", math.nan) == '"NAN"'
     assert tk.rel_stored("float", -math.inf) == '"-INF"'
     assert json.loads(tk.rel_stored("string", "\x00")) == "\x00"
+
+
+# data-model.md: a node float the ledger applies is its FloatText (Python's repr) with marker F.
+LEDGER_FLOAT_TEXTS = ["0.5", "0.95", "-0.0", "1e+300", "1.5e-07", "100.0", "-2.5", "nan", "inf", "-inf"]
+
+
+@pytest.mark.parametrize("text", LEDGER_FLOAT_TEXTS)
+def test_node_guard_lets_the_text_of_a_ledger_applied_float_through(text):
+    assert tk.node_guard(text)
+
+
+@pytest.mark.parametrize("stored", [0.5, -0.5, 1.5, 1e300, 7, ".5", "-.5", "NAN", "Infinity", "abc", "1", "-7"])
+def test_node_guard_keeps_numbers_and_other_text_out(stored):
+    """An IRIS number says its kind, and text no FloatText spells cannot carry F: no lookup for either."""
+    assert not tk.node_guard(stored)
+
+
+#: The node readers that make the guard inside their ObjectScript, with the name of the value in each body.
+_NODE_READERS = {"CY_TYPED_ID": "v", "CY_SORT_ID": "v", "CY_PROPS_MAP_T": "v"}
+
+
+def _udf_body(name):
+    import re
+
+    from iris_vector_graph.schema import GraphSchema
+
+    for ddl in GraphSchema.get_procedures_sql_list("Graph_KG"):
+        if re.search(rf"CREATE OR REPLACE FUNCTION Graph_KG\.{name}\(", ddl):
+            return ddl[ddl.index("{"):]
+    raise AssertionError(name)
+
+
+@pytest.mark.parametrize("name", sorted(_NODE_READERS))
+def test_each_node_reader_makes_the_float_text_guard(name):
+    assert tk.node_float_guard_os(_NODE_READERS[name]) in _udf_body(name)
+
+
+def test_get_t_makes_the_float_text_guard():
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[2] / "iris_src/src/Graph/KG/Cypher/TypedProps.cls").read_text()
+    body = src[src.index("ClassMethod GetT("):src.index("ClassMethod RowLayout(")]
+    assert tk.node_float_guard_os("tVal") in body
+
+
+def test_properties_answer_an_f_marked_value_as_a_json_number():
+    body = _udf_body("CY_PROPS_MAP_T")
+    assert 'ElseIf m = "F" { Set j = $Case(v, "nan": "NaN", "inf": "Infinity", "-inf": "-Infinity", : v) }' in body
