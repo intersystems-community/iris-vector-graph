@@ -16,7 +16,8 @@ from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Set,
 
 from .append_only import RedactionAccount
 from .errors import LedgerVerificationReadError, ReconstructionTooLargeError
-from .record_types import REL_FLOAT_LEAVES, kind_of, record_kinds, typed
+from .record_types import REL_FLOAT_LEAVES, TypedText, kind_of, record_kinds, typed
+from ..typed_kinds import rel_reading_480
 from . import state_root as _state_root
 from .state_root import UNREADABLE, _Unreadable
 
@@ -1052,9 +1053,10 @@ _NUMBER_TEXT = re.compile(r"-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
 
 
 def _qualifier_text(v: Any) -> str:
-    """A table qualifier's JSON value as the comparison's text (a boolean is ``true``/``false``, as genesis writes it)."""
+    """A table qualifier's JSON value as the comparison's text (a boolean is ``true``/``false``, as genesis writes it,
+    with its kind, so a recorded string ``"true"`` is not it)."""
     if isinstance(v, bool):
-        return "true" if v else "false"
+        return TypedText("true" if v else "false", "boolean")
     if isinstance(v, (dict, list)):
         return _TableValue(json.dumps(v, separators=(",", ":"), ensure_ascii=False), v)
     if isinstance(v, int) or (isinstance(v, float) and math.isfinite(v)):
@@ -1076,7 +1078,16 @@ def _json_equal(a: Any, b: Any) -> bool:
 
 
 def _qual_same(ledger: Optional[str], table: Optional[str]) -> bool:
-    """Whether the ledger's qualifier text and the tables' name the same value."""
+    """Whether the ledger's qualifier text and the tables' name the same value.
+
+    Spec 266: a typed record of a string names a string, and one of another kind names no string. The table's leaf is
+    a string when it is a JSON string 4.8.0 reads as a string, or one its marker calls a string (``read_canonical``
+    gives every other JSON string, and a boolean, the kind it reads as)."""
+    lk, tk = kind_of(ledger), kind_of(table)
+    if lk is not None and table is not None:
+        table_is_string = tk == "string" or (tk is None and not isinstance(table, _TableValue))
+        if (lk == "string") != table_is_string:
+            return False
     if ledger == table:
         return True
     # spec 266: a relationship float NaN or infinity is stored as the JSON string "NAN", "INF" or "-INF"
@@ -1143,12 +1154,19 @@ def canonical_selects(schema: str) -> Dict[str, str]:
 
 
 def read_canonical(
-    conn, schema: str, tuple_stmt_lookup: Optional[Callable[[Tuple], Optional[str]]] = None
+    conn,
+    schema: str,
+    tuple_stmt_lookup: Optional[Callable[[Tuple], Optional[str]]] = None,
+    rel_markers: Optional[Callable[[Tuple], Dict[str, str]]] = None,
 ) -> GraphState:
     """Read the governed graph from the canonical tables (reserved props excluded, FR-014b).
 
     Statement ids come from the ledger's tuple index when a lookup is supplied; live
     edges without an identity get a synthetic key ``tuple:<json>``.
+
+    Spec 266: a qualifier leaf that is a JSON string 4.8.0 reads as another kind (``"0.8"`` is the number 0.8) is a
+    string only when its marker says so. ``rel_markers((s, p, o, graph))`` answers the row's marker letters by leaf; it
+    is asked once for a row holding such a string, and the leaf carries the kind it reads as.
     """
     st = GraphState()
 
@@ -1188,10 +1206,18 @@ def read_canonical(
                         # A temporal edge's structural row (ADR-0009) is derived from the temporal store, like
                         # ^KG, and is not a governed statement: temporal writes create no revisions (spec 213 US11).
                         continue
+                    marks = None
                     for k, v in parsed.items():
                         if v is None:
                             continue
-                        q[str(k)] = _qualifier_text(v)
+                        text = _qualifier_text(v)
+                        if isinstance(v, str):
+                            kind = rel_reading_480(json.dumps(v))[0]
+                            if kind != "string":
+                                if marks is None:
+                                    marks = rel_markers((s, p, o, g)) if rel_markers else {}
+                                text = TypedText(v, "string" if marks.get(str(k)) == "S" else kind)
+                        q[str(k)] = text
                 except (ValueError, TypeError) as e:
                     raise LedgerVerificationReadError(
                         f"could not read the qualifiers of the relationship {s} {p} {o} (graph {g}): {e}"
@@ -1491,7 +1517,20 @@ def verify(
             ) from e
         return str(v) if str(v) else None
 
-    canonical = read_canonical(conn, schema, lookup)
+    def rel_markers(t):
+        s, p, o, g = t
+        try:
+            # spec 266: a marker exists only on a typed namespace, whose classes answer for it
+            if not ledger._iris().isDefined("^IVG.QualType"):
+                return {}
+            got = ledger._iris().classMethodValue("Graph.KG.TypedStore", "QualKindsJson", g or "", s, p, o)
+        except Exception as e:
+            raise LedgerVerificationReadError(
+                f"could not read the type marker of ({s}, {p}, {o}, graph {g}): {type(e).__name__}: {e}"
+            ) from e
+        return json.loads(str(got) or "{}")
+
+    canonical = read_canonical(conn, schema, lookup, rel_markers)
     _drop_temporal_marked(replayed)
     entries, classification = compare(replayed, canonical)
     result = "equal" if not entries else "diverges"
