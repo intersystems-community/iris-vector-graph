@@ -128,12 +128,24 @@ def test_scenario_1_one_changeset_of_every_kind(w):
 
 
 def test_setting_null_removes_the_value_and_records_it(w):
+    """A null set is recorded as the removal it is: a set_prop with no new value would replay, in 4.8.0's state root
+    (Graph.KG.LedgerState) and replay, as the empty string."""
     n = P + "null"
     w.commit(lambda c: c.create_node(n, ["T266"], {"k": 30}))
     result = w.commit(lambda c: c.set_property(n, "k", None))
     assert w.node_read(n, "k") == (False, "null", None)
     (rec,) = w.records(result)
-    _check_record(rec, "set_prop", "k", "30", "integer", None, "null")
+    _check_record(rec, "remove_prop", "k", "30", "integer", None, "null")
+
+
+def test_setting_a_qualifier_null_removes_it_and_records_it(w):
+    a, b = _rel(w, P + "qnull")
+    w.commit(lambda c: c.create_relationship(a, REL, b, {"k": 0.5, "j": 1}))
+    result = w.commit(lambda c: c.set_qualifier((a, REL, b), "k", None))
+    u2.assert_row(w.conn, w.native, None, a, REL, b, {"j": 1}, where="set_qual null")
+    (rec,) = w.records(result)
+    _check_record(rec, "remove_qual", "k", "0.5", "float", None, "null")
+    assert w.commit(lambda c: c.set_qualifier((a, REL, b), "k", None)).unchanged
 
 
 def test_setting_null_where_there_is_no_value_changes_nothing(w):

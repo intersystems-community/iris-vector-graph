@@ -90,15 +90,48 @@ C2 = [["set_property", P + "a", "name", "Grace"], ["set_qualifier", [P + "a", R,
 C4 = [["set_property", P + "a", "note", "true"], ["set_property", P + "a", "age", "31"]]
 
 
-@pytest.fixture(scope="module")
-def history(tmp_path_factory):
-    import make_scratch_namespace  # scripts/dev, on the path through ns262
+class _ChainNotBuilt(AssertionError):
+    """The chain could not be committed: each test fails with the reason in its body, where its known-failure mark
+    (applied per test, at call time) covers it; a setup error would be no cell's answer."""
 
-    from iris_vector_graph.ledger import Changeset
+
+@pytest.fixture(scope="module")
+def _built(tmp_path_factory):
+    import make_scratch_namespace  # scripts/dev, on the path through ns262
 
     files = tmp_path_factory.mktemp("us4history")
     ns262.recreate(NS)
     try:
+        try:
+            got = _build(files)
+        except Exception as exc:  # noqa: BLE001 - kept and raised by each test that needs the chain
+            got = exc
+        yield got
+        if not isinstance(got, Exception):
+            got["w"].conn.close()
+    finally:
+        make_scratch_namespace.drop(NS)
+
+
+class _NotBuilt:
+    """Stands for the chain when it could not be built: any read of it fails the test, in the test's body."""
+
+    def __init__(self, exc: Exception):
+        self.exc = exc
+
+    def __getitem__(self, key):
+        raise _ChainNotBuilt(f"the chain was not built: {type(self.exc).__name__}: {self.exc}") from self.exc
+
+
+@pytest.fixture()
+def history(_built):
+    return _NotBuilt(_built) if isinstance(_built, Exception) else _built
+
+
+def _build(files):
+    from iris_vector_graph.ledger import Changeset
+
+    if True:
         old = _child("4.7.2", [{"do": "init"}, {"do": "enable"}, {"do": "commit", "actor": "user:v472", "ops": C1}])
         export_480 = files / "c2-480.ndjson"
         mid = _child("4.8.0", [{"do": "init"}, {"do": "commit", "actor": "user:v480", "ops": C2}])
@@ -115,11 +148,8 @@ def history(tmp_path_factory):
         c5 = w.ledger.commit(Changeset(actor="user:v490", actor_type="human")
                              .set_property(P + "a", "age", "30").set_qualifier((P + "a", R, P + "b"), "w", "1")
                              ).revision.revision_id
-        yield {"w": w, "revs": {"c1": c1, "c2": c2, "c3": c3, "c4": c4, "c5": c5}, "canon_before": canon_before,
-               "export_480": export_480, "files": files}
-        w.conn.close()
-    finally:
-        make_scratch_namespace.drop(NS)
+        return {"w": w, "revs": {"c1": c1, "c2": c2, "c3": c3, "c4": c4, "c5": c5}, "canon_before": canon_before,
+                "export_480": export_480, "files": files}
 
 
 def _records(w, rev):
@@ -140,6 +170,7 @@ def test_s3_4_9_0_verifies_the_mixed_chain(history):
 
 
 def test_s3_4_8_0_verifies_the_mixed_chain(history):
+    assert history["revs"]["c5"]
     got = _child("4.8.0", [{"do": "verify"}])
     assert got["verify_ok"], got["verify"]
 
@@ -177,8 +208,10 @@ def test_s5_a_diff_across_versions_keeps_each_recorded_kind(history):
     entries = {e.attr: e for e in w.ledger.diff(revs["c1"], revs["c3"]).entries if e.entity_id == P + "a"}
     assert (entries["prop:age"].before, entries["prop:age"].before_kind) == ("30", None)
     assert (entries["prop:age"].after, entries["prop:age"].after_kind) == ("30", "integer")
-    assert (entries["prop:ok"].after, entries["prop:ok"].after_kind) == ("true", "boolean")
+    # 4.7.2's unmarked 'true' already reads as True (FR-014), so c3's True over it is a no-op (FR-021): no entry
+    assert "prop:ok" not in entries
     assert (entries["prop:ratio"].after, entries["prop:ratio"].after_kind) == ("0.5", "float")
+    assert (entries["prop:tags"].after, entries["prop:tags"].after_kind) == ("[1,2]", "list")
     later = {e.attr: e for e in w.ledger.diff(revs["c3"], revs["c4"]).entries if e.entity_id == P + "a"}
     assert (later["prop:age"].before_kind, later["prop:age"].after, later["prop:age"].after_kind) == (
         "integer", "31", None)
@@ -189,4 +222,5 @@ def test_s5_a_reconstruction_holds_untyped_text_as_it_is(history):
     props = w.ledger.reconstruct(revs["c4"]).nodes[P + "a"].props
     assert (props["note"], getattr(props["note"], "kind", None)) == ("true", None)
     assert (props["age"], getattr(props["age"], "kind", None)) == ("31", None)
-    assert (props["ok"], props["ok"].kind) == ("true", "boolean")
+    assert (props["ok"], getattr(props["ok"], "kind", None)) == ("true", None)  # c3's True over it was a no-op
+    assert (props["ratio"], props["ratio"].kind) == ("0.5", "float")
