@@ -281,7 +281,7 @@ n.b, n.c`, `properties(n)`, `ORDER BY n.p`, a filter, a relationship `RETURN r.p
 - [x] T068 [US5] Re-key, legacy rescue and graph-move steps kill markers: the update and delete triggers kill the
       marker of each row they touch, and `initialize_schema()`'s typed-storage step calls
       `Graph.KG.TypedAdmin.PruneOrphans` for the markers at keys no row holds (data-model.md "Lifecycle")
-- [ ] T069 [US5] Phase gate: T057-T063 pass
+- [x] T069 [US5] Phase gate: T057-T063 pass (drivers 5.4.0 and 5.4.1)
 
 ## Phase 8: User Story 6 - ObjectScript callers get the same types (P3)
 

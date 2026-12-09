@@ -66,4 +66,5 @@ read as a wrapper. NaN and the infinities are `"NaN"`, `"Infinity"` and `"-Infin
 reads both forms in `{"kind": ...}` lines; a plain relationship string is read as 4.8.0 reads an unmarked leaf
 (`"1"` is the integer 1), so a 4.8.0 file reads after the import as it did where it came from. The ledger's
 reconstruction form (`{"type": ...}` lines) is not unwrapped. A snapshot archive adds the marker globals
-(`^IVG.PropType`, `^IVG.QualType`, `^IVG.EdgePropType`); a 4.8.0 archive restores with no markers.
+(`^IVG.PropType`, `^IVG.QualType`, `^IVG.EdgePropType`) and writes each `rdf_props` value as the kind it
+is stored as (`CY_TYPED`), whichever driver read it; a 4.8.0 archive restores with no markers.
