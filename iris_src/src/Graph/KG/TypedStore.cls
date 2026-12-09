@@ -219,6 +219,24 @@ ClassMethod GetQualLeaf(pGraph As %RawString = "", pS As %RawString = "", pP As 
 	Quit ""
 }
 
+/// The kind letters the markers of every row of (graph, s, p, o) give its leaves, whatever its ekey, as a JSON
+/// object {"leaf": "kind", ...}; "{}" when it has none (ledger verify, replay.read_canonical).
+ClassMethod QualKindsJson(pGraph As %RawString = "", pS As %RawString = "", pP As %RawString = "", pO As %RawString = "") As %String
+{
+	Set tG = ..Sub(pGraph), tS = ..Sub(pS), tP = ..Sub(pP), tO = ..Sub(pO)
+	Set tOut = {}, tE = ""
+	For {
+		Set tE = $Order(^IVG.QualType(tG, tS, tP, tO, tE), 1, tList)
+		Quit:tE=""
+		Set tPtr = 0
+		While $ListNext(tList, tPtr, tLeaf) {
+			Quit:'$ListNext(tList, tPtr, tKind)
+			Do tOut.%Set($Select(tLeaf=$Char(0): "", 1: tLeaf), tKind)
+		}
+	}
+	Quit tOut.%ToJSON()
+}
+
 /// Kill the row's marker. Answers 1.
 ClassMethod KillQual(pGraph As %RawString = "", pS As %RawString = "", pP As %RawString = "", pO As %RawString = "", pEkey As %RawString = "") As %Integer
 {

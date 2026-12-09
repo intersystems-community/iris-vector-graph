@@ -124,7 +124,7 @@ function in the "twin" column is applied to a stored property or qualifier leaf.
 
 ## New ObjectScript methods
 
-`Graph.KG.TypedStore`: `SetProp(g, s, key, kind)`, `GetProp(g, s, key)`, `KillProp(g, s, key)`, `SetQual(g, s, p, o,
+`Graph.KG.TypedStore`: `SetProp(g, s, key, kind)`, `GetProp(g, s, key)`, `KillProp(g, s, key)`, `QualKindsJson(g, s, p, o)` (every ekey's leaf letters, for ledger verify), `SetQual(g, s, p, o,
 ekey, overrides)`, `GetQual(...)`, `KillQual(...)`, `CheckDeployed()` (raises `<IVG typed classes not deployed>`),
 `Stage(...)` / `Flush()` for typed UPDATEs. `Graph.KG.TypedPropWrite`: `Prop_SetT`, `SetValT`.
 `Graph.KG.Cypher.TypedProps`: `GetT`, `RowLayout`. `Graph.KG.TypedLedgerApply`: typed twins for `SetProp`, `MergeQuals`,
