@@ -568,8 +568,13 @@ ClassMethod Emission(ByRef pQ, pW As %String, pT As %Integer, ByRef pL) [ Privat
 			}
 			Do ..Add(.pL, pT + 1, "Set r = $Order("_..Ref(tIdx, "gk, pB("_tVar_"), "_..Lit(tProp)_", """"")_")")
 			Set tVal = "$ListGet($Get("_..Ref(tData, "r")_"), "_tSlot_")"
+			If $ListGet(tItem, 3) = "" {
+				// a value its marker types (Exec.Typed, spec 266), looked up behind the row readers' guard
+				Do ..Add(.pL, pT + 1, "If r = """" { Set kv = kv_$ListBuild() } Else { Set tv = "_tVal_", tf = 1 Set:(tv = """") || (tv = $Char(0)) || (""[{""_$Char(1) [ $Extract(tv)) || (tv = ""true"") || (tv = ""false"") || (($Length(tv) < 40) && ($ASCII($ListBuild(tv), 2) < 3) && ($IsValidNum(tv) || (tv = ""nan"") || (tv = ""inf"") || (tv = ""-inf"") || (tv = ""NaN"") || (tv = ""Infinity"") || (tv = ""-Infinity""))) tv = ..Typed(pGName, pB("_tVar_"), "_..Lit(tProp)_", tv, .tf) Set kv = kv_$Select(tf: $ListBuild(tv), 1: $ListBuild()) }")
+				Continue
+			}
 			// a substring is a string, whatever it looks like
-			Set:$ListGet(tItem,3)'="" tVal = """s""_..Substring("_tVal_", $List($List(pQ(""ret""), "_tJ_"), 3))"
+			Set tVal = """s""_..Substring("_tVal_", $List($List(pQ(""ret""), "_tJ_"), 3))"
 			Do ..Add(.pL, pT + 1, "Set kv = kv_$Select(r = """": $ListBuild(), 1: $ListBuild("_tVal_"))")
 		}
 		Do ..Add(.pL, pT + 1, "If $Length(kv) < 400 {")

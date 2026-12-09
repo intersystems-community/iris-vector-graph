@@ -521,20 +521,23 @@ def _aggregate(expr, names: List[str], rel_names: Sequence[str] = ()) -> Dict[st
     raise _Decline
 
 
-def reads_stored_values(plan: Dict[str, Any]) -> bool:
-    """Whether `plan` reads a stored node value: a property other than the node id (`__id`) returned, sorted on,
-    grouped by, compared (a WHERE, an inline map, a cross filter). The executor reads a value's stored bytes with no
-    marker, so a typed namespace (spec 266) answers such a plan on the SQL path; a key that is not a name (a whole
-    node grouped by) counts as a read."""
-    agg = plan.get("agg") or {}
-    keys = [r[1] if len(r) > 1 else None for r in plan.get("returns") or ()]
-    keys += [o[1] for o in plan.get("order") or ()]
-    keys += [k[1] if len(k) > 1 else None for k in agg.get("keys") or ()]
-    for c in plan.get("cross") or ():
-        keys += [c[1], c[4]]
-    for spec in plan.get("nodes") or ():
-        keys += [p[0] for p in spec.get("props") or ()] + [c[0] for c in spec.get("cmp") or ()]
-    return any(k != _ID_KEY for k in keys)
+#: The plan parts in which the native executor compares a stored node value by its bytes, without its marker (spec
+#: 266): an inline map (`{k: 'x'}`), a WHERE comparison and a cross filter (`a.k = b.k`). A typed namespace answers a
+#: plan holding one on the SQL path. Returned columns, sort keys and grouping keys the executor reads typed
+#: (Graph.KG.Cypher.Exec and Gen, exempt from FR-026 by the spec's Clarifications 2026-12-09).
+TYPED_REROUTES = ("inline map", "comparison", "cross filter")
+
+
+def untyped_reads(plan: Dict[str, Any]) -> List[str]:
+    """The names in `TYPED_REROUTES` of the parts of `plan` that compare a stored node value other than the node id
+    (`__id`), in that order; [] when the executor reads every value the plan touches typed."""
+    nodes = plan.get("nodes") or ()
+    found = {
+        "inline map": any(p[0] != _ID_KEY for spec in nodes for p in spec.get("props") or ()),
+        "comparison": any(c[0] != _ID_KEY for spec in nodes for c in spec.get("cmp") or ()),
+        "cross filter": bool(plan.get("cross")),
+    }
+    return [name for name in TYPED_REROUTES if found[name]]
 
 
 def native_gate(engine) -> Optional[str]:

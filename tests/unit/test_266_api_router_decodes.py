@@ -46,3 +46,13 @@ def test_a_with_columns_marked_string_is_that_string():
     resp = client.post("/api/cypher", json={"query": "MATCH (n) WITH n.p AS x RETURN x"})
     assert resp.status_code == 200, resp.text
     assert resp.json()["rows"] == [["true"]]
+
+
+def test_an_untyped_namespace_answers_no_raw_mark_either():
+    # CY_TYPED marks a stored $DOUBLE "D", an integer "N" and text that starts with $Char(1) "S" in every namespace
+    client = _client([("n_node_id",), ("n_p",)], [("a", "\x01D0.5"), ("b", "\x01N7"), ("c", "\x01S\x01x"), ("d", "s")],
+                     typed=False)
+    resp = client.post("/api/cypher", json={"query": "MATCH (n) WHERE n.node_id IN $ids RETURN n.node_id, n.p",
+                                            "parameters": {"ids": ["a"]}})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["rows"] == [["a", 0.5], ["b", 7], ["c", "\x01x"], ["d", "s"]]

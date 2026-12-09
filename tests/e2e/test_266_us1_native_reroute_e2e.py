@@ -1,10 +1,12 @@
-"""Spec 266 T029 (c) (US1): on a typed namespace each query shape the native executor plans answers a stored string
-its marker types as that string, because the engine sends a plan that reads stored values to the SQL path.
+"""Spec 266 T029 (c) and the FR-026 exemption of Graph.KG.Cypher.Exec and Gen (US1): on a typed namespace each query
+shape the native executor plans answers a stored string its marker types as that string.
 
 Two nodes of a label of their own, linked by one relationship: the far node's `p` is the string '[1, 2]' (create_node
 stores the bytes, Graph.KG.TypedStore.SetProp sets the marker "S"). Each shape is one that `native_plan.plan_query`
 plans (asserted), run on an engine with native Cypher on; the expected answer is the string written, never a reader's
-output. The engine's `_typed_rerouted_sql` counts each reroute.
+output. A shape that returns, sorts or groups is answered by the executor, which reads the marker (`_native_answers`
+counts it); a shape that compares the value (`native_plan.TYPED_REROUTES`) goes to the SQL path
+(`_typed_rerouted_sql` counts it).
 
     IVG_NS_IVG470TUS=IVG470U3 pytest tests/e2e/test_266_us1_native_reroute_e2e.py
 """
@@ -49,6 +51,10 @@ def world():
     conn.close()
 
 
+#: the shapes whose plan compares the value, which a typed namespace answers on the SQL path
+REROUTED = {"filter", "inline map"}
+
+
 def _shapes(label):
     lb = label + "B"
     return {
@@ -68,8 +74,11 @@ def test_a_native_shape_reads_the_marked_string_as_the_string(world, shape):
     engine, label, _a, _b = world
     query, want = _shapes(label)[shape]
     assert native_plan.plan_query(parse_query(query), {}) is not None, f"{shape} is no native shape"
-    before = getattr(engine, "_typed_rerouted_sql", 0)
+    rerouted = shape in REROUTED
+    before = (getattr(engine, "_typed_rerouted_sql", 0), getattr(engine, "_native_answers", 0))
     res = engine.execute_cypher(query)
     assert not res.error, res.error
     assert res.rows == want and all(type(v) is type(w) for v, w in zip(res.rows[0], want[0]))
-    assert getattr(engine, "_typed_rerouted_sql", 0) == before + 1
+    after = (getattr(engine, "_typed_rerouted_sql", 0), getattr(engine, "_native_answers", 0))
+    expected = (before[0] + 1, before[1]) if rerouted else (before[0], before[1] + 1)
+    assert after == expected, f"{shape}: (rerouted, native) went {before} -> {after}"

@@ -1451,6 +1451,13 @@ ClassMethod ScanGroups(ByRef pQ, pI As %Integer, pKey, pGName As %String, pLabel
 					Set tVal = $ListGet($Get(@tData@(tId)), tSlot)
 					Set:tVal=$Char(0) tVal = ""  // a stored '' (Props.Get)
 				}
+				If ($ListGet(tItem, 3) = "") && ((tVal = "") || (tVal = $Char(0)) || ("[{"_$Char(1) [ $Extract(tVal)) || (tVal = "true") || (tVal = "false") || (($Length(tVal) < 40) && ($ASCII($ListBuild(tVal), 2) < 3) && ($IsValidNum(tVal) || (tVal = "nan") || (tVal = "inf") || (tVal = "-inf") || (tVal = "NaN") || (tVal = "Infinity") || (tVal = "-Infinity")))) {
+					Set tF = 1, tVal = ..Typed(pGName, tS, tProp, tVal, .tF)
+					If 'tF {
+						Set tVals = tVals_$ListBuild()
+						Continue
+					}
+				}
 				Set:$ListGet(tItem,3)'="" tVal = "s"_..Substring(tVal, $List(tItem, 3))
 				Set tVals = tVals_$ListBuild(tVal)
 			}
@@ -1599,7 +1606,8 @@ ClassMethod EmitGroups(ByRef pQ) [ Private ]
 				Set tSub(tJ) = +$Get(^||IVG.CypherRun("g", tG, tI + 1))
 				Continue
 			}
-			Set tSub(tJ) = ##class(Graph.KG.Cypher.SortKey).Key(..KeyValue(.pQ, tKeyJSON, tI, .tKeys), "x")
+			Set tKV = ..KeyValue(.pQ, tKeyJSON, tI, .tKeys)
+			Set tSub(tJ) = $Select($Extract(tKV) = $Char(1): ..TKey(tKV), 1: ##class(Graph.KG.Cypher.SortKey).Key(tKV, "x"))
 		}
 		Set tSeq = $Increment(pQ("seq")), tEntry = $ListBuild("g", tG)
 		If tN = 1 {
@@ -1653,7 +1661,7 @@ ClassMethod KeysJSON(ByRef pQ, pStored As %String, pOut As %Boolean = 0) As %Str
 			Do tRow.%Push(##class(%Library.DynamicArray).%New().%Push($List(tNode, 1)).%Push($List(tNode, 2)))
 		} ElseIf ($ListGet(tItem, 3) '= "") || ($List(tItem, 2) = "__id") {
 			Do tRow.%Push($Extract($List(tVals, tJ), 2, *), "string")
-		} ElseIf pOut {
+		} ElseIf pOut || ($Extract($List(tVals, tJ)) = $Char(1)) {
 			Do ..PushOut(tRow, $List(tVals, tJ))
 		} Else {
 			Do tRow.%Push($List(tVals, tJ))
@@ -1698,6 +1706,10 @@ ClassMethod OrderKey(ByRef pQ, pGName As %String, ByRef pB, pJ As %Integer) As %
 	// the id sorts as the SQL path's CY_SORT_KEY(node_id, 'x') does: a number-like id as the number
 	Quit:$List(tItem,2)="__id" ##class(Graph.KG.Cypher.SortKey).Key(pB($List(tItem, 1)), "x")
 	Set tVal = ##class(Graph.KG.Cypher.Props).Get(pGName, pB($List(tItem, 1)), $List(tItem, 2), .tFound)
+	If tFound && ((tVal = "") || (tVal = $Char(0)) || ("[{"_$Char(1) [ $Extract(tVal)) || (tVal = "true") || (tVal = "false") || (($Length(tVal) < 40) && ($ASCII($ListBuild(tVal), 2) < 3) && ($IsValidNum(tVal) || (tVal = "nan") || (tVal = "inf") || (tVal = "-inf") || (tVal = "NaN") || (tVal = "Infinity") || (tVal = "-Infinity")))) {
+		Set tVal = ..Typed(pGName, pB($List(tItem, 1)), $List(tItem, 2), tVal, .tFound)
+		Return:tFound&&($Extract(tVal)=$Char(1)) ..TKey(tVal)
+	}
 	Quit ##class(Graph.KG.Cypher.SortKey).Key($Select(tFound: tVal, 1: ""), "x")
 }
 
@@ -1765,6 +1777,9 @@ ClassMethod KeyValues(ByRef pQ, pGName As %String, ByRef pB) As %List [ Private 
 		} Else {
 			Set tVal = ##class(Graph.KG.Cypher.Props).Get(pGName, tS, tProp, .tFound)
 		}
+		If tFound && ($ListGet(tItem, 3) = "") && ((tVal = "") || (tVal = $Char(0)) || ("[{"_$Char(1) [ $Extract(tVal)) || (tVal = "true") || (tVal = "false") || (($Length(tVal) < 40) && ($ASCII($ListBuild(tVal), 2) < 3) && ($IsValidNum(tVal) || (tVal = "nan") || (tVal = "inf") || (tVal = "-inf") || (tVal = "NaN") || (tVal = "Infinity") || (tVal = "-Infinity")))) {
+			Set tVal = ..Typed(pGName, tS, tProp, tVal, .tFound)
+		}
 		If 'tFound {
 			Set tVals = tVals_$ListBuild()
 			Continue
@@ -1774,6 +1789,45 @@ ClassMethod KeyValues(ByRef pQ, pGName As %String, ByRef pB) As %List [ Private 
 		Set tVals = tVals_$ListBuild(tVal)
 	}
 	Quit tVals
+}
+
+/// Stored value pVal of node value (pGName, pS, pKey), as Props.Get answers it (or with a stored '' as $Char(0)), in
+/// the form the executor carries a typed value in (spec 266; FR-026 exempts this class, spec Clarifications
+/// 2026-12-09): pVal itself when its bytes read as it is, else $Char(1), its marker's letter (S B I F L M) and its
+/// stored text. Callers look the marker up only behind the row readers' guard (typed_kinds.node_guard: '', 'true',
+/// 'false', text starting [ { or $Char(1), and the float text a marker F holds: a short string that is a number,
+/// nan, inf, -inf, NaN, Infinity or -Infinity). Unmarked text starting $Char(1) is a string, as CY_TYPED_T reads it. A marker Z (null) sets
+/// pFound to 0. PushOut writes the form as CY_TYPED_T marks it; TKey sorts it as CY_SORT_T does.
+ClassMethod Typed(pGName As %String, pS As %String, pKey As %String, pVal As %String, ByRef pFound As %Boolean) As %String [ Private ]
+{
+	Quit:(pS="")||(pKey="") pVal
+	Set tM = $Get(^IVG.PropType($Select(pGName = "": $Char(0), 1: pGName), pS, pKey))
+	If tM = "" {
+		Quit:$Extract(pVal)'=$Char(1) pVal
+		Set tM = "S"
+	} ElseIf tM = "Z" {
+		Set pFound = 0
+		Quit ""
+	}
+	// a stored $Char(0) marked S is the one-character string (TypedProps.GetT)
+	Quit $Char(1)_tM_$Select((pVal = "") && (tM = "S"): $Char(0), 1: pVal)
+}
+
+/// The sort key of a typed value pV (Typed's form, or the form PushOut writes, which a second stage's keys hold):
+/// Graph_KG.CY_SORT_T's key of its text and kind, written with SortKey.Key as CY_SORT_T writes it with CY_SORT_KEY.
+ClassMethod TKey(pV As %String) As %String [ Private ]
+{
+	Set tM = $Extract(pV, 2), tV = $Extract(pV, 3, *)
+	// PushOut's letters: J the JSON of a boolean, list or map, N an integer, D a float
+	Set:tM="J" tM = $Select((tV = "true") || (tV = "false"): "B", $Extract(tV) = "[": "L", $Extract(tV) = "{": "M", 1: "I")
+	Set:(tM="N")||(tM="D") tM = "F"
+	Quit:(tV="")||(tM="Z") "z"
+	Quit:tM="S" "l"_tV
+	Quit:tM="B" "m"_(tV = "true")
+	Quit:(tM="I")||(tM="F") ##class(Graph.KG.Cypher.SortKey).Key(tV, "number")
+	Quit:tM="L" ##class(Graph.KG.Cypher.SortKey).Key(tV, "array")
+	Quit:tM="M" "a"_tV
+	Quit ##class(Graph.KG.Cypher.SortKey).Key(tV, "x")
 }
 
 /// A key's function pFn, $ListBuild("substring", start, length or -1), of value pVal: the SQL path's
@@ -1788,8 +1842,9 @@ ClassMethod Substring(pVal As %String, pFn As %List) As %String [ Private ]
 /// Push stored value pVal onto result row pRow (4.6.0 R263). JSON writes a $DOUBLE that is whole as an integer (5.0 as
 /// 5, 1E20 as 100000000000000000000), so the native path answered RETURN n.g of a stored 5.0 as 5 where the SQL path
 /// (CY_TYPED) answers 5.0: a $DOUBLE goes as CY_TYPED marks it, $Char(1) "D" and its text, and a string that begins
-/// with $Char(1) as $Char(1) "S" and itself; the engine decodes both (prop_values.decode_typed_text, the columns the
-/// SQL path reads through CY_TYPED). Anything else is pushed untyped, as before. A value of 40 characters or more is a
+/// with $Char(1) as $Char(1) "S" and itself (Typed reads it so); the engine decodes both (prop_values.decode_typed_text,
+/// the columns the SQL path reads through CY_TYPED). A value Typed read with its marker is pushed as CY_TYPED_T marks it
+/// (spec 266). Anything else is pushed untyped, as before. A value of 40 characters or more is a
 /// string (CY_TYPED's $ListBuild guard). Only rows written out use it: group keys and the second stage's rows compare
 /// the values themselves.
 ClassMethod PushOut(pRow As %Library.DynamicArray, pVal As %String) [ Private ]
@@ -1802,7 +1857,9 @@ ClassMethod PushOut(pRow As %Library.DynamicArray, pVal As %String) [ Private ]
 		}
 	}
 	If $Extract(pVal) = $Char(1) {
-		Do pRow.%Push($Char(1)_"S"_pVal, "string")
+		// a value Typed read: $Char(1), its marker's letter as CY_TYPED_T spells it (S a string, J a boolean, list or
+		// map's JSON, N an integer, D a float), and its text
+		Do pRow.%Push($Char(1)_$Case($Extract(pVal, 2), "B": "J", "L": "J", "M": "J", "I": "N", "F": "D", : $Extract(pVal, 2))_$Extract(pVal, 3, *), "string")
 		Quit
 	}
 	Do pRow.%Push(pVal)
@@ -1826,11 +1883,14 @@ ClassMethod Project(ByRef pQ, pGName As %String, ByRef pB, pOut As %Boolean = 0)
 			Continue
 		}
 		Set tVal = ##class(Graph.KG.Cypher.Props).Get(pGName, pB($List(tItem, 1)), $List(tItem, 2), .tFound)
+		If tFound && ($ListGet(tItem, 3) = "") && ((tVal = "") || (tVal = $Char(0)) || ("[{"_$Char(1) [ $Extract(tVal)) || (tVal = "true") || (tVal = "false") || (($Length(tVal) < 40) && ($ASCII($ListBuild(tVal), 2) < 3) && ($IsValidNum(tVal) || (tVal = "nan") || (tVal = "inf") || (tVal = "-inf") || (tVal = "NaN") || (tVal = "Infinity") || (tVal = "-Infinity")))) {
+			Set tVal = ..Typed(pGName, pB($List(tItem, 1)), $List(tItem, 2), tVal, .tFound)
+		}
 		If 'tFound {
 			Do tRow.%Push("", "null")
 		} ElseIf $ListGet(tItem, 3) '= "" {
 			Do tRow.%Push(..Substring(tVal, $List(tItem, 3)), "string")
-		} ElseIf pOut {
+		} ElseIf pOut || ($Extract(tVal) = $Char(1)) {
 			Do ..PushOut(tRow, tVal)
 		} Else {
 			Do tRow.%Push(tVal)  // untyped: a stored number stays a number, a string a string, as the driver reports them

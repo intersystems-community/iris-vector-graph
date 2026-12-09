@@ -233,6 +233,9 @@ GROUPS: Dict[str, Group] = {
     "us266": Group("IVG_NS_IVG470TUS", "266US", "graph_kg"),
     # spec 266 US2: what each relationship writer stores, US2's scenarios and the row granularity of a marker
     "us2266": Group("IVG_NS_IVG470U2", "266U2", "graph_kg"),
+    # spec 266 FR-017 for the native executor (test_266_fr017_native_e2e): a namespace the 4.8.0 wheel builds and
+    # writes, which this checkout upgrades and writes marked values into; the 4.8.0 wheel's native queries read both.
+    "nx266": Group("IVG_NS_IVG470TNX", "266NX", "name"),
 }
 #: Namespace variables an E2E module cannot be given per run, and why (tests/unit/test_460_gate_namespace_vars.py).
 SESSION_NAMESPACES: Dict[str, str] = {

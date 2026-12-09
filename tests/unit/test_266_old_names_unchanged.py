@@ -16,6 +16,8 @@ The known answers below are copied from v4.8.0's own source (``git show v4.8.0:i
 from __future__ import annotations
 
 import json
+import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -74,9 +76,25 @@ def test_the_file_is_what_the_tag_ships():
     assert regenerated["changed_before_266"] == BEFORE_266
 
 
+#: The classes whose value reads are typed in place (spec.md FR-026 and Clarifications 2026-12-09): the native
+#: executor's interpreter and its generator. Their method signatures stay 4.8.0's and they gain only private methods
+#: (the tests below); tests/e2e/test_266_fr017_native_e2e.py runs the released 4.8.0 wheel's native queries against
+#: them, which is what the exemption rests on.
+EXEMPT_CLASSES = {
+    "Graph.KG.Cypher.Exec": "FR-026 exemption, spec Clarifications 2026-12-09: typed native value reads in place",
+    "Graph.KG.Cypher.Gen": "FR-026 exemption, spec Clarifications 2026-12-09: typed native value reads in place",
+}
+
+
+def _exempt(name: str) -> bool:
+    return name.startswith("method:") and name[len("method:"):].rsplit(".", 1)[0] in EXEMPT_CLASSES
+
+
 def test_every_480_name_keeps_its_body():
     changed = {}
     for name, fps in AT_480.items():
+        if _exempt(name):
+            continue
         now = CURRENT.get(name)
         allowed = BEFORE_266[name] if name in BEFORE_266 else fps
         if now != allowed:
@@ -91,3 +109,30 @@ def test_release_490_changes_before_266_are_listed_with_their_text():
     # each name release-4.9.0 changed is a 4.8.0 name, and its 4.9.0 text is recorded (no blanket exemption)
     assert set(BEFORE_266) <= set(AT_480)
     assert all(v for v in BEFORE_266.values()), "a 4.8.0 name was removed before spec 266"
+
+
+def test_the_exemption_is_exactly_the_two_native_executor_classes():
+    exempted = {n[len("method:"):].rsplit(".", 1)[0] for n in AT_480 if _exempt(n)}
+    assert exempted == set(EXEMPT_CLASSES)
+    assert all("Clarifications 2026-12-09" in why for why in EXEMPT_CLASSES.values())
+
+
+_SIGNATURE = re.compile(r"^ClassMethod (\w+)\((.*)$", re.M)
+
+
+def _signatures(text: str) -> dict:
+    return {m.group(1): m.group(2) for m in _SIGNATURE.finditer(text)}
+
+
+@pytest.mark.parametrize("cls", sorted(EXEMPT_CLASSES))
+def test_an_exempt_class_keeps_every_4_8_0_signature_and_adds_only_private_methods(cls):
+    if not gen.revision_available(gen.TAG):
+        pytest.skip(f"{gen.TAG} is not in this clone; `git fetch --tags` to check the signatures")
+    rel = "iris_src/src/" + cls.replace(".", "/") + ".cls"
+    then = _signatures(subprocess.run(["git", "show", f"{gen.TAG}:{rel}"], cwd=REPO, capture_output=True, text=True,
+                                      check=True).stdout)
+    now = _signatures((REPO / rel).read_text(encoding="utf-8"))
+    assert {k: now.get(k) for k in then} == then, f"{cls}: a 4.8.0 method's signature changed or it was removed"
+    added = {k: v for k, v in now.items() if k not in then}
+    public = sorted(k for k, v in added.items() if "Private" not in v.rsplit("[", 1)[-1])
+    assert public == [], f"{cls}: new methods must be [ Private ] (no new public entry point): {public}"

@@ -302,7 +302,10 @@ n.b, n.c`, `properties(n)`, `ORDER BY n.p`, a filter, a relationship `RETURN r.p
       regenerate `docs/API_REFERENCE.md` with `scripts/dev/gen_api_reference.py`; UPGRADE notes (what the upgrade
       does, its time per million values, FR-017, row-level relationship markers, the no-statement exception,
       `retype_legacy_booleans()`, `= true` no longer matching `'1'`/`'True'`, `'inf'` text, idempotency keys for typed
-      changesets); CHANGELOG entries; run markdownlint and prettier on each file
+      changesets); CHANGELOG entries; run markdownlint and prettier on each file. KNOWN_ISSUES gains: the
+      one-character string NUL inside a list or map a query builds (`collect(n.p)`, `{v: n.p}`, `properties(n)`,
+      `[n.p][0]`) reads as `''`, because IRIS's JSON functions spell SQL's `''` as `"\u0000"` (4.6.0 R274); a property
+      holding NUL reads as NUL (strict xfails in `tests/e2e/test_266_us1_readers_e2e.py`)
 - [ ] T078 Full TCK on drivers 5.4.0 and 5.4.1, 0 regressions, 0 scenarios missing
 - [ ] T079 Installed-wheel test and a fresh-namespace deploy (AGENTS.md testing rules)
 - [ ] T080 `scripts/ci-parity.sh` and the parallel e2e gate (`env -u IVG_NAMESPACE IVG_GATE=1`)
