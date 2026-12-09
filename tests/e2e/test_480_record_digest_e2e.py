@@ -142,7 +142,11 @@ def test_2_the_three_kinds_of_record_the_note_covers_are_among_them(w):
         if r["op"] == "set_qual" and r["attr"] and r["prior"] is not None and r["new"] is not None
         and r["graph"] == G and r["flags"]
     ]
-    assert [(r["attr"], r["prior"], r["new"], r["flags"]) for r in every_field] == [("w", "1", "2", ["assigned_stmt"])]
+    # Spec 266: the changeset's "2" is a string that spells a number, so it is recorded typed, and the prior the typed
+    # apply read is the stored leaf "1" (a 4.8.0 reader takes it for an integer). Contracts/ledger-format.md; repinned
+    # by Tom 2026-12-09.
+    assert [(r["attr"], r["prior"], r["new"], r["flags"]) for r in every_field] == [
+        ("w", "1", "2", ["assigned_stmt", "pt=integer", "nt=string", "rv=2"])]
     non_ascii = [r for r in records if r["entity_id"] in IDS and r["op"] == "create_node"]
     assert sorted(r["entity_id"] for r in non_ascii) == sorted(IDS)
     nul_graph = [r for r in records if r["graph"] == "\x00"]

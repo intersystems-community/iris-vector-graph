@@ -154,24 +154,29 @@ An export file (header line, node lines, relationship lines, one JSON object per
 above. Reading it:
 
 1. A first line with `"type":"header"` is the header. If its `format` is not `ivg-ledger-export` or its `version` is
-   not `1` or `2`, stop: the file is in a format this document does not describe. A file with no header (written by
+   not `1`, `2` or `3`, stop: the file is in a format this document does not describe. A file with no header (written by
    4.7.x) is read the same way, as version 1.
 2. A line with `"type":"node"` is the node `id` with `labels` (a list) and `props` (an object of strings).
 3. A line with `"type":"rel"` is the relationship `(s, p, o, graph)` with `quals` (an object of strings); `graph` is
    `null` for the default graph. Ignore `stmt_id` if the file has it.
-4. Version 2 only: where an item could not be read, the file holds the marker `{"unreadable":true}` where its value
+4. Versions 2 and 3: where an item could not be read, the file holds the marker `{"unreadable":true}` where its value
    would be. A property or qualifier value that is the marker is `unreadable`; a `labels` that is the marker is an
    unreadable label set; a node line with `"unreadable":true` is an unreadable node, and it has `labels` and `props` only
    when it holds a label or a property that was recorded after the mark (then it is the `node_u` of "A node that could
    not be read and holds state"; a line with neither is the `unreadable` hash alone); a rel line with
    `"unreadable":true` is an unreadable relationship (it has no `quals`). Nothing else is a marker: the
-   empty string is a value, and an item that is not in the file is absent. A marker in a file that is not version 2, an
+   empty string is a value, and an item that is not in the file is absent. A marker in a version 1 file, an
    `unreadable` that is not `true`, or a marker object with any other key is an error. The reason a mark was made is
    not in the file and is not in the root.
-5. Build the tree as above and print the root.
+5. Version 3 only (spec 266): a property or qualifier value may be a typed value, `{"type":<kind>,"value":<text>}`,
+   where the kind is one of `integer`, `float`, `boolean`, `string`, `list`, `map` and the text is a string. The value
+   is its text: the root hashes text, never the kind. A typed value with another key, another kind or a text that is
+   not a string is an error, and so is any object other than the marker in a file that is not version 3.
+6. Build the tree as above and print the root.
 
-A file is version 2 exactly when it holds an unreadable item; the file of a graph with none is version 1, byte for
-byte as before. The importer that reads version 1 only refuses a version 2 file before it writes anything, because the
+A file is version 3 when it holds a typed value that is not a string 4.8.0 reads as that string
+(contracts/ledger-format.md, "Export"), else version 2 exactly when it holds an unreadable item; the file of a graph
+with neither is version 1, byte for byte as before. The importer that reads version 1 only refuses a version 2 file before it writes anything, because the
 tables hold values and cannot hold "could not be read".
 
 `iris_vector_graph.ledger.state_root.state_root_from_export(path)` does this, and `GraphLedger.state_root(revision_id)`
