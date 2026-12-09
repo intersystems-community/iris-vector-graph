@@ -120,7 +120,7 @@ def test_an_as_of_read_with_marked_rows_reads_a_relationship_leaf_with_its_row_m
 
 @pytest.mark.parametrize("shape", sorted(SHAPES))
 def test_an_as_of_read_without_marks_is_the_off_sql(shape, monkeypatch):
-    """A reconstruction with no marker (every 4.8.0 chain) reads as before: no 4.9.0 function is named, so a namespace
+    """An untyped namespace's as-of read (as_of_marks off) reads as before: no 4.9.0 function is named, so a namespace
     whose functions an earlier release deployed answers it."""
     with_marks_off = _as_of_sql(SHAPES[shape], False, monkeypatch)
     monkeypatch.setattr(translator, "TYPED_READS", False)

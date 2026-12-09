@@ -144,11 +144,6 @@ def _qualifier_marks(quals: Dict[str, Any]) -> Any:
     return json.dumps(marks, sort_keys=True) if marks else None
 
 
-def rows_have_marks(rows: Dict[str, List[Tuple]]) -> bool:
-    """Whether any row of :func:`state_rows` carries a marker: only then does an as-of read need the marker readers."""
-    return any(r[5] for r in rows["rdf_props"]) or any(r[6] for r in rows["rdf_edges"])
-
-
 def state_rows(state) -> Dict[str, List[Tuple]]:
     """The rows of the four tables for a reconstructed ``GraphState``.
 

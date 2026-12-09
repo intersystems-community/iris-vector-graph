@@ -243,16 +243,6 @@ def test_a_scratch_relationship_carries_the_leaf_markers_the_typed_writer_sets(t
     assert (json.loads(got) if got else None) == marks
 
 
-def test_rows_have_marks_only_when_a_value_carries_one():
-    from iris_vector_graph.ledger import asof_scratch
-
-    plain = [_node(1), _rec(1, 2, "set_prop", "node", "n", "k", None, "true", None, None)]
-    assert asof_scratch.rows_have_marks(_scratch(plain)) is False
-    typed = [_node(1), _rec(1, 2, "set_prop", "node", "n", "k", None, "true", "null", "string")]
-    assert asof_scratch.rows_have_marks(_scratch(typed)) is True
-    rel = [_node(1), _rel(1), _rec(2, 1, "set_qual", "rel", "1", "k", None, "1", "null", "string")]
-    assert asof_scratch.rows_have_marks(_scratch(rel)) is True
-
 
 def test_the_oracle_reads_a_version_3_file_to_the_same_root(tmp_path):
     """tests/oracle/ledger_state_root.py, written from docs/ledger-state-root.md alone, reads a version 3 export (a
