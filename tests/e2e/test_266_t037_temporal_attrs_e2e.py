@@ -248,7 +248,7 @@ KIND_CHANGES = {
 @pytest.mark.parametrize("first,then", list(KIND_CHANGES.values()), ids=list(KIND_CHANGES))
 @GRAPHS
 def test_an_update_to_the_same_text_as_another_kind_is_a_write(world, graph, first, then):
-    a, b = world.ids("fr003", _gid(graph), json.dumps(first))
+    a, b = world.ids("fr003", _gid(graph), json.dumps(first), json.dumps(then))
     _w_single(world, graph, a, b, {"k": first})
     assert same(_r_attrs(world, graph, a, b)["k"], first)
     _w_single(world, graph, a, b, {"k": then}, mode="update")
