@@ -495,8 +495,14 @@ def test_10_a_graph_with_fractional_qualifiers_verifies_equal_right_after_enable
     assert stored["w08"] == 0.8 and stored["onef"] == 1.0 and stored["tiny"] == 1e-5  # numbers, as bulk-loaded
     w.engine.ledger.enable()
     rows = w.sql(f"SELECT * FROM {w.schema}.ledger_records(1, 1, 1, 5000)")
-    genesis = {r[5]: r[8] for r in rows if r[2] == "set_qual"}  # attr -> new
-    assert genesis["w08"] == ".8" and genesis["onef"] == "1" and genesis["neg"] == "-.25"  # IRIS's spelling
+    genesis = {r[5]: (r[8], r[11]) for r in rows if r[2] == "set_qual"}  # attr -> (new, flags)
+    # spec 266: on a typed namespace genesis records each qualifier leaf with its kind and canonical text,
+    # repr(float) for a float (contracts/ledger-format.md, "Genesis and adoption"), where 4.8.0's genesis wrote IRIS's
+    # spelling (".8", "1", "-.25"). A ledger 4.8.0 wrote still verifies by value after the upgrade:
+    # tests/e2e/test_266_us5_ledger_upgrade_e2e.py
+    assert {k: genesis[k] for k in ("w08", "onef", "neg", "str")} == {
+        "w08": ("0.8", "genesis,pt=null,nt=float,rv=2"), "onef": ("1.0", "genesis,pt=null,nt=float,rv=2"),
+        "neg": ("-0.25", "genesis,pt=null,nt=float,rv=2"), "str": ("0.8", "genesis,pt=null,nt=string,rv=2")}
     report = w.verify()
     assert (report.result, report.differences) == ("equal", [])
 
@@ -515,11 +521,24 @@ def test_11_a_changed_qualifier_is_still_a_difference(w, graph):
     assert w.verify().result == "equal"
     set_quals('{"w": 0.9, "n": {"a": 1}}')
     report = w.verify()
-    assert [(d.attr, d.before, d.after) for d in report.differences] == [("qual:w", ".8", "0.9")]
+    assert [(d.attr, d.before, d.after) for d in report.differences] == [("qual:w", "0.8", "0.9")]  # repr, spec 266
     set_quals('{"w": 0.8, "n": {"a": 2}}')
     assert [(d.attr, d.before, d.after) for d in w.verify().differences] == [("qual:n", '{"a":1}', '{"a":2}')]
-    set_quals('{"w": "0.8", "n": {"a": 1}}')  # a string where there was a number: not the value genesis recorded
-    assert [(d.attr, d.before, d.after) for d in w.verify().differences] == [("qual:w", ".8", "0.8")]
+    # spec 266: an unmarked JSON string "0.8" reads as the number 0.8, as it did in 4.8.0 (data-model.md), so it is
+    # the value genesis recorded; a string "0.8" is one with a string marker, as a typed write outside the ledger
+    # leaves it, and is not
+    set_quals('{"w": "0.8", "n": {"a": 1}}')
+    assert w.verify().result == "equal"
+    ((ekey,),) = w.sql(f"SELECT ekey FROM {w.schema}.rdf_edges WHERE s = 'v472q1'")
+    from iris import IRISList
+
+    marker = IRISList()
+    marker.add("w")
+    marker.add("S")
+    gsub = graph or "\x00"
+    w.native.set(marker.getBuffer(), "^IVG.QualType", gsub, "v472q1", "R472", "v472q2",
+                 "\x00" if ekey in (None, "") else ekey)
+    assert [(d.attr, d.before, d.after) for d in w.verify().differences] == [("qual:w", "0.8", "0.8")]
     set_quals('{"w": 0.8, "n": {"a": 1}}')
     assert w.verify().result == "equal"
 

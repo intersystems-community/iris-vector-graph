@@ -77,7 +77,7 @@ def patched(monkeypatch):
     """The replay's reads, replaced where verify calls them: an empty store equal to an empty replay."""
     state = {"canonical": R.GraphState()}
 
-    def fake_read_canonical(conn, schema, lookup=None):
+    def fake_read_canonical(conn, schema, lookup=None, rel_markers=None):
         return state["canonical"]
 
     monkeypatch.setattr(R, "iter_records_sql", lambda conn, schema, a, b, **kw: iter(()))

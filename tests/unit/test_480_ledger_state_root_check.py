@@ -175,7 +175,7 @@ def with_records(monkeypatch):
         return iter([r for r in holder["records"] if a <= r.seq <= b])
 
     monkeypatch.setattr(R, "iter_records_sql", fake_iter)
-    monkeypatch.setattr(R, "read_canonical", lambda conn, schema, lookup=None: holder["canonical"])
+    monkeypatch.setattr(R, "read_canonical", lambda conn, schema, lookup=None, rel_markers=None: holder["canonical"])
     # the store comparison is not under test here (the histories are random and the store is the replay itself)
     monkeypatch.setattr(R, "compare", lambda replayed, canonical: ([], None))
     return holder
