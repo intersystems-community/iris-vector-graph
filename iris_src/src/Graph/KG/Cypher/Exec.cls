@@ -1451,7 +1451,7 @@ ClassMethod ScanGroups(ByRef pQ, pI As %Integer, pKey, pGName As %String, pLabel
 					Set tVal = $ListGet($Get(@tData@(tId)), tSlot)
 					Set:tVal=$Char(0) tVal = ""  // a stored '' (Props.Get)
 				}
-				If ($ListGet(tItem, 3) = "") && ((tVal = "") || (tVal = $Char(0)) || ("[{"_$Char(1) [ $Extract(tVal)) || (tVal = "true") || (tVal = "false") || (($Length(tVal) < 40) && ($ASCII($ListBuild(tVal), 2) < 3) && ($IsValidNum(tVal) || (tVal = "nan") || (tVal = "inf") || (tVal = "-inf") || (tVal = "NaN") || (tVal = "Infinity") || (tVal = "-Infinity")))) {
+				If ($ListGet(tItem, 3) = "") && ((tVal = "") || (tVal = $Char(0)) || ("[{"_$Char(1) [ $Extract(tVal)) || (tVal = "true") || (tVal = "false") || (((tVal = "nan") || (tVal = "inf") || (tVal = "-inf") || (($Find("0123456789", $Extract(tVal, 1 + ($Extract(tVal) = "-"))) > 1) && ($Find(tVal, ".") + $Find(tVal, "e")))) && ($ASCII($ListBuild(tVal), 2) < 3))) {
 					Set tF = 1, tVal = ..Typed(pGName, tS, tProp, tVal, .tF)
 					If 'tF {
 						Set tVals = tVals_$ListBuild()
@@ -1706,7 +1706,7 @@ ClassMethod OrderKey(ByRef pQ, pGName As %String, ByRef pB, pJ As %Integer) As %
 	// the id sorts as the SQL path's CY_SORT_KEY(node_id, 'x') does: a number-like id as the number
 	Quit:$List(tItem,2)="__id" ##class(Graph.KG.Cypher.SortKey).Key(pB($List(tItem, 1)), "x")
 	Set tVal = ##class(Graph.KG.Cypher.Props).Get(pGName, pB($List(tItem, 1)), $List(tItem, 2), .tFound)
-	If tFound && ((tVal = "") || (tVal = $Char(0)) || ("[{"_$Char(1) [ $Extract(tVal)) || (tVal = "true") || (tVal = "false") || (($Length(tVal) < 40) && ($ASCII($ListBuild(tVal), 2) < 3) && ($IsValidNum(tVal) || (tVal = "nan") || (tVal = "inf") || (tVal = "-inf") || (tVal = "NaN") || (tVal = "Infinity") || (tVal = "-Infinity")))) {
+	If tFound && ((tVal = "") || (tVal = $Char(0)) || ("[{"_$Char(1) [ $Extract(tVal)) || (tVal = "true") || (tVal = "false") || (((tVal = "nan") || (tVal = "inf") || (tVal = "-inf") || (($Find("0123456789", $Extract(tVal, 1 + ($Extract(tVal) = "-"))) > 1) && ($Find(tVal, ".") + $Find(tVal, "e")))) && ($ASCII($ListBuild(tVal), 2) < 3))) {
 		Set tVal = ..Typed(pGName, pB($List(tItem, 1)), $List(tItem, 2), tVal, .tFound)
 		Return:tFound&&($Extract(tVal)=$Char(1)) ..TKey(tVal)
 	}
@@ -1777,7 +1777,7 @@ ClassMethod KeyValues(ByRef pQ, pGName As %String, ByRef pB) As %List [ Private 
 		} Else {
 			Set tVal = ##class(Graph.KG.Cypher.Props).Get(pGName, tS, tProp, .tFound)
 		}
-		If tFound && ($ListGet(tItem, 3) = "") && ((tVal = "") || (tVal = $Char(0)) || ("[{"_$Char(1) [ $Extract(tVal)) || (tVal = "true") || (tVal = "false") || (($Length(tVal) < 40) && ($ASCII($ListBuild(tVal), 2) < 3) && ($IsValidNum(tVal) || (tVal = "nan") || (tVal = "inf") || (tVal = "-inf") || (tVal = "NaN") || (tVal = "Infinity") || (tVal = "-Infinity")))) {
+		If tFound && ($ListGet(tItem, 3) = "") && ((tVal = "") || (tVal = $Char(0)) || ("[{"_$Char(1) [ $Extract(tVal)) || (tVal = "true") || (tVal = "false") || (((tVal = "nan") || (tVal = "inf") || (tVal = "-inf") || (($Find("0123456789", $Extract(tVal, 1 + ($Extract(tVal) = "-"))) > 1) && ($Find(tVal, ".") + $Find(tVal, "e")))) && ($ASCII($ListBuild(tVal), 2) < 3))) {
 			Set tVal = ..Typed(pGName, tS, tProp, tVal, .tFound)
 		}
 		If 'tFound {
@@ -1795,9 +1795,9 @@ ClassMethod KeyValues(ByRef pQ, pGName As %String, ByRef pB) As %List [ Private 
 /// the form the executor carries a typed value in (spec 266; FR-026 exempts this class, spec Clarifications
 /// 2026-12-09): pVal itself when its bytes read as it is, else $Char(1), its marker's letter (S B I F L M) and its
 /// stored text. Callers look the marker up only behind the row readers' guard (typed_kinds.node_guard: '', 'true',
-/// 'false', text starting [ { or $Char(1), and the float text a marker F holds: a short string that is a number,
-/// nan, inf, -inf, NaN, Infinity or -Infinity). Unmarked text starting $Char(1) is a string, as CY_TYPED_T reads it. A marker Z (null) sets
-/// pFound to 0. PushOut writes the form as CY_TYPED_T marks it; TKey sorts it as CY_SORT_T does.
+/// 'false', text starting [ { or $Char(1), and string text of a ledger float's FloatText shape, typed_kinds.
+/// node_float_guard_os: nan, inf, -inf, or a digit after an optional - with a . or an e in the text). Unmarked text
+/// starting $Char(1) is a string, as CY_TYPED_T reads it. A marker Z (null) sets pFound to 0. PushOut writes the form as CY_TYPED_T marks it; TKey sorts it as CY_SORT_T does.
 ClassMethod Typed(pGName As %String, pS As %String, pKey As %String, pVal As %String, ByRef pFound As %Boolean) As %String [ Private ]
 {
 	Quit:(pS="")||(pKey="") pVal
@@ -1883,7 +1883,7 @@ ClassMethod Project(ByRef pQ, pGName As %String, ByRef pB, pOut As %Boolean = 0)
 			Continue
 		}
 		Set tVal = ##class(Graph.KG.Cypher.Props).Get(pGName, pB($List(tItem, 1)), $List(tItem, 2), .tFound)
-		If tFound && ($ListGet(tItem, 3) = "") && ((tVal = "") || (tVal = $Char(0)) || ("[{"_$Char(1) [ $Extract(tVal)) || (tVal = "true") || (tVal = "false") || (($Length(tVal) < 40) && ($ASCII($ListBuild(tVal), 2) < 3) && ($IsValidNum(tVal) || (tVal = "nan") || (tVal = "inf") || (tVal = "-inf") || (tVal = "NaN") || (tVal = "Infinity") || (tVal = "-Infinity")))) {
+		If tFound && ($ListGet(tItem, 3) = "") && ((tVal = "") || (tVal = $Char(0)) || ("[{"_$Char(1) [ $Extract(tVal)) || (tVal = "true") || (tVal = "false") || (((tVal = "nan") || (tVal = "inf") || (tVal = "-inf") || (($Find("0123456789", $Extract(tVal, 1 + ($Extract(tVal) = "-"))) > 1) && ($Find(tVal, ".") + $Find(tVal, "e")))) && ($ASCII($ListBuild(tVal), 2) < 3))) {
 			Set tVal = ..Typed(pGName, pB($List(tItem, 1)), $List(tItem, 2), tVal, .tFound)
 		}
 		If 'tFound {

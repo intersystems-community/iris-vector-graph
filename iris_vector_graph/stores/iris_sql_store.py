@@ -18,6 +18,7 @@ from iris_vector_graph.errors import GraphWriteError, PowerIterationFailedConver
 from iris_vector_graph.prop_values import prop_value, read_node_value
 from iris_vector_graph._validate import validate_graph_name
 from iris_vector_graph.result import IVGResult
+from iris_vector_graph.typed_kinds import node_value_sql
 from iris_vector_graph.routing import graph_scope_predicate
 from iris_vector_graph.security import quote_identifier
 
@@ -1125,6 +1126,7 @@ class IRISGraphStore:
         cursor = self.conn.cursor()
         labels_by_id: Dict[str, List[str]] = {}
         props_by_id: Dict[str, Dict[str, Any]] = {}
+        value_sql = node_value_sql(self._ivg_schema, bool(properties) and self._typed_writes())
         for start in range(0, len(node_ids), self._IN_CHUNK):
             chunk = node_ids[start : start + self._IN_CHUNK]
             placeholders = ",".join("?" * len(chunk))
@@ -1136,10 +1138,10 @@ class IRISGraphStore:
                 labels_by_id.setdefault(row[0], []).append(row[1])
 
             if properties:
-                # 4.6.0 R307: read as get_node() reads a value (CY_TYPED, prop_values.read_node_value). json.loads of
-                # every value read the API's '7' as 7 and a Cypher-written 0.95 as IRIS's text under driver 5.4.1
+                # read as get_node() reads a value (4.6.0 R307; prop_values.read_node_value): the row's typed read on a
+                # typed namespace (spec 266), else CY_TYPED(val)
                 cursor.execute(
-                    f'SELECT s, "key", {self._ivg_schema}.CY_TYPED(val) FROM {self._ivg_schema}.rdf_props '
+                    f'SELECT s, "key", {value_sql} FROM {self._ivg_schema}.rdf_props '
                     f"WHERE s IN ({placeholders}){scope}",
                     chunk + scope_args,
                 )

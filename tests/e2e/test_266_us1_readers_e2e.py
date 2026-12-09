@@ -155,8 +155,6 @@ KNOWN = {
     **{(r, "str_nul"): "IRIS's JSON functions spell SQL's '' ($Char(0)) as \"\\u0000\", so the engine reads \"\\u0000\" "
        "inside a list or map as '' (_decode_empty_json_strings, 4.6.0 R274) and the string NUL there cannot be told "
        "from '' (KNOWN_ISSUES entry, spec 266 T077)" for r in ("collect", "properties", "map_element")},
-    **{("store_get_nodes", c): "IRISGraphStore.get_nodes reads CY_TYPED(val), not the row's typed read (asked of "
-       "t266-store, T025)" for c in ("str_true", "str_false", "str_list", "str_map", "str_nul", "str_40_list")},
 }
 
 
