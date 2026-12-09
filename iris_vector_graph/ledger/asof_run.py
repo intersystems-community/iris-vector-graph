@@ -201,7 +201,9 @@ def run_as_of(
         raise AsOfUnreadableError(deps)
 
     rows = asof_scratch.state_rows(state)
-    with as_of_marks(asof_scratch.rows_have_marks(rows)):  # spec 266: the rows carry their revision's markers
+    # spec 266: a typed namespace reads every as-of row through the marker readers, which take the row's own markers
+    # (a relationship -0.0 needs none, and 4.8.0's CY_REL_PROP answers it 0.0); an untyped one keeps 4.8.0's SQL
+    with as_of_marks(getattr(engine, "_typed_storage", False) is True):
         sql_query = _translate(engine, parsed, parameters)
     if sql_query.var_length_paths or sql_query.is_transactional or not isinstance(sql_query.sql, str):
         raise AsOfUnsupportedError(

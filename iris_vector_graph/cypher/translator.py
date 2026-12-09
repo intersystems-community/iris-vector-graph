@@ -84,7 +84,7 @@ def _typed_prop_alias(sql: str) -> Optional[str]:
 
 
 def _as_of_marked() -> bool:
-    """An as-of read (spec 265) whose scratch rows carry markers (spec 266 T055, ``as_of_marks``)."""
+    """An as-of read (spec 265) of a typed namespace, whose scratch rows carry markers (spec 266 T055, ``as_of_marks``)."""
     return _as_of_marks.get() and _translation_data_schema.get() is not None
 
 
@@ -240,9 +240,9 @@ def unwind_by_index(used: list):
 _translation_data_schema: contextvars.ContextVar = contextvars.ContextVar("ivg_translation_data_schema", default=None)
 
 
-#: Spec 266 T055: the scratch rows of the as-of read being translated carry markers (``rdf_props.vmark``,
-#: ``rdf_edges.qmarks``), so its RETURN reads go through CY_TYPED_AT and CY_RPROP_AT. Off for a reconstruction with none,
-#: whose SQL then names no 4.9.0 function.
+#: Spec 266 T055: the as-of read being translated is a typed namespace's, whose scratch rows carry markers
+#: (``rdf_props.vmark``, ``rdf_edges.qmarks``), so its RETURN reads go through CY_TYPED_AT and CY_RPROP_AT. Off for an
+#: untyped namespace, whose SQL then names no 4.9.0 function.
 _as_of_marks: contextvars.ContextVar = contextvars.ContextVar("ivg_as_of_marks", default=False)
 
 
