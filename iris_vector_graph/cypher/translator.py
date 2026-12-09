@@ -73,10 +73,18 @@ def _typed_prop_alias(sql: str) -> Optional[str]:
     return (m.group(1) or m.group(2)) if m else None
 
 
+def _as_of_marked() -> bool:
+    """An as-of read (spec 265) whose scratch rows carry markers (spec 266 T055, ``as_of_marks``)."""
+    return _as_of_marks.get() and _translation_data_schema.get() is not None
+
+
 def _typed_return_sql(sql: str) -> str:
-    """A RETURN column of a stored node value, `CY_TYPED(sql)`, or under TYPED_READS `CY_TYPED_ID` of its row."""
-    alias = _typed_prop_alias(sql) if _typed_reads() else None
-    if alias is None:
+    """A RETURN column of a stored node value, `CY_TYPED(sql)`, or under TYPED_READS `CY_TYPED_ID` of its row. An as-of
+    read whose rows carry markers passes the row's own (`vmark`) to CY_TYPED_AT."""
+    alias = _typed_prop_alias(sql)
+    if alias is not None and _as_of_marked():
+        return f"{_fn('CY_TYPED_AT')}({sql}, {alias}.vmark)"
+    if alias is None or not _typed_reads():
         return f"{_fn('CY_TYPED')}({sql})"
     return f"{_fn('CY_TYPED_ID')}({alias}.%ID)"
 
@@ -121,6 +129,22 @@ def unwind_by_index(used: list):
 #: Spec 265 (an as-of read): the schema that holds the four data tables (``_GRAPH_SCOPED_TABLES``) for the translation in
 #: progress, or None for the engine's own. The functions stay in the IVG Schema: only where the rows are read changes.
 _translation_data_schema: contextvars.ContextVar = contextvars.ContextVar("ivg_translation_data_schema", default=None)
+
+
+#: Spec 266 T055: the scratch rows of the as-of read being translated carry markers (``rdf_props.vmark``,
+#: ``rdf_edges.qmarks``), so its RETURN reads go through CY_TYPED_AT and CY_RPROP_AT. Off for a reconstruction with none,
+#: whose SQL then names no 4.9.0 function.
+_as_of_marks: contextvars.ContextVar = contextvars.ContextVar("ivg_as_of_marks", default=False)
+
+
+@contextlib.contextmanager
+def as_of_marks(on: bool):
+    """Translate an as-of read (inside ``data_schema``) whose scratch rows carry markers when ``on``."""
+    token = _as_of_marks.set(bool(on))
+    try:
+        yield
+    finally:
+        _as_of_marks.reset(token)
 
 
 @contextlib.contextmanager
@@ -25041,7 +25065,12 @@ def _expr_propref_edge_alias(expr, context, alias):
     if is_edgescan:
         return "NULL"
     read = f"{_rel_prop_fn(context)}({alias}.qualifiers, '$.{_jsonpath_key(expr.property_name)}')"
-    if _typed_reads() and _rel_prop_fn(context) == _fn("CY_REL_PROP") and getattr(context, "_typed_rel_prop", False):
+    typed_rel = _rel_prop_fn(context) == _fn("CY_REL_PROP") and getattr(context, "_typed_rel_prop", False)
+    if typed_rel and _as_of_marked():
+        # the row's markers by its edge_id, which the undirected UNION CTE carries as a scratch row does
+        marks = f"(SELECT _m.qmarks FROM {_translation_data_schema.get()}.rdf_edges _m WHERE _m.edge_id = {alias}.edge_id)"
+        read = f"{_fn('CY_RPROP_AT')}({alias}.qualifiers, {marks}, '$.{_jsonpath_key(expr.property_name)}')"
+    elif typed_rel and _typed_reads():
         read = _typed_rel_prop_sql(alias, expr.property_name, read)
     return f"CASE WHEN {alias}.qualifiers IS NULL THEN NULL ELSE {read} END"
 

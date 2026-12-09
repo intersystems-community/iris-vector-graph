@@ -184,7 +184,7 @@ def run_as_of(
     import logging
     from dataclasses import replace
 
-    from iris_vector_graph.cypher.translator import _bind_dynamic_names, rewrite_ambiguous_param_unwind
+    from iris_vector_graph.cypher.translator import _bind_dynamic_names, as_of_marks, rewrite_ambiguous_param_unwind
 
     from . import asof_scratch
 
@@ -200,7 +200,9 @@ def run_as_of(
     if deps and unreadable == "fail":
         raise AsOfUnreadableError(deps)
 
-    sql_query = _translate(engine, parsed, parameters)
+    rows = asof_scratch.state_rows(state)
+    with as_of_marks(asof_scratch.rows_have_marks(rows)):  # spec 266: the rows carry their revision's markers
+        sql_query = _translate(engine, parsed, parameters)
     if sql_query.var_length_paths or sql_query.is_transactional or not isinstance(sql_query.sql, str):
         raise AsOfUnsupportedError(
             "this variable-length pattern is answered by the engine over the live graph's adjacency indexes (a shortest "
@@ -214,7 +216,7 @@ def run_as_of(
     scratch = asof_scratch.AsOfScratch(engine.conn)
     scratch.ensure()
     try:
-        scratch.load(state)
+        scratch.load_rows(rows)
         params = sql_query.parameters[0] if sql_query.parameters else []
         result = engine._store.execute_sql(sql_query.sql, params)
     except BaseException:

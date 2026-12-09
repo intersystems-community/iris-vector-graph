@@ -5,8 +5,7 @@ A tenant's typed records (an integer, a list, a string a 4.8.0 reader takes for 
 removal recorded from a null set) are erased and redacted. Each tombstone, read from ``^IVG.Ledger("rec")`` itself,
 keeps only the flags a 4.8.0 record has: no ``pt=``, no ``nt=``, no ``rv=2``. Its digest is the one the record had, so
 4.9.0's verify and verify_chain pass, and so does the released 4.8.0 wheel's verify, run as a client in a child
-interpreter (tests/e2e/helpers/legacy_480.py). No float is committed: 4.8.0's verify reads a stored 0.5 as '.5'
-(typed266_us4.WHY "L-480-verify"), which is not this test's subject.
+interpreter (tests/e2e/helpers/legacy_480.py). Floats and 4.8.0's verify are tests/e2e/test_266_us4_float_e2e.py's.
 
     IVG_NS_IVG470U4=IVG470U4 IVG_VENV480=... pytest tests/e2e/test_266_us4_redact_e2e.py
 """

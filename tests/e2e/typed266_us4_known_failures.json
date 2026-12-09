@@ -1,21 +1,9 @@
 {
 "cells": {
-"test_a_kind_change_on_a_node_is_written_and_recorded[str_empty-str_nul]": "L-nul",
-"test_a_kind_change_on_a_qualifier_is_written_and_recorded[str_empty-str_nul]": "L-nul",
-"test_an_as_of_read_answers_each_node_value_with_its_kind[str_list]": "L-asof-marker",
-"test_an_as_of_read_answers_each_node_value_with_its_kind[str_true]": "L-asof-marker",
-"test_an_as_of_read_answers_each_qualifier_with_its_kind[str_0_95]": "L-asof-marker",
-"test_an_as_of_read_answers_each_qualifier_with_its_kind[str_1]": "L-asof-marker",
-"test_an_as_of_read_answers_each_qualifier_with_its_kind[str_list]": "L-asof-marker",
-"test_an_as_of_read_answers_each_qualifier_with_its_kind[str_true]": "L-asof-marker",
-"test_create_relationship_writes_and_records_each_kind[str_nul]": "L-nul",
-"test_node_properties_write_and_record_each_kind[float_neg0-create_node]": "L-neg0",
-"test_node_properties_write_and_record_each_kind[float_neg0-upsert_node]": "L-neg0",
-"test_node_properties_write_and_record_each_kind[str_nul-create_node]": "L-nul",
-"test_node_properties_write_and_record_each_kind[str_nul-upsert_node]": "L-nul",
-"test_s3_4_8_0_verifies_the_mixed_chain": "L-480-verify",
-"test_set_property_writes_and_records_each_kind[float_neg0]": "L-neg0",
-"test_set_property_writes_and_records_each_kind[str_nul]": "L-nul",
-"test_set_qualifier_writes_and_records_each_kind_and_keeps_the_other_leaves[str_nul]": "L-nul"
+"test_an_as_of_read_answers_each_node_value_with_its_kind[str_true]": "L-asof-decode",
+"test_an_as_of_read_answers_each_qualifier_with_its_kind[str_0_95]": "L-asof-decode",
+"test_an_as_of_read_answers_each_qualifier_with_its_kind[str_1]": "L-asof-decode",
+"test_an_as_of_read_answers_each_qualifier_with_its_kind[str_list]": "L-asof-decode",
+"test_an_as_of_read_answers_each_qualifier_with_its_kind[str_true]": "L-asof-decode"
 }
 }

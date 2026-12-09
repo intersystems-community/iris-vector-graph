@@ -350,6 +350,17 @@
       "backup": "no: setup re-creates them"
     },
     {
+      "kind": "function",
+      "names": [
+        "CY_TYPED_AT",
+        "CY_RPROP_AT"
+      ],
+      "present": "setup",
+      "purpose": "the as-of reads of a namespace that keeps each value's kind: each types a value of an as-of read's scratch row by the marker the row carries as an argument, and reads no global or table (4.9.0)",
+      "optional": "no",
+      "backup": "no: setup re-creates them"
+    },
+    {
       "kind": "procedure",
       "names": [
         "kg_KNN_VEC",

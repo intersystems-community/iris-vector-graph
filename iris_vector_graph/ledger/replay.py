@@ -114,6 +114,19 @@ class MutationRecord:
         (seq, ordinal, op, kind, eid, attr, prior, prior_null, new, new_null, graph, flags) = row[:12]
         digest, redacted_op = (row[12], row[13]) if len(row) >= 14 else (None, None)
         flag_list = [f for f in str(flags or "").split(",") if f]
+        # SQL sends a record text of "" as NULL and of $Char(0) as ''. A typed record means the string "\x00" by
+        # $Char(0); a 4.8.0 record is read as 4.8.0 reads it, both as "".
+        nul = "\x00" if record_kinds(flag_list)[2] == 2 else ""
+
+        def text(value, is_null):
+            if int(is_null or 0):
+                return None
+            if value is None:
+                return ""
+            if value == "":
+                return nul
+            return str(value)
+
         return cls(
             seq=int(seq),
             ordinal=int(ordinal),
@@ -121,8 +134,8 @@ class MutationRecord:
             entity_kind=str(kind),
             entity_id=str(eid),
             attr=str(attr or ""),
-            prior=None if int(prior_null or 0) else str(prior if prior is not None else ""),
-            new=None if int(new_null or 0) else str(new if new is not None else ""),
+            prior=text(prior, prior_null),
+            new=text(new, new_null),
             graph=_graph_key(graph),
             flags=flag_list,
             digest=str(digest) if digest else None,

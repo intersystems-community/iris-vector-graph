@@ -73,6 +73,10 @@ class FakeScratch:
         FakeScratch.log.append("load")
         return 0
 
+    def load_rows(self, rows):
+        FakeScratch.log.append("load")
+        return 0
+
     def clear(self):
         FakeScratch.log.append("clear")
 
@@ -337,3 +341,26 @@ def test_the_marker_is_found_inside_a_list_or_a_map_a_statement_returns(scratch)
     eng = Engine(_state(unreadable=True), FakeStore(rows=[(["x", S.MARKER],), ({"k": S.MARKER},)]))
     res = run(eng, Q, unreadable="marker")
     assert res.rows == [[["x", UNREADABLE]], [{"k": UNREADABLE}]]
+
+
+# --------------------------------------------------------------------------- #
+# spec 266 T055: the scratch rows carry their revision's markers
+# --------------------------------------------------------------------------- #
+
+
+def test_a_reconstruction_holding_a_marked_value_reads_through_the_marker_readers(scratch):
+    from iris_vector_graph.ledger.record_types import typed
+
+    st = GraphState()
+    st.nodes["a"] = NodeState({"Person"}, {"name": typed("true", "string")})
+    eng = Engine(st, FakeStore(rows=[("\x01Strue",)]))
+    run(eng, "MATCH (n:Person) RETURN n.name AS n_name")
+    [(sql, _)] = eng._store.sqls
+    assert "CY_TYPED_AT(" in sql and ".vmark" in sql, sql
+
+
+def test_a_reconstruction_with_no_marker_reads_as_before(scratch):
+    eng = Engine(_state(), FakeStore(rows=[("Ann",)]))
+    run(eng, "MATCH (n:Person) RETURN n.name AS n_name")
+    [(sql, _)] = eng._store.sqls
+    assert "_AT(" not in sql and "vmark" not in sql, sql

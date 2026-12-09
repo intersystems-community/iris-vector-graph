@@ -173,20 +173,23 @@ $Case(pText, "nan": $Double("NAN"), "inf": $Double("INF"), "-inf": $Double("-INF
 
 /// ---------------------------------------------------------------- node values (rdf_props.val)
 
-/// What rdf_props.val holds for a value of kind pKind with text pText (typed_kinds.node_stored): "" for null.
+/// What rdf_props.val holds for a value of kind pKind with text pText the ledger applies (typed_kinds.node_stored,
+/// except a float): "" for null. A float is its FloatText with marker F (data-model.md), the bytes 4.8.0's ledger
+/// writes, so 4.8.0's verify reads it as its record's text.
 ClassMethod NodeStored(pKind As %String, pText As %String) As %RawString
 {
     If pKind = "null" Return ""
     If pKind = "integer" Return (+pText)
-    If pKind = "float" Return ..Double(pText)
+    If pKind = "float" Return ..FloatText(pText)
     If pKind = "string" Return $Select(pText = "": $Char(0), 1: pText)
     Return pText
 }
 
-/// The marker letter of a node value (typed_kinds.node_marker): "S" for a string whose stored bytes 4.8.0 reads as
-/// another kind or value, else "".
+/// The marker letter of a node value the ledger applies (typed_kinds.node_marker, and "F" for a float, which
+/// NodeStored stores as text): "S" for a string whose stored bytes 4.8.0 reads as another kind or value, else "".
 ClassMethod NodeMarker(pKind As %String, pText As %String) As %String
 {
+    If pKind = "float" Return "F"
     If pKind '= "string" Return ""
     If (pText = "true") || (pText = "false") || (pText = $Char(0)) || ($Extract(pText) = $Char(1)) Return "S"
     If ..ListMapKind(pText) '= "" Return "S"
@@ -215,6 +218,10 @@ ClassMethod NodeValue(pV As %RawString, pMark As %String, Output pKind As %Strin
     }
     If pMark = "S" {
         Set pKind = "string", pText = pV
+        Quit
+    }
+    If pMark = "F" {
+        Set pKind = "float", pText = ..FloatText(pV)
         Quit
     }
     If (pV = "") || (pV = $Char(0)) {

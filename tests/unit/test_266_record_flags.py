@@ -74,6 +74,25 @@ class TestRecordKinds:
         back = MutationRecord.from_wire(rec.to_wire())
         assert (back.prior_kind, back.new_kind, back.version) == ("null", "list", 2)
 
+    # Over SQL a record text of ObjectScript "" arrives as NULL (prior_null/new_null 0) and the one-character text
+    # $Char(0) as '': the two strings "" and "\x00" a typed record keeps apart.
+    def _texts(self, prior, new, flags):
+        rec = MutationRecord.from_row((7, 1, "set_prop", "node", "n1", "k", prior, 0, new, 0, None, flags))
+        return rec.prior, rec.new
+
+    def test_a_typed_row_reads_sql_empty_as_the_nul_string_and_null_as_the_empty_string(self):
+        assert self._texts(None, "", "pt=string,nt=string,rv=2") == ("", "\x00")
+        assert self._texts("", None, "pt=string,nt=string,rv=2") == ("\x00", "")
+
+    def test_a_4_8_0_row_reads_both_as_the_empty_string_as_4_8_0_does(self):
+        assert self._texts(None, "", "") == ("", "")
+        assert self._texts("", None, "assigned_stmt") == ("", "")
+
+    def test_a_null_value_stays_null(self):
+        rec = MutationRecord.from_row((7, 1, "set_prop", "node", "n1", "k", "", 1, None, 1, None,
+                                       "pt=null,nt=null,rv=2"))
+        assert (rec.prior, rec.new) == (None, None)
+
     def test_the_value_decodes_by_its_recorded_kind(self):
         rec = MutationRecord.from_row((7, 1, "set_prop", "node", "n1", "age", "30", 0, "30", 0, None,
                                        "pt=string,nt=integer,rv=2"))

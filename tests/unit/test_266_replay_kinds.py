@@ -193,7 +193,7 @@ def test_a_scratch_node_value_is_stored_as_a_typed_writer_stores_it(text, kind, 
     """An as-of read's rows hold a typed value as the 4.9.0 node writer binds it (typed_kinds.node_stored), so the
     readers type it as they type the live row; an untyped (4.8.0) record's text is stored as 4.8.0 stored it."""
     recs = [_node(1), _rec(1, 2, "set_prop", "node", "n", "k", None, text, "null" if kind else None, kind)]
-    ((g, s, k, val, val_key),) = _scratch(recs)["rdf_props"]
+    ((g, s, k, val, val_key, _mark),) = _scratch(recs)["rdf_props"]
     assert (val, type(val)) == (stored, type(stored))
     assert val_key == (stored if isinstance(stored, str) else text)[:128]
 
@@ -208,6 +208,75 @@ def test_a_scratch_qualifier_is_the_leaf_a_typed_writer_stores(text, kind, leaf)
     """A typed qualifier is the JSON leaf of typed_kinds.rel_stored: its kind, not a guess from its text (a string
     "1" stays a string); an untyped one is read from its text as 4.8.0 read it."""
     recs = [_node(1), _rel(1), _rec(2, 1, "set_qual", "rel", "1", "k", None, text, "null" if kind else None, kind)]
-    ((_g, _s, _p, _o, quals, _ek),) = _scratch(recs)["rdf_edges"]
+    ((_g, _s, _p, _o, quals, _ek, _marks),) = _scratch(recs)["rdf_edges"]
     got = json.loads(quals)["k"]
     assert (got, type(got)) == (leaf, type(leaf))
+
+
+@pytest.mark.parametrize("text, kind, mark", [
+    ("true", "string", "S"), ("[1,2]", "string", "S"), ("\x00", "string", "S"), ("x", "string", None),
+    ("", "string", None), ("1", "string", None), ("30", "integer", None), ("true", "boolean", None),
+    ("true", None, None), ("[1,2]", None, None),
+])
+def test_a_scratch_node_value_carries_the_marker_the_typed_writer_sets(text, kind, mark):
+    """Spec 266 T055: the marker of an as-of row is the one the live row of that revision had (typed_kinds.node_marker):
+    a string 4.8.0's bytes would read as another kind is marked "S"; an untyped (4.8.0) record has none."""
+    recs = [_node(1), _rec(1, 2, "set_prop", "node", "n", "k", None, text, "null" if kind else None, kind)]
+    ((*_, got),) = _scratch(recs)["rdf_props"]
+    assert got == mark
+
+
+@pytest.mark.parametrize("text, kind, marks", [
+    ("1", "string", {"k": "S"}), ("0.95", "string", {"k": "S"}), ("true", "string", {"k": "S"}),
+    ("[1,2]", "string", {"k": "S"}), ("nan", "float", {"k": "F"}), ("-inf", "float", {"k": "F"}),
+    ("x", "string", None), ("1", "integer", None), ("0.5", "float", None), ("1", None, None), ("true", None, None),
+])
+def test_a_scratch_relationship_carries_the_leaf_markers_the_typed_writer_sets(text, kind, marks):
+    """The row's leaf markers as JSON ``{leaf: letter}`` (typed_kinds.rel_marker), None when no leaf has one."""
+    recs = [_node(1), _rel(1), _rec(2, 1, "set_qual", "rel", "1", "k", None, text, "null" if kind else None, kind)]
+    ((*_, got),) = _scratch(recs)["rdf_edges"]
+    assert (json.loads(got) if got else None) == marks
+
+
+def test_rows_have_marks_only_when_a_value_carries_one():
+    from iris_vector_graph.ledger import asof_scratch
+
+    plain = [_node(1), _rec(1, 2, "set_prop", "node", "n", "k", None, "true", None, None)]
+    assert asof_scratch.rows_have_marks(_scratch(plain)) is False
+    typed = [_node(1), _rec(1, 2, "set_prop", "node", "n", "k", None, "true", "null", "string")]
+    assert asof_scratch.rows_have_marks(_scratch(typed)) is True
+    rel = [_node(1), _rel(1), _rec(2, 1, "set_qual", "rel", "1", "k", None, "1", "null", "string")]
+    assert asof_scratch.rows_have_marks(_scratch(rel)) is True
+
+
+def test_the_oracle_reads_a_version_3_file_to_the_same_root(tmp_path):
+    """tests/oracle/ledger_state_root.py, written from docs/ledger-state-root.md alone, reads a version 3 export (a
+    typed value is its text) and agrees with this checkout's root of the state."""
+    from tests.oracle import ledger_state_root as oracle
+
+    path = tmp_path / "x.ndjson"
+    st = _state(HISTORY)
+    export_ndjson(st, str(path))
+    text = path.read_text(encoding="utf-8")
+    assert json.loads(text.splitlines()[0])["version"] == 3
+    assert oracle.state_root_from_export_text(text) == state_root.state_root_of(st)
+
+
+@pytest.mark.parametrize("bad", [{"type": "integer"}, {"type": "integer", "value": 30}, {"type": "date", "value": "x"},
+                                 {"type": "integer", "value": "30", "x": 1}])
+def test_the_oracle_refuses_a_typed_value_of_another_shape(bad):
+    from tests.oracle import ledger_state_root as oracle
+
+    text = ('{"format":"ivg-ledger-export","type":"header","version":3}\n'
+            + json.dumps({"type": "node", "id": "n", "labels": [], "props": {"k": bad}}) + "\n")
+    with pytest.raises(ValueError):
+        oracle.state_root_from_export_text(text)
+
+
+def test_the_oracle_refuses_a_typed_value_in_a_version_2_file():
+    from tests.oracle import ledger_state_root as oracle
+
+    text = ('{"format":"ivg-ledger-export","type":"header","version":2}\n'
+            '{"id":"n","labels":[],"props":{"k":{"type":"integer","value":"30"}},"type":"node"}\n')
+    with pytest.raises(ValueError):
+        oracle.state_root_from_export_text(text)

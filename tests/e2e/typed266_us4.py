@@ -1,7 +1,7 @@
 """Spec 266 US4 (T050-T052): the ledger's typed writes, read straight from IRIS.
 
 A typed commit stores each node value as ``typed_kinds.node_stored`` stores it, with ``typed_kinds.node_marker``'s
-marker, and each relationship leaf as US2's writers do (tests/e2e/typed266_us2.py); its records carry the canonical
+marker, except a float, which is its FloatText with marker F (``ledger_node_marker``), and each relationship leaf as US2's writers do (tests/e2e/typed266_us2.py); its records carry the canonical
 text of the value and ``pt=``/``nt=``/``rv=2`` (contracts/ledger-format.md). The helpers read the stored value through
 the row reader ``CY_TYPED_ID``, which answers the row's own bytes and marker, and decode it by data-model.md's table:
 the answer a test expects is the value it committed, never what IVG answers for it.
@@ -33,14 +33,10 @@ WHY = {
     "T053": "spec 266 T053: the changeset and client send and read typed values",
     "T054": "spec 266 T054: TypedLedgerApply writes typed values, records their kinds and skips only same-kind no-ops",
     "T055": "spec 266 T055: replay, diff and export carry the recorded kinds",
-    # what still fails after T053-T055, each for a reason outside the ledger's typed writes (awaiting a decision)
-    "L-nul": "ledger_records (4.8.0's Graph.KG.SqlProcs) returns a recorded text of exactly $Char(0) as '' over SQL, "
-             "as it did in 4.8.0; the record's bytes hold it",
-    "L-neg0": "the node readers (CY_TYPED, CY_TYPED_ID) write a $DOUBLE -0 as 0, so -0.0 reads 0.0 whichever writer "
-              "stored it",
-    "L-asof-marker": "an as-of read's scratch rows have no marker (^IVG.PropType, ^IVG.QualType are live), so a string "
-                     "that spells another kind reads as that kind",
-    "L-480-verify": "4.8.0's verify reads a natively stored float 0.5 as '.5' and reports it as an unrecorded write",
+    # what still fails after T053-T055, for a reason outside this branch
+    "L-asof-decode": "the as-of SQL answers the scratch row's marked text ($Char(1) S, CY_TYPED_AT / CY_RPROP_AT), and "
+                     "this branch's result decoding reads a node's 'true' as the boolean and leaves a relationship's "
+                     "mark on; the US1 readers' result decoding (266-typed-storage ad0583e5) reads it as the string",
 }
 
 
@@ -146,6 +142,16 @@ def decode_node(typed: Any) -> Tuple[str, Any]:
     if isinstance(typed, (int, float)) and not isinstance(typed, bool):
         return _kind_of(typed), typed
     return node_reading_480(typed)
+
+
+def ledger_node_marker(value: Any) -> Optional[str]:
+    """The marker of a node value a ledger commit applies (data-model.md): "F" for a float, which the ledger stores as
+    its FloatText, else the one ``typed_kinds.node_marker`` gives a direct writer's value."""
+    from iris_vector_graph.typed_kinds import node_marker
+
+    if isinstance(value, float):
+        return "F"
+    return node_marker(_kind_of(value), value)
 
 
 def same(kind: str, value: Any, want: Any) -> bool:

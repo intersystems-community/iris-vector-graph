@@ -27,7 +27,6 @@ from pathlib import Path
 
 import pytest
 
-from iris_vector_graph import typed_kinds
 from iris_vector_graph.typed_kinds import _kind_of
 from tests.e2e import ns262, scratch_vars
 from tests.e2e import typed266_us2 as u2
@@ -78,7 +77,7 @@ def _check_node(w, s, key, value):
     found, kind, got = w.node_read(s, key)
     assert found, f"{s}.{key} has no row"
     assert u4.same(kind, got, value), f"{s}.{key} reads {kind} {got!r}, committed {_kind_of(value)} {value!r}"
-    want_marker = typed_kinds.node_marker(_kind_of(value), value)
+    want_marker = u4.ledger_node_marker(value)
     assert w.node_marker(s, key) == want_marker, f"{s}.{key} marker {w.node_marker(s, key)!r}, want {want_marker!r}"
 
 

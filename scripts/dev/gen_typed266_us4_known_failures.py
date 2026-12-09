@@ -33,10 +33,7 @@ T055_PREFIXES = ("test_an_as_of_read",)
 
 #: (test function prefix, case id fragment or None, limit) for a run after T053-T055 (typed266_us4.WHY)
 LIMITS = (
-    ("test_an_as_of_read", None, "L-asof-marker"),
-    ("test_s3_4_8_0_verifies_the_mixed_chain", None, "L-480-verify"),
-    ("test_", "str_nul", "L-nul"),
-    ("test_", "float_neg0", "L-neg0"),
+    ("test_an_as_of_read", None, "L-asof-decode"),
 )
 
 
