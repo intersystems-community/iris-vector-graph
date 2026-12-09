@@ -112,12 +112,15 @@ class TestBuilderWire:
         cs.delete_node("n")
         assert cs.to_wire()["ops"][0]["mode"] == "strict"
 
-    def test_values_are_strings(self):
+    def test_values_are_canonical_text_with_their_kind(self):
+        """Spec 266: the value is its kind's canonical text and the kind travels beside it
+        (tests/unit/test_266_changeset_types.py holds the whole contract)."""
         cs = C.Changeset(actor="a", actor_type="human")
         cs.set_property("n", "k", 42)
         cs.set_qualifier(stmt_id="1", key="w", value=1.5)
         ops = cs.to_wire()["ops"]
-        assert ops[0]["value"] == "42" and ops[1]["value"] == "1.5"
+        assert (ops[0]["value"], ops[0]["type"]) == ("42", "integer")
+        assert (ops[1]["value"], ops[1]["type"]) == ("1.5", "float")
 
 
 class TestReservedAndEmpty:
