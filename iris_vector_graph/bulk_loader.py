@@ -34,6 +34,7 @@ from iris_vector_graph.exceptions import BulkLoadError
 from iris_vector_graph.prop_values import prop_value
 from iris_vector_graph.schema import _call_classmethod
 from iris_vector_graph.schema_name import schema_package
+from iris_vector_graph.typed_kinds import rel_write
 from iris_vector_graph.utils import execute_decoded, is_list_error
 
 logger = logging.getLogger(__name__)
@@ -49,6 +50,23 @@ def _check_rows(kind: str, rows: list, width: int, shape: str) -> None:
         if not isinstance(r, (tuple, list)) or len(r) != width:
             what = f"{len(r)} items" if isinstance(r, (tuple, list)) else f"a {type(r).__name__}"
             raise ValueError(f"BulkLoader.{kind}: row {i} is {what}, not a {width}-tuple {shape}")
+
+
+def _edge_qualifiers(i: int, quals: Optional[Dict]) -> Tuple[Optional[str], Dict[str, str]]:
+    """``(stored JSON or None, {leaf: marker letter})`` of edge ``i``'s qualifiers, as every relationship writer stores
+    them (spec 266, ``typed_kinds.rel_write``). ValueError, before anything is written, for a NaN or an infinity
+    inside a list or map, which JSON cannot spell (``json.dumps`` wrote the invalid ``NaN``, and every read of the row
+    failed)."""
+    leaves, marks = rel_write(quals or {})
+    if not leaves:
+        return None, {}
+    try:
+        return json.dumps(leaves, allow_nan=False), marks
+    except ValueError:
+        raise ValueError(
+            f"BulkLoader.load_edges: edge {i} has a qualifier holding NaN or an infinity inside a list or map, which "
+            "JSON cannot store. Nothing was written"
+        ) from None
 
 
 class BulkLoader:
@@ -138,6 +156,19 @@ class BulkLoader:
         if killed:
             logger.info("BulkLoader: %d type marker(s) at keys this load inserted were stale and are removed", killed)
         return killed
+
+    def _set_edge_markers(self, marked: List[Tuple[str, str, str, Dict[str, str]]]) -> None:
+        """Set spec 266's row marker of each inserted edge ``(s, p, o, {leaf: letter})`` at ekey 0, after the load's
+        INSERT: an ambiguous string or a NaN leaf (``typed_kinds.rel_write``). A ``%NOTRIGGER`` insert loses nothing,
+        as a new row has no marker (research.md R4, "Coexistence")."""
+        if not marked:
+            return
+        from iris_vector_graph.host import host_for
+
+        native = host_for(self.conn).native
+        for s, p, o, marks in marked:
+            native.classMethodValue("Graph.KG.TypedStore", "SetQualJson", self.graph or "", s, p, o, 0,
+                                    json.dumps(marks))
 
     def _executemany_batched(
         self,
@@ -468,6 +499,7 @@ class BulkLoader:
         """
         self._refuse_in_caller_transaction("BulkLoader.load_edges()")
         _check_rows("load_edges", edges, 4, "(source_id, predicate, target_id, qualifiers_dict)")
+        typed = [_edge_qualifiers(i, q) for i, (_s, _p, _o, q) in enumerate(edges)]
         for i, (src, pred, tgt, _quals) in enumerate(edges):  # 4.7.0 row 14, as load_nodes
             if src in (None, "") or pred in (None, "") or tgt in (None, ""):
                 # %NOCHECK skips the NOT NULL check: a NULL predicate was written, and every DELETE of rdf_edges in
@@ -485,14 +517,15 @@ class BulkLoader:
         n_endpoints = 0
         _failed = False
         try:
-            # Deduplicate in-memory first (MultiDiGraph can have duplicates)
+            # Deduplicate in-memory first (MultiDiGraph can have duplicates); each edge carries its stored JSON and
+            # its row marker's overrides (spec 266)
             seen = set()
             deduped = []
-            for src, pred, tgt, quals in edges:
+            for (src, pred, tgt, _quals), stored in zip(edges, typed):
                 key = (src, pred, tgt)
                 if key not in seen:
                     seen.add(key)
-                    deduped.append((src, pred, tgt, quals))
+                    deduped.append((src, pred, tgt, stored))
             if len(deduped) < len(edges):
                 logger.info(f"Deduped {len(edges):,} -> {len(deduped):,} edges ({len(edges)-len(deduped):,} duplicates)")
 
@@ -517,10 +550,7 @@ class BulkLoader:
             if endpoints:
                 n_endpoints = self._register_endpoints(cursor, endpoints)
 
-            edge_params = []
-            for src, pred, tgt, quals in deduped:
-                qual_json = json.dumps(quals) if quals else None
-                edge_params.append([self.graph, src, pred, tgt, qual_json])
+            edge_params = [[self.graph, src, pred, tgt, qual_json] for src, pred, tgt, (qual_json, _m) in deduped]
 
             edge_hint = " %NOINDEX %NOCHECK" if use_noindex else ""
             # 4.9.0 item 11: these rows land at ekey 0, which rdf_edges' row trigger never refuses
@@ -533,6 +563,7 @@ class BulkLoader:
 
             n_edges = self._executemany_batched(cursor, sql, edge_params, "Edges")
             self._kill_stale_markers("edges", [[src, pred, tgt, 0] for _, src, pred, tgt, _ in edge_params])
+            self._set_edge_markers([(src, pred, tgt, marks) for src, pred, tgt, (_q, marks) in deduped if marks])
             n_skipped = (len(edges) - len(deduped)) + self._skipped
             self._skipped = n_skipped
         except Exception:
