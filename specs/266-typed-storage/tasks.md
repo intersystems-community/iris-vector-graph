@@ -157,8 +157,8 @@ n.b, n.c`, `properties(n)`, `ORDER BY n.p`, a filter, a relationship `RETURN r.p
 - [ ] T036 [US2] `create_edge(weight=)` writes a JSON number; `set_edge_weight`, `bulk_create_edges`, `store_edge`,
       `BulkLoader.load_edges`, temporal adoption rows set row markers, in `iris_vector_graph/_engine/nodes_edges.py`
       and `iris_vector_graph/bulk_loader.py`
-- [ ] T037 [US2] Temporal edge attributes in `^KG("edgeprop")` typed through `^IVG.EdgePropType` in
-      `iris_src/src/Graph/KG/TemporalIndex.cls`
+- [ ] ~~T037~~ [US2] Deferred to the release after 4.9.0 (Tom, 2026-12-08; spec Clarifications): temporal edge
+      attributes keep 4.8.0's typing; the i5 cells stay strict xfail with that reason
 - [ ] T038 [US2] Relationship readers (`CY_REL_PROP` sites, `CY_RETYPE_MAP`, `RETURN r`, `properties(r)`) through
       `CY_RPROP_T` / `CY_RPROPS_MAP_T`; remove `parse_rel_prop_text`'s Python guess (AGENTS.md hard rule 1) in
       `iris_vector_graph/cypher/translator.py`, `iris_vector_graph/prop_values.py`, `iris_vector_graph/_engine/query.py`
@@ -216,7 +216,8 @@ n.b, n.c`, `properties(n)`, `ORDER BY n.p`, a filter, a relationship `RETURN r.p
       committed by the 4.8.0 and 4.7.2 wheels (T003) then by 4.9.0, verified by both versions, in `tests/e2e/test_266_us4_e2e.py`
 - [ ] T051 [P] [US4] E2E test that `post_commit_properties` stores `True` as a boolean (route N14) and the as-of
       scratch namespace (N15, E24) keeps kinds, in `tests/e2e/test_266_us4_routes_e2e.py`
-- [ ] T052 [P] [US4] E2E tests for spec 265 branch, merge, diff and revert carrying kinds (FR-022), including a type-only change (30 over `'30'`), which diff, merge and revert treat as a
+- [ ] T052 [P] [US4] E2E tests for spec 265 diff, diff report and its inverse (the revert), reconstruct and as-of
+      carrying kinds (FR-022), including a type-only change (30 over `'30'`), which diff, merge and revert treat as a
       change though the state root is unchanged, in
       `tests/e2e/test_266_us4_version_control_e2e.py`
 

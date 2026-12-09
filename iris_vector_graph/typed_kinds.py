@@ -20,7 +20,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from typing import Any, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 #: The kinds and their one-letter spelling in the marker globals.
 KIND_LETTERS = {
@@ -180,6 +180,37 @@ def rel_marker(kind: str, value: Any) -> Optional[str]:
         return None
     if node_marker("string", value) is not None or REL_NUMBER_RE.match(value):
         return "S"
+    return None
+
+
+def rel_write(quals: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, str]]:
+    """What a 4.9.0 relationship writer stores for properties `quals`: ``(leaves, marks)``, the leaves to serialize
+    with `json.dumps` (which spells each as `rel_stored` does) and the row marker's overrides ``{leaf: letter}``.
+
+    A None value is no leaf (storing null removes a property). NaN and the infinities are the strings "NAN", "INF",
+    "-INF" with marker "F"; a string 4.8.0 reads as another kind has marker "S"; every other value is stored as given.
+    A NaN or infinity inside a list or map is left as it is, for the caller's `json.dumps(allow_nan=False)` to refuse:
+    JSON cannot spell it, and a marker types a whole leaf."""
+    leaves: Dict[str, Any] = {}
+    marks: Dict[str, str] = {}
+    for k, v in quals.items():
+        if v is None:
+            continue
+        kind = _kind_of(v)
+        if kind == "float" and not math.isfinite(v):
+            leaves[k] = json.loads(rel_stored(kind, v))
+        else:
+            leaves[k] = v
+        mark = rel_marker(kind, v) if kind != "string" or isinstance(v, str) else None
+        if mark:
+            marks[k] = mark
+    return leaves, marks
+
+
+def rel_marked_text(marked: Optional[str]) -> Optional[str]:
+    """The marker letter `CY_RPROP_T`'s answer for a string leaf says it has: "S", "F", or None for none."""
+    if marked and marked[:1] == "\x01":
+        return {"S": "S", "D": "F"}.get(marked[1:2])
     return None
 
 
