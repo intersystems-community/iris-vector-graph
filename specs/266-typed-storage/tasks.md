@@ -216,7 +216,8 @@ n.b, n.c`, `properties(n)`, `ORDER BY n.p`, a filter, a relationship `RETURN r.p
       committed by the 4.8.0 and 4.7.2 wheels (T003) then by 4.9.0, verified by both versions, in `tests/e2e/test_266_us4_e2e.py`
 - [ ] T051 [P] [US4] E2E test that `post_commit_properties` stores `True` as a boolean (route N14) and the as-of
       scratch namespace (N15, E24) keeps kinds, in `tests/e2e/test_266_us4_routes_e2e.py`
-- [ ] T052 [P] [US4] E2E tests for spec 265 branch, merge, diff and revert carrying kinds (FR-022), including a type-only change (30 over `'30'`), which diff, merge and revert treat as a
+- [ ] T052 [P] [US4] E2E tests for spec 265 diff, diff report and its inverse (the revert), reconstruct and as-of
+      carrying kinds (FR-022), including a type-only change (30 over `'30'`), which diff, merge and revert treat as a
       change though the state root is unchanged, in
       `tests/e2e/test_266_us4_version_control_e2e.py`
 

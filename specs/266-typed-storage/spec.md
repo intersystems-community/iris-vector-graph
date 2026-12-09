@@ -327,7 +327,8 @@ value and its kind with the Python answer.
 - **FR-020**: Every chain a 4.8.0 (or earlier spec-213/265) ledger committed MUST verify under 4.9.0, and a chain mixing
   both record versions MUST verify, diff, replay and export (spec 263, byte-stable) without error.
 - **FR-021**: The ledger's no-op skip MUST compare type and value, so a type change is recorded and written.
-- **FR-022**: Version-control operations (spec 265: branch, merge, diff, revert) MUST carry types through.
+- **FR-022**: Version-control operations MUST carry types through: spec 265's diff, its diff report and inverse (the
+  revert), reconstruct and as-of reads. Spec 265 names branches and merge as non-goals, so none exist to type.
 
 #### Export, snapshot, import
 
