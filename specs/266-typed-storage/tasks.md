@@ -254,11 +254,9 @@ n.b, n.c`, `properties(n)`, `ORDER BY n.p`, a filter, a relationship `RETURN r.p
       (FR-011), pre-4.1.0 spellings read as strings (FR-012), in `tests/e2e/test_266_us5_upgrade_e2e.py`
 - [ ] T058 [P] [US5] E2E dry-run test proven read-only by a whole-namespace before/after snapshot, and an interrupted
       upgrade resumed, in `tests/e2e/test_266_us5_dry_run_e2e.py`
-- [ ] T059 [P] [US5] FR-017 e2e: the released 4.8.0 wheel reads and writes an upgraded namespace and gets its own
-      answers; a value it writes reads in 4.9.0 by 4.8.0's rule; the no-statement exceptions (4.8.0 ledger identical
-      skip, `bulk_create_nodes` merge, `create_edge(on_exists="skip")`, a 4.8.0 `TemporalIndex` rewrite of identical bytes) keep the 4.9.0 type, and a
-      4.8.0 `TemporalIndex` write of new text unmarks the attribute, in
-      `tests/e2e/test_266_us5_downgrade_e2e.py`
+- [ ] ~~T059~~ [US5] Dropped (Tom, 2026-12-09; spec FR-017): an older IVG on an upgraded namespace is unsupported, so
+      no test runs the 4.8.0 wheel against one. The upgrade tests (T057) hold that values written before the upgrade
+      read as before.
 - [ ] T060 [P] [US5] E2E tests for `status()["typed_storage"]` and the three `verify()` drift kinds with their
       repairs, in `tests/e2e/test_266_us5_status_verify_e2e.py`
 - [ ] T061 [P] [US5] E2E tests for `retype_legacy_booleans(properties, graph=, dry_run=)`: dry run read-only by

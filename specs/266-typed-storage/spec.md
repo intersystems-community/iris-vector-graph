@@ -46,6 +46,11 @@ it ships in 4.9.0.
   reads unmarked values as before. Exec answers a marked value with its marked text, and the 4.8.0 client decodes
   that text by its own rules, so it reads a 4.9.0 string `'true'` as a boolean, as 4.8.0 reads any `'true'`
   (FR-026, FR-017).
+- Q: How much must 4.9.0 protect an older IVG pointed at an upgraded namespace? → A: Little; IVG has few users
+  (Tom). An older IVG on an upgraded namespace is unsupported, and the UPGRADE notes say so; this replaces the
+  2026-12-06 answer that the older IVG still works. The upgrade itself must keep every existing value's reading and
+  be reasonably fast (SC-006), and existing ledger chains still verify (SC-007), because both are the namespace's
+  data (FR-017, FR-026).
 
 ## Background
 
@@ -217,8 +222,8 @@ the dry run and prove it read-only by a before/after snapshot.
    finishes the remaining steps and repeats none; reads during and after the interruption answer as 4.8.0 read them.
 4. **Given** an upgraded namespace, **When** `status()` runs, **Then** it reports typed storage on, the typed classes
    deployed, and the number of type markers per graph.
-5. **Given** an upgraded namespace and IVG 4.8.0, **When** 4.8.0 reads it, **Then** it reads and writes as it did before the upgrade, and a value it writes reads in 4.9.0 as unmarked
-   until 4.9.0 marks it (FR-017).
+5. **Given** a namespace upgraded from 4.8.0, **When** 4.9.0 reads a value written before the upgrade, **Then** it
+   reads as 4.8.0 read it (FR-017).
 
 ---
 
@@ -320,21 +325,14 @@ value and its kind with the Python answer.
   (FR-026), and the number of type markers, per graph.
 - **FR-016**: `verify()` MUST report a value whose marker contradicts the stored value (a marker saying number over
   text that is no number, a list marker over text that is no JSON list), as a drift kind with a repair.
-- **FR-017**: An older IVG (4.8.0 or earlier) MUST keep working on an upgraded namespace: it reads and writes with its
-  own rules and gets the answers it gave before the upgrade. So the stored value keeps the bytes 4.8.0 writes and
-  reads, and the type is held beside it, where an older IVG, a plain SQL caller, `val_key`, `idx_props_key_val` and
-  the iFind index do not see it. A value an older IVG writes or rewrites MUST read in 4.9.0 as unmarked (FR-014),
-  never with the marker of the value it replaced, and so it reads as 4.8.0 meant it. The one exception is a write
-  that runs no statement and so changes nothing in storage: the 4.8.0 ledger's skip of an identical text, and
-  `bulk_create_nodes`' merge over an existing value. Such a value keeps its 4.9.0 type, and the docs say so.
+- **FR-017**: The upgrade MUST keep every existing value's reading: a value written before it reads in 4.9.0 as it
+  read before, until something retypes it (FR-012, FR-014). An older IVG (4.8.0 or earlier) pointed at an upgraded
+  namespace is unsupported; the UPGRADE notes say so, and no test holds 4.9.0 to its answers.
 
-- **FR-026**: Typed behaviour MUST live behind new SQL function, procedure and method names. Every existing name keeps
-  4.8.0's behaviour, because a 4.8.0 `initialize_schema()` puts 4.8.0's bodies back under the shared names. Before a
-  typed write, 4.9.0 MUST check that its own classes are deployed, and redeploy them or refuse with an error naming
-  the cause. Two classes are exempt: `Graph.KG.Cypher.Exec` and `Graph.KG.Cypher.Gen` read values typed in place,
-  with their method signatures unchanged, as long as the FR-017 tests that run the released 4.8.0 wheel's native
-  queries against an upgraded namespace pass. The deploy fingerprint covers both, so a 4.8.0 redeploy over them makes
-  4.9.0 refuse or redeploy as for any other class.
+- **FR-026**: Typed behaviour MAY change an existing SQL function, procedure or method in place where that is
+  simpler than a new name. Before a typed write and when an engine connects to a typed namespace, 4.9.0 MUST check
+  that its own classes are deployed (a 4.8.0 `initialize_schema()` puts 4.8.0's bodies back), and redeploy them or
+  refuse with an error naming the cause.
 
 #### Ledger
 
