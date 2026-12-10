@@ -1360,7 +1360,8 @@ ClassMethod DistinctKey(pJSON As %String) As %String [ Private ]
 	Set tKey = "", tIt = ##class(%Library.DynamicArray).%FromJSON(pJSON).%GetIterator()
 	While tIt.%GetNext(.tI, .tE, .tT) {
 		If (tT = "string") || (tT = "number") {
-			Set tKey = tKey _ $ListBuild($Select(tE = "": "l", 1: ##class(Graph.KG.Cypher.TypedCmp).SortKey(tE, "d")))
+			// %GetNext hands a JSON number back as text, which SortKey would key as the string: +tE is the number
+			Set tKey = tKey _ $ListBuild($Select(tE = "": "l", tT = "number": ##class(Graph.KG.Cypher.TypedCmp).SortKey(+tE, "d"), 1: ##class(Graph.KG.Cypher.TypedCmp).SortKey(tE, "d")))
 		} ElseIf tT = "null" {
 			Set tKey = tKey _ $ListBuild("z")
 		} ElseIf tT = "boolean" {

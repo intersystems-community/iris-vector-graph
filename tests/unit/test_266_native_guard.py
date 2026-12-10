@@ -149,6 +149,13 @@ def test_a_typed_distinct_keys_each_row_by_its_values():
     assert '"v")' not in key
 
 
+def test_a_typed_distinct_keys_a_json_number_as_a_number_and_a_json_string_as_text():
+    """%GetNext hands a JSON number back as text, so the int 1 keyed as the string "1" ("l1") and the two rows were one
+    (SC-002 node-distinct-native str_1; 4.8.0's native DISTINCT keeps them apart): a number's key is its value's."""
+    key = _method(EXEC.read_text(), "DistinctKey")
+    assert 'tT = "number": ##class(Graph.KG.Cypher.TypedCmp).SortKey(+tE, "d")' in key
+
+
 def _method(text: str, name: str) -> str:
     body = text[text.index(f"ClassMethod {name}("):]
     return body[: body.index("\n}\n")]
