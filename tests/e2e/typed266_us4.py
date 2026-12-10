@@ -45,10 +45,6 @@ WHY = {
     "T053": "spec 266 T053: the changeset and client send and read typed values",
     "T054": "spec 266 T054: TypedLedgerApply writes typed values, records their kinds and skips only same-kind no-ops",
     "T055": "spec 266 T055: replay, diff and export carry the recorded kinds",
-    # what still fails after T053-T055, for a reason outside this branch
-    "L-asof-filter": "an as-of read's scratch row holds a ledger float as its FloatText with marker F, as the ledger "
-                     "stores it, and the as-of translation is untyped, so a filter compares the text (ORDER BY "
-                     "orders number text by value); the typed comparison is spec 266 US3's (its SC-002 matrix)",
 }
 
 

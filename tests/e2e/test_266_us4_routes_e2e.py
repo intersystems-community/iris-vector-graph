@@ -135,14 +135,9 @@ def test_an_unmarked_leaf_that_begins_with_char_1_reads_as_the_string_as_of(w, l
     assert _finish_sql_result(IVGResult(columns=["k"], rows=[[raw]]), sq).rows == [[leaf]]
 
 
-_ASOF_FILTER = pytest.mark.xfail(strict=True, reason=u4.WHY["L-asof-filter"])
-
-
 @pytest.mark.parametrize("cypher, want", [
-    pytest.param("MATCH (x:T266AF) WHERE x.k > 5 RETURN x.node_id ORDER BY x.node_id", ["ten"], marks=_ASOF_FILTER,
-                 id=">"),
-    pytest.param("MATCH (x:T266AF) WHERE x.k = 10.0 RETURN x.node_id ORDER BY x.node_id", ["ten"], marks=_ASOF_FILTER,
-                 id="="),
+    pytest.param("MATCH (x:T266AF) WHERE x.k > 5 RETURN x.node_id ORDER BY x.node_id", ["ten"], id=">"),
+    pytest.param("MATCH (x:T266AF) WHERE x.k = 10.0 RETURN x.node_id ORDER BY x.node_id", ["ten"], id="="),
     # 2.0 sorts before 10.0 by value and after it as text: CY_SORT_KEY orders number text by its value
     pytest.param("MATCH (x:T266AF) RETURN x.node_id ORDER BY x.k, x.node_id", ["two", "ten"], id="order"),
 ])
