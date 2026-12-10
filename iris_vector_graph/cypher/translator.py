@@ -24906,15 +24906,17 @@ def _typed_comparison(op, left_expr, right_expr, context) -> Optional[str]:
 
 def _jcmp_cond(context, ls, rs, sym: str, fn: str = "CY_JCMP", prefilter: Optional[str] = None) -> str:
     """`(CY_JCMP(...) = 1)` over two (SQL, tag) operands, and its three-valued form for a RETURN item. `prefilter`, a
-    condition every row the comparison holds for meets (an index's `val = ?`), goes before it."""
+    condition every row the comparison holds for meets (an index's `val = ?`), goes before it in both forms, so a
+    RETURN item binds the prefilter's marker it promotes (spec 266 census item 22)."""
     def tag(t):
         return t if t.startswith(("'", "CASE", "COALESCE")) else f"'{t}'"
 
     cmp = f"{_fn(fn)}({ls[0]}, {tag(ls[1])}, {rs[0]}, {tag(rs[1])}, '{sym}')"
-    cond = f"({prefilter} AND {cmp} = 1)" if prefilter else f"({cmp} = 1)"
+    holds = f"{prefilter} AND {cmp} = 1" if prefilter else f"{cmp} = 1"
+    cond = f"({holds})"
     if not hasattr(context, "tri_valued_predicates"):
         context.tri_valued_predicates = {}
-    context.tri_valued_predicates[cond] = f"CASE WHEN {cmp} IS NULL THEN NULL WHEN {cmp} = 1 THEN 1 ELSE 0 END"
+    context.tri_valued_predicates[cond] = f"CASE WHEN {cmp} IS NULL THEN NULL WHEN {holds} THEN 1 ELSE 0 END"
     return cond
 
 
