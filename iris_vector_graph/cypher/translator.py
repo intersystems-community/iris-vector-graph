@@ -2346,18 +2346,20 @@ class TranslationContext:
         )
         return sql, params
 
-    def _typed_distinct_keys(self) -> Optional[List[str]]:
+    def _typed_distinct_keys(self, select_items: Optional[List[str]] = None) -> Optional[List[str]]:
         """Spec 266 US3: the GROUP BY that keeps one row per openCypher value for a typed DISTINCT whose items are all
         stored values a row reader answers, each grouped by its DISTINCT key CY_SORT_T(x, 'd') (TypedCmp.SortKey: a
         number by its value, so 1, 1.0 and a ledger float's "1.0" are one row, NaN one, a list's string element a
         string, a time's spelling kept). A WITH column keys marked with the letter carried beside it (`__k_x`), as
         the row reader marks it, a relationship leaf by its marked reading (`__t_x`), and the companion is answered
         from the same group's row. None, for 4.8.0's SELECT DISTINCT, when the translation is untyped, groups already
-        (an aggregate), or an item is anything else (a node, a computed value)."""
-        if not _typed_cmp_on() or self.group_by_items or self.having_conditions or not self.select_items:
+        (an aggregate), or an item is anything else (a node, a computed value). `select_items` are the items as the
+        statement spells them (an undirected split's read `_r` columns), the context's own by default."""
+        select_items = self.select_items if select_items is None else select_items
+        if not _typed_cmp_on() or self.group_by_items or self.having_conditions or not select_items:
             return None
         items = []
-        for item in self.select_items:
+        for item in select_items:
             m = re.fullmatch(r'(.*)\s+AS\s+"?([A-Za-z_]\w*)"?\s*', item, re.S)
             if m is None:
                 return None
@@ -2548,10 +2550,14 @@ class TranslationContext:
                 lines.append(_directed(f"WHERE {' AND '.join(conds)}"))
             branches.append("\n".join(lines))
 
-        head = f"SELECT {'DISTINCT ' if distinct else ''}{', '.join(outer_select)}"
+        # a typed DISTINCT groups by each value's DISTINCT key, as the directed statement does (1 and 1.0 one row)
+        distinct_keys = self._typed_distinct_keys(outer_select) if distinct else None
+        head = f"SELECT {'DISTINCT ' if distinct and not distinct_keys else ''}{', '.join(outer_select)}"
         parts = [f"{head}\nFROM (\n" + "\nUNION ALL\n".join(branches) + "\n) _r", *outer_joins]
         if outer_group:
             parts.append(f"GROUP BY {', '.join(outer_group)}")
+        elif distinct_keys:
+            parts.append(f"GROUP BY {', '.join(distinct_keys)}")
         if outer_having:
             parts.append(f"HAVING {' AND '.join(outer_having)}")
         params = list(self.select_params) + branch_params * len(branches)
