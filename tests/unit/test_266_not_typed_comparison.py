@@ -4,7 +4,8 @@ test_a_negated_comparison_is_null_for_a_string, test_460_r308_cypher_differentia
 A typed comparison is `CY_JCMP_T(...) = 1`, and CY_JCMP_T answers null for a comparison openCypher answers null for (a
 string against a number, a missing property). IRIS takes `NOT (f(...) = 1)` over a null `f` as true, so the negation
 turned null into true. These pin the translation that keeps null null: a negated typed comparison is `f(...) = 0`, and a
-negated AND or OR of them is De Morgan's OR or AND of the negated parts, so no `NOT (...)` wraps a CY_JCMP_T call.
+negated AND or OR of them is De Morgan's OR or AND of the negated parts, and XOR's two negated sides are negated the
+same way, so no `NOT (...)` wraps a CY_JCMP_T call.
 """
 
 from __future__ import annotations
@@ -39,6 +40,8 @@ SHAPES = {
     "rel": "MATCH (a:NF)-[r:R]->(b) WHERE NOT r.w < 0.9 RETURN b.id",
     "return": M + "RETURN n.id, NOT (n.p < 0.9) AS x",
     "return_and": M + "RETURN n.id, NOT (n.p < 0.9 AND n.p > 0.1) AS x",
+    "xor": M + "WHERE n.p < 0.9 XOR n.q > 2 RETURN n.id",
+    "xor_return": M + "RETURN n.id, (n.p < 0.9 XOR n.q > 2) AS x",
 }
 
 
