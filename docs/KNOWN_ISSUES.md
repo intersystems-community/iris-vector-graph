@@ -515,6 +515,20 @@ it is written again.
 - **Workaround:** store the sort key as a string property of its own and sort by it, or sort in the application.
 - **Check:** the Symptom's query answers `['a']` before `['123']`.
 
+### A stored string that spells a date or a duration compares as one with another stored value
+
+- **Symptom:** over nodes whose `p` is the string `'P1D'` (written by `create_node` or `SET n.p = 'P1D'`) and
+  `'P2D'`, `MATCH (a {id: 'a'}), (b {id: 'b'}) RETURN a.p < b.p, a.p = b.p` answers `null` and `false`, as two
+  durations compare. openCypher compares the two strings: `true` and `false`. A string that spells a date, a time or
+  a datetime compares with another stored value by its temporal order, and against a stored string that spells none
+  answers `null` for `<`.
+- **Cause:** a temporal value is stored as its ISO 8601 text with no type mark, the same bytes as a string that spells
+  it, so a comparison of two stored values reads both as 4.8.0 did.
+- **Versions:** 4.9.0; 4.8.0 compares them the same way. A comparison with a parameter or a literal string compares
+  the strings.
+- **Workaround:** pass one of the two strings as a parameter (`a.p < $b`).
+- **Check:** the Symptom's query answers `null` and `false`.
+
 ### `WITH r.p AS x RETURN DISTINCT x` keeps 1 and 1.0 as two rows
 
 - **Symptom:** over two relationships holding `p: 1` and `p: 1.0`, `MATCH ()-[r:R]->() WITH r.p AS x RETURN DISTINCT x`
