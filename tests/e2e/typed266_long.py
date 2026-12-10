@@ -2,8 +2,9 @@
 tests/e2e/test_266_us4_long_string_e2e.py, the ledger).
 
 The typed classes tell a stored string from a stored number by ``$ASCII($ListBuild(x), 2)``, the type byte of a
-one-element list, which is the second byte only while the element is short. Every value of ``LONG`` is a string of 254
-bytes or more, chosen so that second byte runs through every type code; ``CONTROLS`` are short values beside them, so
+one-element list, which is the second byte only while the element is short (under 255 bytes; test_266_long_string_e2e's docstring has
+the long form). Every value of ``LONG`` is a string of 254 bytes or more, chosen so that second byte runs through
+every type code; ``CONTROLS`` are short values beside them, so
 a long string sorted or grouped as another kind lands in the wrong place.
 """
 

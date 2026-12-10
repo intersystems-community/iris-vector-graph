@@ -1,12 +1,15 @@
 """Spec 266: a string of 255 bytes or more keeps its type through every writer and reader.
 
 The typed classes tell a stored string from a stored number by ``$ASCII($ListBuild(x), 2)``, the type byte of a
-one-element list. That byte is the second only while the element is short: an element of 254 bytes or more has a
-longer length prefix, and the second byte is part of its length. A long string then reads as whatever type its length
-happens to spell (4 and 5 are integers, 6 to 9 numbers), and is read, sorted, grouped or compared as one.
+one-element list. That byte is the second only while the element is short. IRIS writes an 8-bit string of 255 bytes
+or more as ``$Char(0)``, a two-byte little-endian length of len+1, then the type byte, so the second byte is
+(len+1) mod 256; text of two-byte characters counts bytes, so it goes long at 128 characters (measured on the
+enterprise container). A long string then reads as whatever type its length happens to spell (4 and 5 are integers,
+6 to 9 numbers: 259 characters an integer, 263 a $DOUBLE, 132 wide characters 9), and is read, sorted, grouped or
+compared as one.
 
 Each writer here stores a set of long strings, each on an entity of its own, beside short controls: lengths 254 to
-265 sweep the second byte through every type code, then text of 300 characters, digits that spell an integer or a
+265 (254 still short) sweep the second byte through every type code, then text of 300 characters, digits that spell an integer or a
 float, text that parses as a JSON list or map, and wide (two-byte) characters. Every reader must answer each value as
 the string it is. The expected answers are the values written and openCypher's comparison, ordering and equivalence
 (tests/fixtures/cypher_compare.py), never IVG output.
