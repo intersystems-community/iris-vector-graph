@@ -58,7 +58,8 @@ class TestFreshEngineCapabilities:
 
         n = engine.bulk_ingest_edges(edges, predicate="R", auto_sync=False)
 
-        assert "BulkIngestEdgesSQL" in calls
+        # spec 266 FR-002: a typed namespace's server loader is the typed twin, BulkIngestEdgesSQLT
+        assert ("BulkIngestEdgesSQLT" if engine._typed_writes() else "BulkIngestEdgesSQL") in calls
         assert n == 300
         assert _rdf_edge_count(iris_connection, prefix) == 300
 
@@ -70,7 +71,7 @@ class TestFreshEngineCapabilities:
         prefix = f"capn_{uuid.uuid4().hex[:8]}_"
         created = engine.bulk_create_nodes([{"id": f"{prefix}{i}", "labels": ["L"]} for i in range(20)])
 
-        assert "BulkIngestNodesSQL" not in calls
+        assert "BulkIngestNodesSQL" not in calls and "BulkIngestNodesSQLT" not in calls
         assert len(created) == 20
 
 

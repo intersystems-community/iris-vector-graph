@@ -79,12 +79,14 @@ def test_both_paths_write_the_hand_worked_rows(iris_connection, iris_master_clea
         {"id": a, "labels": ["New"], "properties": {"name": "new", "flag": True}},
         {"id": b, "labels": ["L"], "properties": {"n": 5}},
     ]) == [a, b]
-    assert loader_calls == (["BulkIngestNodesSQL"] if server else [])
+    # spec 266 FR-002: a typed namespace's server loader is the typed twin, BulkIngestNodesSQLT
+    server_loader = "BulkIngestNodesSQLT" if engine._typed_writes() else "BulkIngestNodesSQL"
+    assert loader_calls == ([server_loader] if server else [])
     ret = engine.bulk_create_nodes([
         {"id": c, "labels": ["G"], "properties": {"x": "y"}, "graph": "g89"},
     ])
     assert ret == [c]
-    assert loader_calls == (["BulkIngestNodesSQL"] if server else [])
+    assert loader_calls == ([server_loader] if server else [])
     nodes, labels, props = _state(engine, [a, b, c])
     assert nodes == {("", a), ("", b), ("g89", c)}
     assert labels == {("", a, "Old"), ("", a, "New"), ("", b, "L"), ("g89", c, "G")}
