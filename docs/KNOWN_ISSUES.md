@@ -553,6 +553,21 @@ it is written again.
 - **Workaround:** `RETURN DISTINCT r.p` without the `WITH`, or `WITH toFloat(r.p) AS x` when every value is a number.
 - **Check:** the Symptom's query answers two rows.
 
+### `ORDER BY` of a relationship's durations, or of temporal values of mixed types, sorts by their text
+
+- **Symptom:** over relationships whose `p` is `duration('P2W')`, `duration('P1D')` and `duration('PT1H')`,
+  `MATCH ()-[r:R]->() RETURN r.p ORDER BY r.p` answers `P14D`, `P1D`, `PT1H`, in text order; openCypher sorts
+  durations by length (`PT1H`, `P1D`, `P14D`). Dates, times and datetimes of mixed types sort by text too, and so do
+  datetimes with different offsets (`2020-01-02T03:00:00+02:00` sorts after `2020-01-02T02:00:00Z`, though it is the
+  earlier instant). Dates alone (`2024-01-05`) sort correctly, since their text sorts in date order. A node property
+  sorts as openCypher says.
+- **Cause:** a relationship holds a temporal value as its ISO 8601 text with no type mark, and the typed sort reads
+  that text as a string.
+- **Versions:** 4.9.0. 4.8.0 sorts them as temporal values.
+- **Workaround:** sort by a node property, or by a number that holds the duration's length or the instant
+  (`epochMillis`), stored beside it.
+- **Check:** the Symptom's query answers `P14D` first.
+
 ### On a namespace without typed storage, a number comparison with a missing property answers false
 
 - **Symptom:** on a namespace where typed storage is off (4.9.0 before `initialize_schema()` turns it on, and 4.8.0), over a node with no `p`, `RETURN n.p = 1`, `n.p <> 1` and `n.p = $v` with a number `v` answer
