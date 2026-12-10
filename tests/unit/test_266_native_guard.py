@@ -207,3 +207,17 @@ def test_a_typed_group_is_found_by_its_values_distinct_keys():
     assert '##class(Graph.KG.Cypher.TypedCmp).SortKey(tV, "d")' in key and "$ListData(pVals, tJ)" in key
     gen = GEN.read_text()
     assert "..NewGroup(.pQ, kv)" in gen and 'Set g = $Increment(^||IVG.CypherRun(""g""))' not in gen
+
+
+def test_a_typed_groups_sort_key_reads_a_found_empty_string_as_the_empty_string():
+    """KeyValue (and KeyFound) answers "" for a missing key and for a found '' alike; on a typed plan EmitGroups keys a found '' as
+    the empty string ($Char(0), "l"), not as null ("z", last): since Gen's grouped key reads a stored '' as ''
+    (72a6ca42) the compiled walk sorted the '' group after every value (round11, FR017 hop_group_order sync)."""
+    text = EXEC.read_text()
+    kv = _method(text, "KeyFound")
+    assert "Output pFound" in kv and kv.count("Set pFound = 0") == 2
+    assert "Quit ..KeyFound(.pQ, pStored, pI, .pKeys)" in _method(text, "KeyValue")
+    emit = _method(text, "EmitGroups")
+    assert "Set tKV = ..KeyFound(.pQ, tKeyJSON, tI, .tKeys, .tF)" in emit
+    set_at = emit.index('Set:$Get(pQ("typed"))&&tF&&(tKV="") tKV = $Char(0)')
+    assert set_at < emit.index("Set tSub(tJ) = $Select($Extract(tKV) = $Char(1)")

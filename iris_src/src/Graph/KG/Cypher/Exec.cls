@@ -1722,7 +1722,9 @@ ClassMethod EmitGroups(ByRef pQ) [ Private ]
 				Set tSub(tJ) = +$Get(^||IVG.CypherRun("g", tG, tI + 1))
 				Continue
 			}
-			Set tKV = ..KeyValue(.pQ, tKeyJSON, tI, .tKeys)
+			Set tKV = ..KeyFound(.pQ, tKeyJSON, tI, .tKeys, .tF)
+			// a typed plan's found '' is the empty string, keyed "l"; "" alone is a missing key, null's "z"
+			Set:$Get(pQ("typed"))&&tF&&(tKV="") tKV = $Char(0)
 			// a typed plan's unmarked key by its bytes, as the SQL path's CY_SORT_T(CY_TYPED_ID(...), 'v')
 			Set tSub(tJ) = $Select($Extract(tKV) = $Char(1): ..TKey(tKV), $Get(pQ("typed")): $Select(tKV = "": "z", $Extract(tKV) = "[": ##class(Graph.KG.Cypher.TypedCmp).SortKey(tKV, "v"), ($ASCII($ListBuild(tKV), 2) < 3) && ($IsValidNum(tKV) || (tKV = "NaN")): "l" _ tKV, 1: ##class(Graph.KG.Cypher.SortKey).Key(tKV, "x")), 1: ##class(Graph.KG.Cypher.SortKey).Key(tKV, "x"))
 		}
@@ -1752,17 +1754,32 @@ ClassMethod EmitGroups(ByRef pQ) [ Private ]
 /// (BI04's 11,802 groups: half its time), else from the parsed row, kept in pKeys for the group's other keys.
 ClassMethod KeyValue(ByRef pQ, pStored As %String, pI As %Integer, ByRef pKeys) As %String [ Private ]
 {
+	Quit ..KeyFound(.pQ, pStored, pI, .pKeys)
+}
+
+/// Key pI of a group's stored keys pStored, as KeyValue answers it; pFound is 0 for a missing (null) key, which
+/// answers "" as a found '' does.
+ClassMethod KeyFound(ByRef pQ, pStored As %String, pI As %Integer, ByRef pKeys, Output pFound As %Boolean) As %String [ Private ]
+{
+	Set pFound = 1
 	// only Group stores the $List form, with pQ("ret") its keys (a second stage's groups are JSON: Stage2)
 	Set tItem = $Select($Extract(pStored) = $Char(1): $List(pQ("ret"), pI + 1), 1: "")
 	If (tItem '= "") && ($List(tItem, 2) '= "__node") {
 		Set tVals = $Extract(pStored, 2, *)
-		Quit:'$ListData(tVals,pI+1) ""
+		If '$ListData(tVals, pI + 1) {
+			Set pFound = 0
+			Quit ""
+		}
 		// a substring key and an id are stored marked as a string ("s" and its value)
 		Quit:($ListGet(tItem,3)'="")||($List(tItem,2)="__id") $Extract($List(tVals, pI + 1), 2, *)
 		Quit $List(tVals, pI + 1)
 	}
 	Set:'$IsObject($Get(pKeys)) pKeys = ##class(%Library.DynamicArray).%FromJSON(..KeysJSON(.pQ, pStored))
-	Quit $Select(pKeys.%GetTypeOf(pI) = "null": "", 1: pKeys.%Get(pI))
+	If pKeys.%GetTypeOf(pI) = "null" {
+		Set pFound = 0
+		Quit ""
+	}
+	Quit pKeys.%Get(pI)
 }
 
 ClassMethod KeysJSON(ByRef pQ, pStored As %String, pOut As %Boolean = 0) As %String [ Private ]
