@@ -36,7 +36,15 @@ def _read(col):
     k = f"{col.rsplit('.', 1)[0]}.__k_{col.rsplit('.', 1)[1]}"
     return (f"CASE WHEN {k} = 'S' AND {col} = '' THEN CHAR(1) || 'J' || '\"\\u0000\"' "
             f"WHEN {k} = 'S' THEN CHAR(1) || 'S' || {col} WHEN {k} = 'F' THEN CHAR(1) || 'D' || {col} "
+            f"WHEN {k} IN ('B', 'L', 'M') THEN CHAR(1) || 'J' || {col} "
             f"ELSE Graph_KG.CY_TYPED({col}) END")
+
+
+def test_a_list_or_map_marked_l_or_m_reads_as_its_json():
+    """A node list holding NaN is marked L: its text is no JSON, so CY_TYPED alone answers the string; marked "J",
+    decode_typed_text reads it as the list holding the float, as TypedT marks it."""
+    assert "WHEN Stage1.__k_x IN ('B', 'L', 'M') THEN CHAR(1) || 'J' || Stage1.x " in _sql(
+        "MATCH (n:L) WITH n.p AS x RETURN x")
 
 
 def test_a_marked_nul_string_reads_as_its_json():
