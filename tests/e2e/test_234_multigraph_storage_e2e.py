@@ -200,11 +200,14 @@ def _to_234(conn):
 
 
 def _restore_adjacency_index(conn):
-    """Re-declare spec 252's adjacency index, which ``_downgrade`` drops."""
+    """Re-declare what ``_downgrade`` drops: spec 252's adjacency index, 4.9.0's ekey row trigger and spec 266's marker
+    triggers (each call declares only what is missing)."""
     from iris_vector_graph.schema import GraphSchema
 
     cur = conn.cursor()
     try:
+        GraphSchema.ensure_ekey_trigger(cur)
+        GraphSchema.ensure_typed_triggers(cur)
         return GraphSchema.ensure_adjacency_index(cur)
     finally:
         cur.close()
@@ -480,10 +483,13 @@ def test_build_kg_without_any_multigraph_is_the_pre_234_layout(mg):
 def _downgrade(conn):
     """Put rdf_edges back the way a pre-234 install has it.
 
-    Spec 252's adjacency index and 4.9.0's row trigger read ekey, and a pre-234 install has neither; they go first.
+    Spec 252's adjacency index, 4.9.0's row trigger and spec 266's two marker triggers on rdf_edges read ekey, and a
+    pre-234 install has none of them; they go first (IRIS refuses to drop a column a trigger names).
     """
     for sql in (
         "DROP TRIGGER ekey_outside_multigraph FROM Graph_KG.rdf_edges",
+        "DROP TRIGGER ivg_typed_edges_upd FROM Graph_KG.rdf_edges",
+        "DROP TRIGGER ivg_typed_edges_del FROM Graph_KG.rdf_edges",
         "DROP INDEX Graph_KG.rdf_edges.idx_edges_adj",
         "ALTER TABLE Graph_KG.rdf_edges ADD CONSTRAINT u_spo_graph UNIQUE (s, p, o_id, graph_id)",
         "ALTER TABLE Graph_KG.rdf_edges DROP CONSTRAINT u_spo_graph_ekey",
