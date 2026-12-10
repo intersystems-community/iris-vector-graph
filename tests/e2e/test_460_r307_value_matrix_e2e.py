@@ -55,8 +55,8 @@ pytestmark = [
 
 HUB, RHUB = "ov_hub", "ov_rhub"
 MISSING = "<no row>"
-#: Cells that answer what 4.8.0 answered and not the documented answer: census items deferred to the next release (scope
-#: freeze, 2026-12-10), each with its reason. Key `store|writer|reader|path|value`; an ORDER BY cell's reader is
+#: Cells that answer what 4.8.0 answered and not the documented answer (census items deferred to the next release by the
+#: scope freeze, 2026-12-10), and the relationship temporal sorts KNOWN_ISSUES defers, each with its reason. Key `store|writer|reader|path|value`; an ORDER BY cell's reader is
 #: `order:<group>` and its value the group. A listed cell that answers right fails, so the list only shrinks.
 KNOWN_WRONG = json.loads(Path(__file__).with_name("r307_known_failures.json").read_text())
 
