@@ -2,7 +2,7 @@
 
 # Known issues
 
-These are the issues open on IVG 4.7.2. Each entry names the versions it affects; an entry first found on an earlier build says which. Application developers' issues are listed
+These are the issues open on IVG 4.9.0. Each entry names the versions it affects; an entry first found on an earlier build says which. Application developers' issues are listed
 before IRIS operators', and within each group the issues you are most likely to hit come first. Each entry gives the
 symptom, the versions affected, a workaround, and what to check.
 
