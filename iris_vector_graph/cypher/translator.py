@@ -12903,6 +12903,21 @@ def _merge_rel_literal_sql(k, val, text) -> tuple:
     return _staged_qualifiers(sql, params, writes)
 
 
+def _rel_typed_value_sql(context, rel_var, edge_id, k, v, writes) -> Optional[tuple]:
+    """Spec 266: `(qualifiers SQL, params, pair key)` of `SET r.k = v` for a value that reads a node of the row
+    (`SET r.p = n.q`, `n.q + 1`), worked out per row with its kind (`_rel_typed_expr_sql`); the pair key's ids name
+    the rows written. None for any other value, or one needing two captures (written as before)."""
+    if not _typed_on() or not any(isinstance(n, ast.PropertyReference) and n.variable != rel_var
+                                  for n in _walk_expr_nodes(v)):
+        return None
+    captures: list = []
+    got = _rel_typed_expr_sql(context, rel_var, _QUALIFIERS_OR_EMPTY, k, v, writes, edge_id, captures)
+    if got is None or len(set(captures)) != 1:
+        writes.pop(k, None)
+        return None
+    return got[0], got[1], captures[0]
+
+
 def _rel_set_value_sql(context, rel_var, k, v, writes) -> tuple:
     """`(qualifiers SQL, params)` of `SET r.k = v` (`v` no property copy): a value known before the query runs, or 4.8.0's
     expression write, through `_qualifier_write_sql`; on a typed translation (spec 266) an expression is worked out per
@@ -15817,13 +15832,15 @@ class _RuntimeLetter(tuple):
     (`_rel_typed_expr_sql`); `_staged_qualifiers` binds it in place of the writes JSON."""
 
 
-def _rel_typed_expr_sql(context, rel_var, json_sql, k, v, writes) -> Optional[Tuple[str, list]]:
+def _rel_typed_expr_sql(context, rel_var, json_sql, k, v, writes, edge_id=None, captures=None
+                        ) -> Optional[Tuple[str, list]]:
     """Spec 266: `(sql, params)`, the qualifiers JSON `json_sql` with leaf `k` set to expression `v` of relationship
     `rel_var` worked out per row as typed text (`_typed_set_text`) and stored by CY_QSET_X as typed_kinds.rel_stored
     spells it; `writes[k]` is its letter, CY_QWRITES_X's (`_RuntimeLetter`). A leaf of the row is read typed by
-    CY_RPROP_T; a value of one fixed kind is the RETURN translation of it over the row, marked (CY_TMARK_X). None when
-    not typed, or a part reads another variable or something the UPDATE of rdf_edges has not (the write is then
-    4.8.0's)."""
+    CY_RPROP_T; a value of one fixed kind is the RETURN translation of it over the row, marked (CY_TMARK_X). Given the
+    row's `edge_id` and a `captures` list, a property of a node of the row (`SET r.p = n.q`) is n's row as CY_TYPED_ID
+    reads it, found by the pair capture of (r, n), whose key goes on `captures`. None when not typed, or a part reads
+    something the UPDATE of rdf_edges cannot (the write is then 4.8.0's)."""
     alias = context.variable_aliases.get(rel_var) if rel_var else None
     if not _typed_on() or not alias or not re.fullmatch(r"\w+", alias):
         return None
@@ -15831,7 +15848,17 @@ def _rel_typed_expr_sql(context, rel_var, json_sql, k, v, writes) -> Optional[Tu
     row = ", ".join(f"{t}.{c}" for c in ("qualifiers", "graph_id", "s", "p", "o_id", "ekey"))
 
     def prop(ref):
-        return _typed_rel_prop_sql(row, ref.property_name) if ref.variable == rel_var else None
+        if ref.variable == rel_var:
+            return _typed_rel_prop_sql(row, ref.property_name)
+        other = context.variable_aliases.get(ref.variable)
+        if edge_id is None or captures is None or not other or _set_target_edge_id(ref.variable, other, context):
+            return None
+        try:
+            key = _set_pair_key(context, (rel_var, None), ref.variable, target_id=edge_id)
+        except SyntaxError:
+            return None
+        captures.append(key)
+        return _typed_node_prop_read(f"__PAIR_{key}__[{t}.edge_id]", f"{t}.graph_id", ref.property_name)
 
     def native(x, captured=False):
         if any(isinstance(n, ast.PropertyReference) and n.variable != rel_var for n in _walk_expr_nodes(x)):
@@ -16042,6 +16069,17 @@ def _set_node_from_rel_dml(context, k, v, var, alias) -> bool:
     path = f"'$.{_jsonpath_key(v.property_name)}'"
     typ, val = f"{_fn('CY_JSON_TYPE')}({leaf}, {path})", f"{_fn('CY_REL_PROP')}({leaf}, {path})"
     context.add_dml(f'DELETE FROM {_table("rdf_props")} WHERE s IN ({ids}) AND "key" = ?', [k])
+    if _typed_on():
+        # spec 266: the leaf as CY_RPROP_T reads it (its kind and the row's marker), stored with its kind and letter
+        t = (f"(SELECT {_fn('CY_RPROP_T')}(_e.qualifiers, _e.graph_id, _e.s, _e.p, _e.o_id, _e.ekey, "
+             f"'{_jsonpath_key(v.property_name)}') FROM {_table('rdf_edges')} _e WHERE _e.edge_id = __PAIR_{key}__[{row}])")
+        context.add_dml(
+            f'INSERT INTO {_table("rdf_props")} (s, "key", val) SELECT node_id, ?, {_fn("CY_MARK_PROP_T")}('
+            f"{_table('nodes')}.graph_id, {row}, ?, {_fn('CY_PLETTER_X')}({t}), {_fn('CY_PVAL_X')}({t})) "
+            f"FROM {_table('nodes')} WHERE node_id IN ({ids}) AND {t} IS NOT NULL",
+            [k, k],
+        )
+        return True
     for cond, expr in (
         (f"{typ} = 'integer'", f"CAST({val} AS BIGINT)"),
         (f"{typ} = 'float'", f"CAST({val} AS DOUBLE)"),
@@ -16164,7 +16202,8 @@ def _typed_set_text(e, context, k, prop_sql, native=None) -> Optional[Tuple[str,
             return sql, params
         kind = _set_static_kind(x)
         if kind is not None:
-            got = native(x)
+            # its kind is fixed, so a capture's text of it is marked right (`_typed_set_native`)
+            got = native(x, captured=True)
             if got is None:
                 return None
             return f"{_fn('CY_TMARK_X')}({got[0]}, '{kind}')", got[1]
@@ -16201,19 +16240,39 @@ def _typed_set_condition(cond, native) -> Optional[Tuple[str, list]]:
 
 
 def _node_typed_prop_sql(context, var):
-    """`prop_sql` for `_typed_set_text` on a node SET: a property of the written node `var` as CY_TYPED_ID reads its
-    row (the stored value with its marker's kind); another variable's property is not read here."""
+    """`prop_sql` for `_typed_set_text` on a node SET: a property as CY_TYPED_ID reads its row (the stored value with
+    its marker's kind). The written node `var`'s own row is `_SET_ROW`; another node of the row (`SET n.p = m.q`) is
+    the MERGE action's row in scope, or the pair capture of (var, m), its key on `_typed_set_captures`. None for a
+    relationship or a variable no pair reaches."""
 
     def prop(ref):
-        if ref.variable != var:
+        if ref.variable == var:
+            return _typed_node_prop_read(_SET_ROW, _SET_GRAPH, ref.property_name)
+        other_row = (getattr(context, "_set_other_rows", None) or {}).get(ref.variable)
+        if other_row is not None:
+            return _typed_node_prop_read(other_row[0], other_row[1], ref.property_name)
+        alias = context.variable_aliases.get(ref.variable)
+        found = getattr(context, "_typed_set_captures", None)
+        if not alias or found is None or getattr(context, "_set_target", None) is None or (
+                _set_target_edge_id(ref.variable, alias, context) is not None):
             return None
-        key = ref.property_name.replace("'", "''")
-        return (
-            f"(SELECT {_fn('CY_TYPED_ID')}(_upd.%ID) FROM {_table('rdf_props')} _upd WHERE _upd.s = {_SET_ROW} "
-            f"AND _upd.graph_id = {_SET_GRAPH} AND _upd.\"key\" = '{key}')"
-        )
+        try:
+            key = _set_pair_key(context, context._set_target, ref.variable)
+        except SyntaxError:
+            return None
+        found.append(key)
+        return _typed_node_prop_read(f"__PAIR_{key}__[{_SET_ROW}]", _SET_GRAPH, ref.property_name)
 
     return prop
+
+
+def _typed_node_prop_read(row, graph, name) -> str:
+    """Spec 266: node property `name` of the node row `row` in graph `graph`, as CY_TYPED_ID reads it."""
+    name = name.replace("'", "''")
+    return (
+        f"(SELECT {_fn('CY_TYPED_ID')}(_upd.%ID) FROM {_table('rdf_props')} _upd WHERE _upd.s = {row} "
+        f"AND _upd.graph_id = {graph} AND _upd.\"key\" = '{name}')"
+    )
 
 
 def _set_node_typed_expr_dml(context, k, v, val_sql, val_params, cte, subquery, subparams, var, alias) -> bool:
@@ -16610,8 +16669,10 @@ def translate_set_clause(set_cl, context, metadata):
                 # Relationship property SET: the key in the qualifiers JSON; a null removes it
                 context._set_pair_key_used = None
                 writes: dict = {}
-                copy = _rel_value_copy_sql(context, item.expression.variable, edge_id, _QUALIFIERS_OR_EMPTY, k, v,
-                                           writes)
+                copy = _rel_typed_value_sql(context, item.expression.variable, edge_id, k, v, writes)
+                if copy is None:
+                    copy = _rel_value_copy_sql(context, item.expression.variable, edge_id, _QUALIFIERS_OR_EMPTY, k, v,
+                                               writes)
                 context._set_pair_key_used = None
                 if copy is not None and copy[2] is not None:
                     cte, subquery, subparams = "", f"__IDS_{copy[2]}__", []

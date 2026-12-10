@@ -136,10 +136,31 @@ def test_a_list_of_row_values_is_built_element_by_element():
     assert up_b[:4] == [typed_text([]), typed_text(1), typed_text("a"), typed_text([])]
 
 
-def test_another_variables_property_is_written_as_before():
-    """A property of another node is read through a pair capture, which typed text cannot carry."""
-    dml = _dml("MATCH (n:T266 {id: $a}), (m:T266 {id: $b}) SET n.p = m.w + 1", {"b": "b"})
-    assert not any("CY_TARITH_X(" in s for s, _ in dml), dml
+_MATCH_NM = "MATCH (n:T266 {id: $a}), (m:T266 {id: $b}) "
+
+
+def _one_key(sql):
+    """The one capture key `sql` reads: its rows (`__IDS_`) and every pair it reads (`__PAIR_`)."""
+    pairs, ids = set(re.findall(r"__PAIR_(\w+?)__\[", sql)), set(re.findall(r"__IDS_(\w+?)__", sql))
+    assert len(ids) == 1 and pairs <= ids, sql
+    return ids.pop()
+
+
+@pytest.mark.parametrize("expr", ["m.q", "m.q + 1", "toString(m.q) + 'x'", "coalesce(m.nokey, n.w)", "m.q + m.w"])
+def test_another_nodes_property_is_read_typed_through_its_pair(expr):
+    """`SET n.p = m.q` copies m's value with its kind: m's row as CY_TYPED_ID reads it (marker and all), found by the
+    pair capture of (n, m), whose ids name the rows written."""
+    up, _, ins, _ = _typed_write(_MATCH_NM + f"SET n.p = {expr}", {"b": "b"})
+    if "m.q" in expr and "toString" not in expr:
+        assert "(SELECT Graph_KG.CY_TYPED_ID(_upd.%ID) FROM Graph_KG.rdf_props _upd WHERE _upd.s = __PAIR_" in up
+        assert "[Graph_KG.rdf_props.s] AND _upd.graph_id = Graph_KG.rdf_props.graph_id AND _upd.\"key\" = 'q')" in up
+    assert _one_key(up) == _one_key(ins)
+
+
+def test_two_other_variables_are_refused_as_before():
+    """Two pairs are two capture keys; the executor chunks a statement by one."""
+    with pytest.raises(SyntaxError, match="more than one other variable"):
+        _dml("MATCH (n:T266 {id: $a}), (m:T266 {id: $b}), (o:T266 {id: $c}) SET n.p = m.q + o.q", {"b": "b", "c": "c"})
 
 
 def test_a_null_result_removes_the_property():
@@ -250,6 +271,34 @@ def test_an_untyped_relationship_set_refuses_what_4_8_0_refuses(expr):
         _rel_update(_MATCH_R + f"SET r.w = {expr}", typed=False)
 
 
-def test_another_variable_in_a_relationship_value_is_refused_as_before():
-    with pytest.raises(SyntaxError):
-        _dml("MATCH (n:T266 {id: $a})-[r:T266R]->(:T266 {id: $b}) SET r.w = n.w + 1", {"b": "b"})
+_MATCH_NR = "MATCH (n:T266 {id: $a})-[r:T266R]->(:T266 {id: $b}) "
+
+
+@pytest.mark.parametrize("expr", ["n.q", "n.q + 1", "coalesce(r.nokey, n.q)", "n.q + r.w", "[n.q, r.w]"])
+def test_a_relationship_value_read_from_a_node_is_typed_through_its_pair(expr):
+    """`SET r.p = n.q` copies n's value with its kind (CY_TYPED_ID of n's row, found by the pair of (r, n)); the
+    4.8.0 copy stored a node's 'true' as the JSON boolean."""
+    sql, _ = _typed_rel(_MATCH_NR + f"SET r.p = {expr}")
+    set_part, _ = sql.split(" WHERE edge_id IN (")
+    assert "(SELECT Graph_KG.CY_TYPED_ID(_upd.%ID) FROM Graph_KG.rdf_props _upd WHERE _upd.s = __PAIR_" in set_part
+    assert "[Graph_KG.rdf_edges.edge_id] AND _upd.graph_id = Graph_KG.rdf_edges.graph_id" in set_part
+    assert _one_key(sql)
+
+
+def test_a_relationship_map_copy_from_a_node_is_written_as_before():
+    sql, _ = _rel_update(_MATCH_NR + "SET r += {p: n.q}")
+    assert "CY_QSET_X(" not in sql
+
+
+def test_a_node_value_read_from_a_relationship_is_typed():
+    """`SET n.p = r.w`: the leaf as CY_RPROP_T reads it, stored with its kind and letter (the 4.8.0 copy stored a
+    leaf's string 'true' as the node text 'true', which reads as a boolean)."""
+    dml = _dml(_MATCH_NR + "SET n.p = r.w", {"b": "b"})
+    ins = [s for s, _ in dml if s.startswith('INSERT INTO Graph_KG.rdf_props (')]
+    assert len(ins) == 1, dml
+    assert "CY_MARK_PROP_T(Graph_KG.nodes.graph_id, Graph_KG.nodes.node_id, ?, Graph_KG.CY_PLETTER_X(" in ins[0]
+    assert "(SELECT Graph_KG.CY_RPROP_T(_e.qualifiers, _e.graph_id, _e.s, _e.p, _e.o_id, _e.ekey, 'w') FROM " in ins[0]
+    assert _one_key(ins[0])
+    untyped = [s for s, _ in _dml(_MATCH_NR + "SET n.p = r.w", {"b": "b"}, typed=False)
+               if s.startswith('INSERT INTO Graph_KG.rdf_props (')]
+    assert len(untyped) == 3 and not any("_T(" in s or "_X(" in s for s in untyped)
