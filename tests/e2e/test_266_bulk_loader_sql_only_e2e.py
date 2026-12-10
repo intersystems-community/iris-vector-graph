@@ -3,7 +3,10 @@
 The loader kills and sets a load's type markers through the IVG Schema's procedures Kill_Stale_Markers and Set_Markers
 (Graph.KG.SqlProcs), not the Native API, which needs %Native_GlobalAccess (``<PROTECT>`` for such a user). Setup grants
 EXECUTE on both to _PUBLIC, so the users here hold no grant 4.8.0's loader did not need; each procedure checks the
-caller's INSERT on the table its markers describe before it touches one.
+caller's INSERT on the table its markers describe before it touches one. INSERT reaches only the rows the caller's own
+load inserted: Kill_Stale_Markers kills a marker only where its row is absent, and records the table's row-id floor;
+Set_Markers then needs UPDATE for every key whose row is not above that floor. So an INSERT-only user cannot change how
+a row it did not load reads.
 
 Answers are worked out by hand: a relationship string that spells another kind ("2020", "true") reads as the string
 it was loaded as, a node NaN as a float NaN and a node "true" as the string.
@@ -149,3 +152,76 @@ def test_a_loader_without_insert_is_refused_with_the_privilege_named_and_writes_
     finally:
         conn.close()
     assert w.sql(f"SELECT COUNT(*) FROM %IGNOREINDEX * {w.schema}.rdf_edges WHERE s = ?", [P + "a"]) == [(0,)]
+
+
+def _call(conn, w, proc, store, rows):
+    cur = conn.cursor()
+    try:
+        cur.execute(f"SELECT {w.schema}.{proc}(?, ?, ?)", [store, "", json.dumps(rows)])
+        return cur.fetchone()[0]
+    finally:
+        cur.close()
+
+
+def _prop_marker(w, s, key):
+    return w.native.classMethodValue("Graph.KG.TypedStore", "GetProp", "", s, key)
+
+
+def _live_rows(w):
+    """An edge whose "2020" carries marker S and a node whose "true" carries S, written by the engine (_SYSTEM)."""
+    a, b = P + "a", P + "b"
+    w.engine.create_node(a, properties={"t": "true"})
+    w.engine.create_node(b)
+    assert w.engine.create_edge(a, REL, b, qualifiers={"since": "2020"}) is True
+    assert _prop_marker(w, a, "t") == "S" and _qual_marker(w, a, b), "the engine marks both strings"
+    return a, b
+
+
+def _readings(w, a):
+    (t_val, since), = _one(w, f"MATCH (n {{node_id: '{a}'}})-[r:{REL}]->() RETURN n.t, r.since")
+    return t_val, since
+
+
+def test_an_insert_only_user_cannot_change_how_a_row_it_did_not_load_reads(b4):
+    w, user, connect = b4
+    a, b = _live_rows(w)
+    before = (_prop_marker(w, a, "t"), _qual_marker(w, a, b))
+    assert _readings(w, a) == ("true", "2020")
+    name = user("B4I", [("SELECT, INSERT", "rdf_edges"), ("SELECT, INSERT", "rdf_props")])
+    conn = connect(name)
+    try:
+        # a Kill first gives the caller its floor; the rows are older than it
+        assert _call(conn, w, "Kill_Stale_Markers", "edges", [[a, REL, b, 0]]) == 0
+        assert _call(conn, w, "Kill_Stale_Markers", "props", [[a, "t"]]) == 0
+        for store, rows in (("edges", [[a, REL, b, 0, None]]), ("props", [[a, "t", ""]])):
+            with pytest.raises(Exception, match=r"lacks UPDATE on"):
+                _call(conn, w, "Set_Markers", store, rows)
+    finally:
+        conn.close()
+    assert (_prop_marker(w, a, "t"), _qual_marker(w, a, b)) == before
+    assert _readings(w, a) == ("true", "2020")
+
+
+def test_kill_stale_markers_leaves_a_live_rows_marker(b4):
+    w, _user, _connect = b4
+    a, b = _live_rows(w)
+    before = (_prop_marker(w, a, "t"), _qual_marker(w, a, b))
+    assert _call(w.conn, w, "Kill_Stale_Markers", "edges", [[a, REL, b, 0]]) == 0
+    assert _call(w.conn, w, "Kill_Stale_Markers", "props", [[a, "t"]]) == 0
+    assert (_prop_marker(w, a, "t"), _qual_marker(w, a, b)) == before
+    assert _readings(w, a) == ("true", "2020")
+
+
+def test_a_user_with_update_can_change_an_existing_marker(b4):
+    w, user, connect = b4
+    a, b = _live_rows(w)
+    name = user("B4U", [("SELECT, INSERT, UPDATE", "rdf_edges"), ("SELECT, INSERT, UPDATE", "rdf_props")])
+    conn = connect(name)
+    try:
+        assert _call(conn, w, "Set_Markers", "edges", [[a, REL, b, 0, None]]) == 0
+        assert _call(conn, w, "Set_Markers", "props", [[a, "t", ""]]) == 0
+    finally:
+        conn.close()
+    assert (_prop_marker(w, a, "t"), _qual_marker(w, a, b)) == ("", "")
+    t_val, since = _readings(w, a)
+    assert t_val is True and since == 2020, (t_val, since)  # unmarked, each reads as 4.8.0 read its text

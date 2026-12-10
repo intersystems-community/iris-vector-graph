@@ -149,12 +149,13 @@ class BulkLoader:
         return n
 
     def _kill_stale_markers(self, cursor, store: str, keys: List[List]) -> int:
-        """Kill spec 266's type markers at the natural keys this load inserted, answering how many there were.
+        """Kill spec 266's type markers at the natural keys this load is about to insert, answering how many there
+        were. Called before the INSERT: the procedure kills a marker only where its row is absent, and records the
+        table's row-id floor, above which ``_set_markers`` needs only INSERT.
 
         An INSERT runs no trigger (and ``%NOTRIGGER`` no trigger at all), so a marker that outlived its row (a
         ``TRUNCATE``, a ``%NOTRIGGER`` delete) would otherwise type the value loaded at its key, which this loader
-        writes untyped (data-model.md, "Lifecycle"). The procedure looks no further than one ``$Data`` of the graph's
-        markers when there are none. ``store`` is ``props`` (keys ``[s, key]``) or ``edges`` (keys
+        writes untyped (data-model.md, "Lifecycle"). ``store`` is ``props`` (keys ``[s, key]``) or ``edges`` (keys
         ``[s, p, o_id, ekey]``)."""
         killed = self._marker_proc(cursor, "Kill_Stale_Markers", store, keys)
         if killed:
@@ -165,13 +166,25 @@ class BulkLoader:
         """Set spec 266's type markers ``[s, key, letter]`` of the node values this load inserted, after the stale
         ones are killed, in a namespace that stores typed values (``^IVG.Typed("on")``; the procedure answers 0
         elsewhere); answers how many were set."""
-        return self._marker_proc(cursor, "Set_Markers", "props", marks)
+        try:
+            return self._marker_proc(cursor, "Set_Markers", "props", marks)
+        finally:
+            self._drop_floor(cursor, "props")
+
+    def _drop_floor(self, cursor, store: str) -> None:
+        """``Set_Markers(store, graph, '')``: the procedure drops the row-id floor the load's kill recorded, so a later
+        call on this connection needs UPDATE for every key."""
+        cursor.execute(f"SELECT {self.schema}.Set_Markers(?, ?, ?)", [store, self.graph, ""])
+        cursor.fetchone()
 
     def _set_edge_markers(self, cursor, marked: List[Tuple[str, str, str, Dict[str, str]]]) -> None:
         """Set spec 266's row marker of each inserted edge ``(s, p, o, {leaf: letter})`` at ekey 0, after the load's
         INSERT: an ambiguous string or a NaN leaf (``typed_kinds.rel_write``). A ``%NOTRIGGER`` insert loses nothing,
         as a new row has no marker (research.md R4, "Coexistence")."""
-        self._marker_proc(cursor, "Set_Markers", "edges", [[s, p, o, 0, marks] for s, p, o, marks in marked])
+        try:
+            self._marker_proc(cursor, "Set_Markers", "edges", [[s, p, o, 0, marks] for s, p, o, marks in marked])
+        finally:
+            self._drop_floor(cursor, "edges")
 
     def _executemany_batched(
         self,
@@ -448,8 +461,8 @@ class BulkLoader:
                     f"INSERT{hint} INTO {self._table('rdf_props')} "
                     "(graph_id, s, \"key\", val) VALUES (?, ?, ?, ?)"
                 )
-                n_props = self._executemany_batched(cursor, prop_sql, prop_params, "Props")
                 self._kill_stale_markers(cursor, "props", [[nid, k] for _, nid, k, _ in prop_params])
+                n_props = self._executemany_batched(cursor, prop_sql, prop_params, "Props")
                 self._set_markers(cursor, marks)
             else:
                 logger.info(f"Phase 3: No new properties to load")
@@ -570,8 +583,8 @@ class BulkLoader:
                 "(graph_id, s, p, o_id, qualifiers) VALUES (?, ?, ?, ?, ?)"
             )
 
-            n_edges = self._executemany_batched(cursor, sql, edge_params, "Edges")
             self._kill_stale_markers(cursor, "edges", [[src, pred, tgt, 0] for _, src, pred, tgt, _ in edge_params])
+            n_edges = self._executemany_batched(cursor, sql, edge_params, "Edges")
             self._set_edge_markers(cursor, [(src, pred, tgt, marks) for src, pred, tgt, (_q, marks) in deduped if marks])
             n_skipped = (len(edges) - len(deduped)) + self._skipped
             self._skipped = n_skipped

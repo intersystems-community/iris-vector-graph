@@ -4,6 +4,10 @@ A loader user that holds SQL privileges only (SELECT and INSERT on the tables) l
 %Native_GlobalAccess / %Native_ClassExecution, which such a user lacks (<PROTECT>), so the loader calls the IVG
 Schema's procedures Kill_Stale_Markers and Set_Markers on its own cursor, once per chunk of keys. Each procedure
 checks the caller's write privilege on the table its markers describe (Graph.KG.SqlProcs).
+
+The kill runs before the INSERT, at keys whose rows are not there yet, and records the table's row-id floor; the set
+runs after it, on the rows above the floor, and a last ``Set_Markers(store, graph, '')`` drops the floor. So the
+procedures need only INSERT for the rows this load inserted.
 """
 
 import json
@@ -36,7 +40,14 @@ def loader(monkeypatch):
     cur.fetchall.return_value = []
     cur.fetchone.return_value = (0,)
     ld = bl.BulkLoader(conn, schema="RAG")
-    ld._executemany_batched = lambda c, sql, params, label="", **k: len(params)
+    ld.inserted = []  # the INSERT statements, in order with the procedure calls (cur.execute)
+
+    def batched(c, sql, params, label="", **k):
+        c.execute(f"-- executemany {label}: {sql}", [])
+        ld.inserted.append(label)
+        return len(params)
+
+    ld._executemany_batched = batched
     ld._register_endpoints = lambda c, e: 0
     ld._may_skip_triggers = lambda c: False
     return ld, cur
@@ -51,10 +62,11 @@ def test_an_edge_load_kills_and_sets_markers_through_the_schemas_procedures(load
     assert kill_args[:2] == ["edges", ""]
     assert json.loads(kill_args[2]) == [["a", "R", "b", 0], ["c", "R", "d", 0], ["e", "R", "f", 0]]
 
-    (set_sql, set_args), = _proc_calls(cur, "Set_Markers")
+    (set_sql, set_args), (_, done_args) = _proc_calls(cur, "Set_Markers")
     assert set_sql == "SELECT RAG.Set_Markers(?, ?, ?)"
     assert set_args[:2] == ["edges", ""]
     assert json.loads(set_args[2]) == [["a", "R", "b", 0, {"p": "S"}], ["c", "R", "d", 0, {"p": "F"}]]
+    assert done_args == ["edges", "", ""]
 
 
 def test_a_node_load_kills_and_sets_markers_through_the_schemas_procedures(loader):
@@ -65,16 +77,17 @@ def test_a_node_load_kills_and_sets_markers_through_the_schemas_procedures(loade
     assert kill_args[:2] == ["props", ""]
     assert sorted(json.loads(kill_args[2])) == sorted([["n1", "id"], ["n1", "w"], ["n1", "t"], ["n1", "k"]])
 
-    (_, set_args), = _proc_calls(cur, "Set_Markers")
+    (_, set_args), (_, done_args) = _proc_calls(cur, "Set_Markers")
     assert set_args[:2] == ["props", ""]
     assert sorted(json.loads(set_args[2])) == [["n1", "t", "S"], ["n1", "w", "F"]]
+    assert done_args == ["props", "", ""]
 
 
 def test_a_load_with_nothing_to_mark_sets_no_marker(loader):
     ld, cur = loader
     ld.load_edges([("a", "R", "b", {"name": "hello", "w": 2})])  # no leaf another kind reads differently
     assert len(_proc_calls(cur, "Kill_Stale_Markers")) == 1
-    assert _proc_calls(cur, "Set_Markers") == []
+    assert [args for _, args in _proc_calls(cur, "Set_Markers")] == [["edges", "", ""]]  # the floor dropped only
 
 
 def test_one_procedure_call_per_chunk_not_per_row(loader):
@@ -82,7 +95,24 @@ def test_one_procedure_call_per_chunk_not_per_row(loader):
     n = 2 * bl.BulkLoader.MARKER_KILL_CHUNK + 1
     ld.load_edges([(f"s{i}", "R", f"o{i}", {"p": "true"}) for i in range(n)])
     assert len(_proc_calls(cur, "Kill_Stale_Markers")) == 3
-    assert len(_proc_calls(cur, "Set_Markers")) == 3
+    assert len(_proc_calls(cur, "Set_Markers")) == 3 + 1
+
+
+@pytest.mark.parametrize("load", ["edges", "nodes"])
+def test_the_kill_runs_before_the_insert_and_the_set_after_it(loader, load):
+    ld, cur = loader
+    if load == "edges":
+        ld.load_edges([("a", "R", "b", {"p": "0.95"})])
+        label = "Edges"
+    else:
+        ld.load_nodes([("n1", {"namespace": "L", "t": "true"})])
+        label = "Props"
+    order = [str(c.args[0]) for c in cur.execute.call_args_list]
+    insert = next(i for i, sql in enumerate(order) if sql.startswith(f"-- executemany {label}"))
+    kills = [i for i, sql in enumerate(order) if ".Kill_Stale_Markers(" in sql]
+    sets = [i for i, sql in enumerate(order) if ".Set_Markers(" in sql]
+    assert kills and max(kills) < insert < min(sets), order
+    assert cur.execute.call_args_list[sets[-1]].args[1][2] == ""  # the last call drops the floor
 
 
 def test_a_refused_procedure_call_fails_the_load(loader):

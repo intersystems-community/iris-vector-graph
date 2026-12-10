@@ -173,8 +173,9 @@ def test_bulk_loader_sets_markers_after_the_load():
     loader._may_skip_triggers = lambda c: False
     loader.load_edges([("a", "R", "b", {"p": "0.95"}), ("c", "R", "d", {"p": math.inf}), ("e", "R", "f", {"p": 2})])
     calls = [c.args[1] for c in cur.execute.call_args_list if ".Set_Markers(" in c.args[0]]
-    assert [(c[0], c[1], json.loads(c[2])) for c in calls] == [
-        ("edges", "", [["a", "R", "b", 0, {"p": "S"}], ["c", "R", "d", 0, {"p": "F"}]])]
+    assert [(c[0], c[1], json.loads(c[2]) if c[2] else c[2]) for c in calls] == [
+        ("edges", "", [["a", "R", "b", 0, {"p": "S"}], ["c", "R", "d", 0, {"p": "F"}]]),
+        ("edges", "", "")]  # the last call drops the load's row-id floor
 
 
 def test_bulk_loader_refuses_nan_inside_a_list_before_writing():

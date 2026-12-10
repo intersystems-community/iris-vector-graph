@@ -364,7 +364,7 @@
         "Set_Markers"
       ],
       "present": "setup",
-      "purpose": "the kind markers of the values a BulkLoader load inserted, killed and set over SQL; each checks the caller's INSERT on the table the markers describe first, and setup grants EXECUTE on both to `_PUBLIC` (4.9.0)",
+      "purpose": "the kind markers of the values a BulkLoader load inserted, killed and set over SQL; each checks the caller's INSERT on the table the markers describe first, a change at a row the caller's load did not insert needs UPDATE, and setup grants EXECUTE on both to `_PUBLIC` (4.9.0)",
       "optional": "no",
       "backup": "no: setup re-creates them"
     },
