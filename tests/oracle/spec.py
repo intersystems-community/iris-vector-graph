@@ -70,6 +70,10 @@ CITATIONS = {
         "read a stored string as a string, on nodes and relationships: `ORDER BY` sorts `'10'` before `'9'`, and over "
         "a stored `'7'` `x.p + 1` answers `'71'`",
     ),
+    "edge_qualifier_not_finite": (
+        "CHANGELOG.md",
+        "`create_edge` and `store_edge` refuse a NaN or infinite qualifier with `ValueError`",
+    ),
     "predicate_nan_fails": (
         "docs/KNOWN_ISSUES.md",
         "over a list built from a node property holding NaN or an infinity a Cypher write stored (`any(e IN [n.p] "
@@ -214,8 +218,10 @@ def write_error(store: str, writer: str, v: Value) -> Optional[Expect]:
             # KNOWN_ISSUES: between matched nodes "A literal (a list or a map too) ... are stored"
             return None
         return Expect("TypeError", OPENCYPHER)
-    # 4.9.0: create_edge stores a NaN or an infinity as "NAN", "INF" or "-INF" with a marker (rel_cypher_number), where
-    # 4.8.0 refused it with ValueError
+    if store == "rel" and writer_class(store, writer) == "api" and isinstance(v.py, float) and not math.isfinite(v.py):
+        # create_edge's qualifiers are JSON, which has no NaN or infinity; refused as 4.8.0 refused it (a Cypher write
+        # stores one, rel_cypher_number)
+        return Expect("ValueError", "edge_qualifier_not_finite")
     return None
 
 

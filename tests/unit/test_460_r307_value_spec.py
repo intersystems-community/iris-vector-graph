@@ -201,8 +201,11 @@ def test_write_errors():
     assert spec.write_error("node", "cy_create", BY_KEY["dP1D"]) is None
     assert spec.write_error("node", "cy_set_p", BY_KEY["m1"]) is None       # a map parameter is stored as JSON
     assert spec.write_error("node", "api_create", BY_KEY["mnest"]) is None  # the Python API stores JSON
-    assert spec.write_error("rel", "api_edge", BY_KEY["fnan"]) is None      # 4.9.0: stored as "NAN" (4.8.0 refused it)
-    assert spec.write_error("rel", "ndjson_edge", BY_KEY["finf"]) is None
+    # create_edge refuses a NaN or infinite qualifier, as 4.8.0 did (an NDJSON edge line goes through it)
+    assert spec.write_error("rel", "api_edge", BY_KEY["fnan"]).value == "ValueError"
+    assert spec.write_error("rel", "ndjson_edge", BY_KEY["finf"]).value == "ValueError"
+    assert spec.write_error("rel", "ndjson_edge", BY_KEY["fminf"]).value == "ValueError"
+    assert spec.write_error("rel", "cy_set_p", BY_KEY["fnan"]) is None      # a Cypher write stores it (rel_cypher_number)
     assert spec.write_error("node", "api_create", BY_KEY["fnan"]) is None
 
 

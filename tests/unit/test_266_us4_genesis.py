@@ -189,6 +189,7 @@ def _engine():
     e.conn = MagicMock()
     e.create_node = MagicMock()
     e.create_edge = MagicMock(return_value=True)
+    e._create_edge = e.create_edge  # the import's write of a NaN the export wrote (R9: create_edge refuses one)
     return e
 
 
