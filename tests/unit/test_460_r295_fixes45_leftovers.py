@@ -58,4 +58,5 @@ def test_the_native_executor_reads_a_stored_empty_string_as_empty():
     for at in reads:
         following = exec_src[at:at + 260]
         assert "$Char(0)" in following, exec_src[at - 120:at + 260]
-    assert exec_src.count('Set:tVal="" tVal = $Char(0)') == 2
+    # the two anchor binds, and a typed plan's sort key of a found '' (OrderKey: the empty string, keyed "l")
+    assert exec_src.count('Set:tVal="" tVal = $Char(0)') == 3
