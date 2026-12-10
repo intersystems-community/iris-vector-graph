@@ -175,3 +175,81 @@ def test_a_case_condition_is_read_through_one_capture_whose_ids_name_the_rows():
 def test_two_captured_conditions_are_written_as_before():
     (up, _), _ = _writes(_MATCH_N + "SET n.p = CASE WHEN n.w > 1 THEN 1 WHEN n.w < 0 THEN 2 ELSE n.w END")
     assert "CY_PVAL_X(" not in up
+
+
+# ----------------------------------------------------------------------------------------- a relationship
+
+
+_MATCH_R = "MATCH (:T266 {id: $a})-[r:T266R]->(:T266 {id: $b}) "
+_MERGE_R = "MATCH (x:T266 {id: $a}), (y:T266 {id: $b}) MERGE (x)-[r:T266R]->(y) "
+_ROW = ("Graph_KG.rdf_edges.qualifiers, Graph_KG.rdf_edges.graph_id, Graph_KG.rdf_edges.s, Graph_KG.rdf_edges.p, "
+        "Graph_KG.rdf_edges.o_id, Graph_KG.rdf_edges.ekey")
+
+
+def _rel_update(cypher, params=None, typed=True):
+    ups = [(s, b) for s, b in _dml(cypher, {"b": "b", **(params or {})}, typed)
+           if "UPDATE Graph_KG.rdf_edges" in s and "SET qualifiers = NULL" not in s]
+    assert len(ups) == 1, ups
+    return ups[0]
+
+
+def _typed_rel(cypher, params=None):
+    sql, binds = _rel_update(cypher, params)
+    assert "CY_QSET_X(" in sql and "CY_QWRITES_X(" in sql and "IVGJSONSET" not in sql, sql
+    assert "CY_STAGE_QUAL_T(" in sql and "CY_QMERGE_T(" in sql, sql
+    return sql, binds
+
+
+@pytest.mark.parametrize("set_clause", [_MATCH_R + "SET r.w = r.w + 1", _MERGE_R + "ON MATCH SET r.w = r.w + 1",
+                                        _MERGE_R + "ON CREATE SET r.w = r.w + 1"])
+def test_relationship_arithmetic_reads_the_leaf_typed_and_writes_its_kind(set_clause):
+    sql, binds = _typed_rel(set_clause)
+    assert f"CY_TARITH_X(Graph_KG.CY_RPROP_T({_ROW}, 'w'), '+', ?)" in sql
+    assert binds.count(typed_text(1)) == 2  # the leaf and its letter
+    assert binds.index("w") < binds.index(typed_text(1))
+
+
+def test_a_relationship_value_may_read_another_leaf_of_its_own_row():
+    """CY_RPROP_T reads any leaf of the row the UPDATE writes; the 4.8.0 write could read only the key it set."""
+    sql, _ = _typed_rel(_MATCH_R + "SET r.p = r.q + 1")
+    assert f"CY_RPROP_T({_ROW}, 'q')" in sql
+
+
+@pytest.mark.parametrize("expr, kind", [("toString(r.w)", "string"), ("toLower(r.w)", "string"),
+                                        ("r.w > 1", "boolean"), ("NOT r.w", "boolean"), ("toInteger(r.w)", "integer")])
+def test_a_relationship_value_of_one_kind_is_the_expression_marked_with_it(expr, kind):
+    sql, _ = _typed_rel(_MATCH_R + f"SET r.w = {expr}")
+    set_part = sql.split(" WHERE edge_id IN (")[0]
+    assert "CY_TMARK_X(" in set_part and "(Graph_KG.rdf_edges.qualifiers, '$.w')" in set_part, sql
+    assert not re.search(r"\b[a-z]\d+\.", set_part), "the UPDATE reads its own row, not the MATCH's alias"
+    assert sql.count(f"'{kind}')") == 2
+
+
+@pytest.mark.parametrize("expr, fn", [("coalesce(r.nokey, $v)", "COALESCE("), ("[r.w, 1]", "CY_TLIST_X("),
+                                      ("-r.w", "CY_TARITH_X("), ("r.w + 'x'", "CY_TARITH_X("),
+                                      ("CASE WHEN r.w > 1 THEN r.w ELSE 'x' END", "CASE WHEN ")])
+def test_a_relationship_value_the_row_decides_is_worked_out_per_row(expr, fn):
+    sql, _ = _typed_rel(_MATCH_R + f"SET r.w = {expr}", {"v": 7})
+    assert fn in sql and "CY_RPROP_T(" in sql
+
+
+def test_a_relationship_map_set_is_written_as_before():
+    sql, _ = _rel_update(_MATCH_R + "SET r += {w: r.w + 1}")
+    assert "CY_QSET_X(" not in sql
+
+
+@pytest.mark.parametrize("cypher", [_MATCH_R + "SET r.w = r.w + 1", _MERGE_R + "ON MATCH SET r.w = r.w + 1"])
+def test_an_untyped_relationship_set_writes_as_4_8_0(cypher):
+    sql, _ = _rel_update(cypher, typed=False)
+    assert "_X(" not in sql and "IVGJSONSET" in sql, sql
+
+
+@pytest.mark.parametrize("expr", ["toString(r.w)"])
+def test_an_untyped_relationship_set_refuses_what_4_8_0_refuses(expr):
+    with pytest.raises(SyntaxError, match="can read only its own"):
+        _rel_update(_MATCH_R + f"SET r.w = {expr}", typed=False)
+
+
+def test_another_variable_in_a_relationship_value_is_refused_as_before():
+    with pytest.raises(SyntaxError):
+        _dml("MATCH (n:T266 {id: $a})-[r:T266R]->(:T266 {id: $b}) SET r.w = n.w + 1", {"b": "b"})

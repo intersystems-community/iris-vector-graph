@@ -12903,6 +12903,20 @@ def _merge_rel_literal_sql(k, val, text) -> tuple:
     return _staged_qualifiers(sql, params, writes)
 
 
+def _rel_set_value_sql(context, rel_var, k, v, writes) -> tuple:
+    """`(qualifiers SQL, params)` of `SET r.k = v` (`v` no property copy): a value known before the query runs, or 4.8.0's
+    expression write, through `_qualifier_write_sql`; on a typed translation (spec 266) an expression is worked out per
+    row with its kind where `_rel_typed_expr_sql` spells it."""
+    translated = _set_value_translated(v, context, k)
+    if translated[2]:
+        typed = _rel_typed_expr_sql(context, rel_var, _QUALIFIERS_OR_EMPTY, k, v, writes)
+        if typed is not None:
+            return typed
+    return _qualifier_write_sql(
+        "qualifiers", k, translated, _QUALIFIERS_OR_EMPTY, as_json=_set_value_is_json(v, context), writes=writes,
+    )
+
+
 def _merge_rel_value_sql(context, rel_var, k, v) -> tuple:
     """`(qualifiers SQL, params)`: an ON CREATE / ON MATCH `SET r.k = v` of relationship `rel_var`, `v` no literal, as
     `MATCH ()-[r]->() SET r.k = v` writes it (`_rel_value_copy_sql`, `_qualifier_write_sql`): `r.w + 1` from the
@@ -12918,10 +12932,7 @@ def _merge_rel_value_sql(context, rel_var, k, v) -> tuple:
     if isinstance(v, ast.PropertyReference):
         sql, params, _ = _rel_value_copy_sql(context, rel_var, None, _QUALIFIERS_OR_EMPTY, k, v, writes)
     else:
-        sql, params = _qualifier_write_sql(
-            "qualifiers", k, _set_value_translated(v, context, k), _QUALIFIERS_OR_EMPTY,
-            as_json=_set_value_is_json(v, context), writes=writes,
-        )
+        sql, params = _rel_set_value_sql(context, rel_var, k, v, writes)
     return _staged_qualifiers(sql, params, writes)
 
 
@@ -15692,12 +15703,26 @@ def _typed_leaf_sql(json_sql, k, val, as_json=False) -> Tuple[str, list, str]:
 
 def _set_value_translated(v, context, k) -> tuple:
     """`_translate_set_value(v, context, k)`; on a typed translation (spec 266) a value worked out before the query
-    runs (`0.0 / 0.0`, `1 + 2`) is a known value, so it is written with its kind rather than as an expression's text."""
+    runs (`0.0 / 0.0`, `1 + 2`, `head([$v])`) is a known value, so it is written with its kind rather than as an
+    expression's text."""
     if _typed_on() and not isinstance(v, (ast.Literal, ast.Variable)):
-        c = _constant_value(v, context)
+        c = _typed_constant(v, context)
         if c is not _NOT_CONSTANT:
             return "?", [c], False
     return _translate_set_value(v, context, k)
+
+
+def _typed_constant(v, context):
+    """Spec 266: `_constant_value(v)`, and `head()` / `last()` of a list known before the query runs (its first or
+    last element, null for none); `_NOT_CONSTANT` otherwise."""
+    c = _constant_value(v, context)
+    if c is _NOT_CONSTANT and isinstance(v, ast.FunctionCall) and len(v.arguments) == 1:
+        name = v.function_name.lower()
+        if name in ("head", "last"):
+            items = _constant_value(v.arguments[0], context)
+            if isinstance(items, list):
+                return (items[0] if name == "head" else items[-1]) if items else None
+    return c
 
 
 def _staged_qualifiers(json_sql: str, params: list, writes: dict, replace: bool = False) -> Tuple[str, list]:
@@ -15708,9 +15733,17 @@ def _staged_qualifiers(json_sql: str, params: list, writes: dict, replace: bool 
         return json_sql, list(params)
     t = _table("rdf_edges")
     key = ", ".join(f"{t}.{c}" for c in ("graph_id", "s", "p", "o_id", "ekey"))
+    runtime = [w for w in writes.values() if isinstance(w, _RuntimeLetter)]
+    if runtime:
+        # one leaf whose letter the row decides (`_rel_typed_expr_sql`): its writes map is CY_QWRITES_X's
+        if len(writes) != 1:
+            raise ValueError("a runtime letter stages one leaf")
+        w_sql, w_params = runtime[0]
+    else:
+        w_sql, w_params = "?", [json.dumps(writes, sort_keys=True)]
     return (
-        f"{_fn('CY_STAGE_QUAL_T')}({key}, {_fn('CY_QMERGE_T')}({key}, ?, {1 if replace else 0}), {json_sql})",
-        [json.dumps(writes, sort_keys=True)] + list(params),
+        f"{_fn('CY_STAGE_QUAL_T')}({key}, {_fn('CY_QMERGE_T')}({key}, {w_sql}, {1 if replace else 0}), {json_sql})",
+        list(w_params) + list(params),
     )
 
 
@@ -15777,6 +15810,60 @@ def _qualifier_write_sql(json_sql, k, translated, expr_json_sql=None, as_json=Fa
         f"{_fn('CypherFn_IVGJSONSET')}({base}, ?, CAST(({adapted_sql}) AS VARCHAR(256)))",
         [k] + list(val_params),
     )
+
+
+class _RuntimeLetter(tuple):
+    """Spec 266: a `writes` letter known only per row, `(sql, params)` of CY_QWRITES_X's writes map for one leaf
+    (`_rel_typed_expr_sql`); `_staged_qualifiers` binds it in place of the writes JSON."""
+
+
+def _rel_typed_expr_sql(context, rel_var, json_sql, k, v, writes) -> Optional[Tuple[str, list]]:
+    """Spec 266: `(sql, params)`, the qualifiers JSON `json_sql` with leaf `k` set to expression `v` of relationship
+    `rel_var` worked out per row as typed text (`_typed_set_text`) and stored by CY_QSET_X as typed_kinds.rel_stored
+    spells it; `writes[k]` is its letter, CY_QWRITES_X's (`_RuntimeLetter`). A leaf of the row is read typed by
+    CY_RPROP_T; a value of one fixed kind is the RETURN translation of it over the row, marked (CY_TMARK_X). None when
+    not typed, or a part reads another variable or something the UPDATE of rdf_edges has not (the write is then
+    4.8.0's)."""
+    alias = context.variable_aliases.get(rel_var) if rel_var else None
+    if not _typed_on() or not alias or not re.fullmatch(r"\w+", alias):
+        return None
+    t = _table("rdf_edges")
+    row = ", ".join(f"{t}.{c}" for c in ("qualifiers", "graph_id", "s", "p", "o_id", "ekey"))
+
+    def prop(ref):
+        return _typed_rel_prop_sql(row, ref.property_name) if ref.variable == rel_var else None
+
+    def native(x, captured=False):
+        if any(isinstance(n, ast.PropertyReference) and n.variable != rel_var for n in _walk_expr_nodes(x)):
+            return None
+        joins, join_params, n_select = list(context.join_clauses), list(context.join_params), len(context.select_params)
+        try:
+            sql = translate_expression(x, context, segment="select")
+        except (SyntaxError, ValueError, NotImplementedError):
+            sql = None
+        params = list(context.select_params[n_select:])
+        grew = context.join_clauses != joins or context.join_params != join_params
+        context.join_clauses[:], context.join_params[:] = joins, join_params
+        del context.select_params[n_select:]
+        if sql is None or grew or _mask_quoted(sql).count("?") != len(params):
+            return None
+        sql = re.sub(rf"\b{alias}\.", f"{t}.", sql)
+        # the row's own columns only: another alias of the MATCH is not in the UPDATE
+        if re.search(r"\b(?!Graph_KG\b)[A-Za-z_]\w*\.(?:qualifiers|graph_id|node_id|val|s|p|o_id|ekey)\b",
+                     _mask_quoted(sql).replace(f"{t}.", "")):
+            return None
+        return sql, params
+
+    kind = _set_static_kind(v)
+    if kind is not None:
+        got = native(v)
+        t_sql = None if got is None else (f"{_fn('CY_TMARK_X')}({got[0]}, '{kind}')", got[1])
+    else:
+        t_sql = _typed_set_text(v, context, k, prop, native)
+    if t_sql is None:
+        return None
+    writes[k] = _RuntimeLetter((f"{_fn('CY_QWRITES_X')}(?, {t_sql[0]})", [k] + t_sql[1]))
+    return f"{_fn('CY_QSET_X')}({json_sql}, ?, {t_sql[0]})", [k] + t_sql[1]
 
 
 def _rel_value_copy_sql(context, rel_var, edge_id, json_sql, k, v, writes=None) -> Optional[tuple]:
@@ -16015,7 +16102,7 @@ def _set_static_kind(v) -> Optional[str]:
 _TYPED_SET_ARITH = {f"__arith_{op}": op for op in "+-*/%^"}
 
 
-def _typed_set_text(e, context, k, prop_sql) -> Optional[Tuple[str, list]]:
+def _typed_set_text(e, context, k, prop_sql, native=None) -> Optional[Tuple[str, list]]:
     """Spec 266: `(sql, params)` computing SET value `e` per row as typed text (iris_vector_graph.typed_set), or None
     when a part of it is not one this spells, which leaves the write as it was.
 
@@ -16023,11 +16110,16 @@ def _typed_set_text(e, context, k, prop_sql) -> Optional[Tuple[str, list]]:
     literal or parameter binds its typed text; arithmetic is CY_TARITH_X over its operands' typed texts (a number, a
     string or a list by what they hold); coalesce and CASE pick a branch's typed text; a list of row values is built by
     CY_TLIST_X; a function or predicate of one fixed kind (`_set_static_kind`) marks its native value with CY_TMARK_X.
+    `native(x, captured)` is that value's SQL in the write (`_typed_set_native`'s for a node, the default).
     """
     from iris_vector_graph.typed_set import typed_text
 
+    if native is None:
+        def native(x, captured=False):
+            return _typed_set_native(x, context, k, captured)
+
     def tt(x):
-        held = _constant_value(x, context)
+        held = _typed_constant(x, context)
         if held is not _NOT_CONSTANT:
             return "?", [typed_text(held)]
         if isinstance(x, ast.PropertyReference):
@@ -16048,7 +16140,7 @@ def _typed_set_text(e, context, k, prop_sql) -> Optional[Tuple[str, list]]:
         if isinstance(x, ast.CaseExpression) and x.test_expression is None:
             sql, params = "CASE", []
             for w in x.when_clauses:
-                cond = _typed_set_condition(w.condition, context, k)
+                cond = _typed_set_condition(w.condition, native)
                 res = tt(w.result)
                 if cond is None or res is None:
                     return None
@@ -16072,10 +16164,10 @@ def _typed_set_text(e, context, k, prop_sql) -> Optional[Tuple[str, list]]:
             return sql, params
         kind = _set_static_kind(x)
         if kind is not None:
-            native = _typed_set_native(x, context, k)
-            if native is None:
+            got = native(x)
+            if got is None:
                 return None
-            return f"{_fn('CY_TMARK_X')}({native[0]}, '{kind}')", native[1]
+            return f"{_fn('CY_TMARK_X')}({got[0]}, '{kind}')", got[1]
         return None
 
     return tt(e)
@@ -16100,12 +16192,12 @@ def _typed_set_native(x, context, k, captured=False) -> Optional[Tuple[str, list
     return (sql, list(params)) if is_expr else ("?", list(params))
 
 
-def _typed_set_condition(cond, context, k) -> Optional[Tuple[str, list]]:
+def _typed_set_condition(cond, native) -> Optional[Tuple[str, list]]:
     """A CASE condition inside a typed SET value, as SQL true where `cond` is true (openCypher: null is not true)."""
-    native = _typed_set_native(cond, context, k, captured=True)
-    if native is None:
+    got = native(cond, captured=True)
+    if got is None:
         return None
-    return f"{_fn('CY_TMARK_X')}({native[0]}, 'boolean') = ?", native[1] + ["\x01Jtrue"]
+    return f"{_fn('CY_TMARK_X')}({got[0]}, 'boolean') = ?", got[1] + ["\x01Jtrue"]
 
 
 def _node_typed_prop_sql(context, var):
@@ -16528,10 +16620,7 @@ def translate_set_clause(set_cl, context, metadata):
                 json_sql, json_params = (
                     copy[:2]
                     if copy is not None
-                    else _qualifier_write_sql(
-                        "qualifiers", k, _set_value_translated(v, context, k), _QUALIFIERS_OR_EMPTY,
-                        as_json=_set_value_is_json(v, context), writes=writes,
-                    )
+                    else _rel_set_value_sql(context, item.expression.variable, k, v, writes)
                 )
                 json_sql, json_params = _staged_qualifiers(json_sql, json_params, writes)
                 context.add_dml(
