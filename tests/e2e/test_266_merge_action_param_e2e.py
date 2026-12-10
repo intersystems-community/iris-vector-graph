@@ -54,8 +54,10 @@ def test_a_merge_actions_list_holding_nan_is_refused_and_nothing_is_written(engi
     label, nid = "M266" + uuid.uuid4().hex[:6], "m_" + uuid.uuid4().hex[:8]
     if action == "match":
         assert eng.execute_cypher(f"CREATE (:{label} {{id: $id}})", {"id": nid}).error is None
-    res = eng.execute_cypher(f"MERGE (n:{label} {{id: $id}}) ON {action.upper()} SET n.p = $v",
-                             {"id": nid, "v": [1.0, float("nan")]})
-    assert res.error is not None and "JSON cannot store" in str(res.error), res.error
+    from iris_vector_graph.errors import GraphWriteError
+
+    with pytest.raises(GraphWriteError, match="JSON cannot store"):
+        eng.execute_cypher(f"MERGE (n:{label} {{id: $id}}) ON {action.upper()} SET n.p = $v",
+                           {"id": nid, "v": [1.0, float("nan")]})
     got = eng.execute_cypher(f"MATCH (n:{label}) RETURN n.p AS p")
     assert got.error is None and got.rows == ([] if action == "create" else [[None]]), got.rows
