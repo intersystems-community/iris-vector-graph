@@ -1084,14 +1084,14 @@ def _qual_same(ledger: Optional[str], table: Optional[str]) -> bool:
     a string when it is a JSON string 4.8.0 reads as a string, or one its marker calls a string (``read_canonical``
     gives every other JSON string, and a boolean, the kind it reads as)."""
     lk, tk = kind_of(ledger), kind_of(table)
+    # spec 266: a relationship float NaN or infinity is stored as the JSON string "NAN", "INF" or "-INF"
+    if lk == "float" and tk != "string" and table == REL_FLOAT_LEAVES.get(str(ledger)):
+        return True
     if lk is not None and table is not None:
         table_is_string = tk == "string" or (tk is None and not isinstance(table, _TableValue))
         if (lk == "string") != table_is_string:
             return False
     if ledger == table:
-        return True
-    # spec 266: a relationship float NaN or infinity is stored as the JSON string "NAN", "INF" or "-INF"
-    if kind_of(ledger) == "float" and table == REL_FLOAT_LEAVES.get(str(ledger)):
         return True
     if ledger is None or not isinstance(table, _TableValue):
         return False
