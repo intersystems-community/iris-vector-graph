@@ -1,5 +1,6 @@
 import json
 import logging
+import math
 import numbers
 import re
 from typing import Any, Dict, List, Optional
@@ -7,6 +8,7 @@ from typing import Any, Dict, List, Optional
 from iris_vector_graph._dictionary import compiled_class_exists
 from iris_vector_graph._engine._rdf_utils import graph_id_of_iri
 from iris_vector_graph._engine.ledger import ledger_check as _ledger_check
+from iris_vector_graph._engine.nodes_edges import refuse_non_finite
 from iris_vector_graph._widths import KEY_WIDTH, VALUE_WIDTH, check_width
 from iris_vector_graph.prop_values import prop_value
 from iris_vector_graph.schema_name import runs_in_ivg_schema, schema_package
@@ -1947,7 +1949,9 @@ class SnapshotMixin:
                         _check_typed_export(path)
                         typed_export = True
                     continue
-                if typed_export and not kind and etype in ("node", "rel"):
+                # a typed ledger export's values are decoded from their kinds, so a NaN there is one the export wrote
+                decoded = typed_export and not kind and etype in ("node", "rel")
+                if decoded:
                     # spec 266: each typed value is written as the value of its kind
                     values = _export_line_values(event)
                     if values is not None:
@@ -1999,16 +2003,22 @@ class SnapshotMixin:
                     else:
                         event_graph = event.get("graph")
                         quals = event.get("qualifiers")
-                        if wrapped and isinstance(quals, dict):
-                            quals = {k: import_rel_value(v) for k, v in quals.items()}  # spec 266: $ivg_type
+                        write = self.create_edge
+                        if isinstance(quals, dict):
+                            if not decoded:
+                                # R9: a bare NaN or Infinity token is refused, as 4.8.0's import refused it
+                                refuse_non_finite("create_edge", None, quals)
+                            if wrapped:
+                                quals = {k: import_rel_value(v) for k, v in quals.items()}  # spec 266: $ivg_type
+                            if any(isinstance(v, float) and not math.isfinite(v) for v in quals.values()):
+                                # one the export wrote ({"$ivg_type": "float", "value": "NaN"}) is written back
+                                write = self._create_edge
                         # spec 214 FR-015: if graph= param supplied, it overrides per-line graph
                         effective_graph = graph if graph is not None else event_graph
                         if effective_graph is not None or quals:
-                            self.create_edge(
-                                src, pred, tgt, qualifiers=quals or None, graph=effective_graph
-                            )
+                            write(src, pred, tgt, qualifiers=quals or None, graph=effective_graph)
                         else:
-                            self.create_edge(src, pred, tgt)
+                            write(src, pred, tgt)
                         edges += 1
 
                 elif kind == "temporal_edge":

@@ -19,7 +19,6 @@ every other one; its dry run counts them and changes nothing; ``initialize_schem
 
 from __future__ import annotations
 
-import math
 
 import pytest
 
@@ -62,7 +61,11 @@ def test_status_counts_each_graphs_markers(eng, graph):
     eng.create_node(A, labels=["T266U5"], properties={"s": "true", "l": "[1, 2]", "plain": "abc"},
                     graph=graph or None)
     eng.create_node(B, labels=["T266U5"], graph=graph or None)
-    assert eng.create_edge(A, "T266U5R", B, qualifiers={"s": "0.95", "f": math.nan}, graph=graph or None)
+    assert eng.create_edge(A, "T266U5R", B, qualifiers={"s": "0.95"}, graph=graph or None)
+    # create_edge refuses a NaN (R9, as 4.8.0); a Cypher SET stores it, marked F
+    use = f"USE GRAPH '{graph}' " if graph else ""
+    eng.execute_cypher(use + "MATCH (a {node_id: $a})-[r:T266U5R]->() SET r.f = 0.0 / 0", {"a": A},
+                       raise_on_error=True)
     after = eng.status().typed_storage
     added = after["markers"].get(graph, 0) - before["markers"].get(graph, 0)
     assert added == 4, (before, after)

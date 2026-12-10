@@ -394,6 +394,25 @@ matches, until it is written again, and `q2`'s `'.95'` no longer matches.
   stores the number; that also retypes one the Python API stored. Or read the value on its own (`RETURN n.p`).
 - **Check:** `MATCH (n {id: $id}) RETURN collect(n.p)` answers `['inf']` for a node `create_node` gave `p: inf`.
 
+### A relationship NaN or infinity reads as the text `'NAN'` in some expressions
+
+- **Symptom:** a relationship property holding NaN or an infinity reads back as the float from `RETURN r.w`, but
+  `min(r.w)`, `max(r.w)`, `toString(r.w)`, `r.w + 1`, a variable-length path's `[x IN relationships(p) | x.w]` and a
+  list comprehension answer the text `'NAN'` (`'INF'`, `'-INF'`), and `any(e IN [r.w] WHERE ...)` fails with
+  SQLCODE -400.
+- **Cause:** the value is stored as the JSON string `"NAN"`, `"INF"` or `"-INF"` with a float marker, and those
+  readers read the text. The writers that store one: `set_edge_weight(a, p, b, float("nan"))`,
+  `BulkLoader.load_edges` and a Cypher `SET r.w = 0.0 / 0`. `create_edge`, `store_edge`, `bulk_create_edges`,
+  `load_networkx` and the NDJSON import of a bare `NaN` refuse such a value with `ValueError`, as 4.8.0 did.
+  `create_edge_temporal` refuses a NaN or minus-infinity weight and a NaN or infinite attribute; a weight of
+  infinity is stored on the relationship row as `0`.
+- **Versions:** 4.9.0. 4.8.0 stored `set_edge_weight`'s and Cypher's the same way, and `BulkLoader.load_edges` wrote
+  the invalid JSON token `NaN`, which failed every read of the row.
+- **Workaround:** keep NaN and the infinities out of relationship properties (store null, or a flag beside the
+  number), or read the value on its own (`RETURN r.w`).
+- **Check:** after `set_edge_weight("a", "R", "b", float("nan"))`, `MATCH ({id: 'a'})-[r:R]->() RETURN toString(r.weight)`
+  answers `'NAN'`.
+
 ### By default the SHACL class hierarchy is read from every graph
 
 - **Symptom:** a shape on `Employee` validating graph B also treats `X` as a subclass of `Employee` when graph A holds

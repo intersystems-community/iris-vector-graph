@@ -155,6 +155,10 @@ def test_a_4_8_0_archive_restores_into_4_9_0_as_4_8_0_read_it_with_no_marker(fil
     assert sum(eng.status().typed_storage["markers"].values()) == 0
 
 
+#: the relationship cases 4.9.0's create_edge refuses, written by a Cypher SET instead
+_CYPHER_NON_FINITE = {"float_nan": "0.0 / 0.0", "float_inf": "1.0 / 0.0", "float_ninf": "-1.0 / 0.0"}
+
+
 @pytest.fixture(scope="module")
 def written490(files):
     """Each case written by 4.9.0 into the emptied namespace, read, exported and archived; then a typed revision."""
@@ -167,6 +171,11 @@ def written490(files):
         a, b = tu.rel_ids(P9, case)
         eng.create_node(a, labels=[tu.LABEL])
         eng.create_node(b, labels=[tu.LABEL])
+        if case in _CYPHER_NON_FINITE:  # create_edge refuses a NaN or an infinity (R9, as 4.8.0); Cypher stores it
+            eng.create_edge(a, tu.REL, b)
+            eng.execute_cypher(f"MATCH (x {{node_id: $a}})-[r:{tu.REL}]->() SET r.p = {_CYPHER_NON_FINITE[case]}",
+                               {"a": a}, raise_on_error=True)
+            continue
         try:
             eng.create_edge(a, tu.REL, b, qualifiers={"p": v})
         except ValueError as exc:  # the qualifiers are JSON, which cannot spell NaN inside a list
