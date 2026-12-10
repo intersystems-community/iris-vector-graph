@@ -138,6 +138,19 @@ at a key no row holds; it runs there because the tables have this release's shap
 that do not yet). Markers are killed rather than moved because these paths rebuild a namespace before 4.9.0's typed
 writes have written to it.
 
+## The NDJSON wire form
+
+`export_graph_ndjson` writes every line as JSON, which has no NaN or infinity. One rule covers them: a value that is
+or holds a non-finite number is always wrapped, whatever its marker. A float NaN or infinity is
+`{"$ivg_type": "float", "value": "NaN"}` (`"Infinity"`, `"-Infinity"`). A list or map holding one, at any depth, is
+`{"$ivg_type": "list" | "map", "value": "<text>"}`, where the text is the value's JSON as Python's `json` writes it
+(`"[1.0, NaN]"`, `'{"a": [Infinity]}'`), the bytes a node stores it as. Every other wrapper's value is JSON of its
+kind, never a string for `list` or `map`, so the string form cannot be mistaken for one. The import reads a `list` or
+`map` wrapper holding a string with Python's `json`, which reads `NaN`, `Infinity` and `-Infinity`, and refuses a text
+that is not JSON or not of the wrapper's kind. A relationship holds no list or map with NaN in it (`create_edge` refuses
+one: qualifiers are IRIS JSON), so the form only arises for nodes; a relationship NaN or infinity is the float wrapper.
+The ledger export (contracts/ledger-format.md) writes every typed value as its text already and is unchanged.
+
 ## Validation (`verify()`, FR-016)
 
 - `marker_contradicts_value`: a marker kind the bytes cannot hold (`L` over text that is no JSON list, `I` over text

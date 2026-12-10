@@ -59,8 +59,8 @@ def test_each_sc002_entry_is_a_cell_of_the_filter_matrix():
 
 
 @pytest.mark.parametrize("cell,why", [
-    ("node-N1-return_prop-str_true-default", "Background: a node string 'true' reads back as the boolean"),
-    ("node-N1-return_prop-str_list-default", "Background: a node string '[1, 2]' reads back as a list"),
+    ("edge-E1-path_element-int_1-default", "A relationship in a path element reads its properties as null"),
+    ("node-N1-list_element-bool_true-default", "A list element reads through JSON_TABLE's VARCHAR: true is '1'"),
 ])
 def test_sc001_lists_the_background_defects(cell, why):
     assert _listed(SC001).get(cell) == "mismatch", why
@@ -76,6 +76,11 @@ def test_sc001_leaves_out_what_4_8_0_answers(cell):
 
 @pytest.mark.parametrize("cell,why", [
     ("edge-E1-return_prop-str_0_95-default", "T038: a relationship string '0.95' reads back as the string"),
+    ("node-N1-return_prop-str_true-default", "T024-T026: a node string 'true' reads back as the string"),
+    ("node-N1-return_prop-str_list-default", "T024-T026: a node string '[1, 2]' reads back as the string"),
+    ("edge-E23n-return_prop-str_1-default", "a \"kind\"-line file's plain string '1' imports as 4.8.0 read it"),
+    ("node-N1-export_ndjson-list_nan-default", "census item 19: a list holding NaN exports as its JSON text"),
+    ("node-N17a-properties-null-default", "SET n.p = $v with a null parameter removes the property"),
 ])
 def test_sc001_leaves_out_the_background_defects_fixed(cell, why):
     assert cell not in _listed(SC001), why

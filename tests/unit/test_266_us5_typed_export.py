@@ -98,3 +98,71 @@ def test_a_round_trip_keeps_every_kind():
         wire = json.loads(json.dumps(tx.export_value(value, letter)))
         got = tx.import_node_value(wire)
         assert (type(got), got) == (type(value), value), value
+
+
+# --------------------------------------------------------------------------- census item 19: a list or map holding
+# NaN or an infinity. data-model.md: JSON has no NaN, so such a list or map is wrapped with its kind and its value is
+# its JSON text as a string, as Python's json writes it ("[1.0, NaN]"); import reads that text back.
+
+
+def _strict(line: str):
+    def refuse(c):
+        raise ValueError(f"not JSON: {c}")
+
+    return json.loads(line, parse_constant=refuse)
+
+
+def _same(a, b) -> bool:
+    if isinstance(a, float) and isinstance(b, float):
+        return (math.isnan(a) and math.isnan(b)) or (a == b and math.copysign(1, a) == math.copysign(1, b))
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b))
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_same(a[k], b[k]) for k in a)
+    return type(a) is type(b) and a == b
+
+
+NONFINITE_COLLECTIONS = [
+    ([1.0, math.nan], "L", {"$ivg_type": "list", "value": "[1.0, NaN]"}),
+    ([math.inf, -math.inf], "L", {"$ivg_type": "list", "value": "[Infinity, -Infinity]"}),
+    ({"a": math.nan}, "M", {"$ivg_type": "map", "value": '{"a": NaN}'}),
+    ([[1, math.inf]], "L", {"$ivg_type": "list", "value": "[[1, Infinity]]"}),
+    ({"a": [math.nan]}, "M", {"$ivg_type": "map", "value": '{"a": [NaN]}'}),
+    ([1.0, math.nan], None, {"$ivg_type": "list", "value": "[1.0, NaN]"}),  # wrapped whatever the marker says
+]
+
+
+@pytest.mark.parametrize("value, letter, want", NONFINITE_COLLECTIONS)
+def test_a_list_or_map_holding_a_nonfinite_number_exports_its_json_text(value, letter, want):
+    assert tx.export_value(value, letter) == want
+
+
+@pytest.mark.parametrize("value, letter", [
+    (math.nan, "F"), (math.inf, "F"), (-math.inf, "F"), (math.nan, None), (0.5, None), ("true", "S"), (1, None),
+    ([1, 2], None), ({"a": 1}, None), ([1.0, math.nan], "L"), ({"a": [math.inf]}, "M"), ([[-math.inf]], None),
+])
+def test_every_exported_value_is_strict_json(value, letter):
+    _strict(json.dumps({"p": tx.export_value(value, letter)}))
+
+
+@pytest.mark.parametrize("value, letter, _", NONFINITE_COLLECTIONS)
+@pytest.mark.parametrize("read", [tx.import_node_value, tx.import_rel_value], ids=["node", "rel"])
+def test_import_of_the_export_is_the_value(value, letter, _, read):
+    got = read(_strict(json.dumps(tx.export_value(value, letter))))
+    assert _same(got, value), (got, value)
+
+
+@pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf])
+def test_an_unmarked_nonfinite_float_is_wrapped_as_a_float(value):
+    got = tx.import_rel_value(_strict(json.dumps(tx.export_value(value, None))))
+    assert _same(got, value)
+
+
+@pytest.mark.parametrize("wire", [
+    {"$ivg_type": "list", "value": "[1.0, NaN"},
+    {"$ivg_type": "list", "value": '{"a": 1}'},
+    {"$ivg_type": "map", "value": "[1]"},
+])
+def test_a_wrapped_text_that_is_not_its_kind_is_refused(wire):
+    with pytest.raises(ValueError):
+        tx.import_node_value(wire)

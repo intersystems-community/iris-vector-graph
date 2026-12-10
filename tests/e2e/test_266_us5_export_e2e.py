@@ -211,6 +211,31 @@ def test_a_4_9_0_file_imported_into_an_empty_namespace_reads_as_before(files, wr
     _pins(got)
 
 
+def _strict(line):
+    def refuse(c):
+        raise ValueError(f"not JSON: {c}")
+
+    return json.loads(line, parse_constant=refuse)
+
+
+def test_every_line_of_the_4_9_0_file_is_json_and_nan_in_a_list_round_trips(files, written490):
+    """Census item 19: JSON has no NaN, so a node list holding NaN is wrapped with its JSON text as a string
+    (data-model.md), every line parses as strict JSON, and the import gives back [1.0, NaN] and a relationship's NaN,
+    infinity and minus infinity (the values tests/fixtures/typed_values.py writes, by hand)."""
+    lines = [_strict(ln) for ln in open(files["paths"]["ndjson490"], encoding="utf-8") if ln.strip()]
+    node = {ln["id"]: ln["properties"] for ln in lines if ln.get("kind") == "node"}
+    assert node[tu.node_id(P9, "list_nan")]["p"] == {"$ivg_type": "list", "value": "[1.0, NaN]"}
+    eng = files["engine"]
+    eng.erase_all()
+    eng.import_graph_ndjson(files["paths"]["ndjson490"])
+    got = tu.read_490(eng, P9, written490["values"])
+    lst = _value(got, "node", "list_nan")
+    assert isinstance(lst, list) and len(lst) == 2 and lst[0] == 1.0 and math.isnan(lst[1]), lst
+    nan, inf, ninf = (_value(got, "rel", c) for c in ("float_nan", "float_inf", "float_ninf"))
+    assert isinstance(nan, float) and math.isnan(nan), nan
+    assert (inf, ninf) == (math.inf, -math.inf)
+
+
 def test_a_4_9_0_archive_restores_every_kind_and_its_markers(files, written490):
     eng = files["engine"]
     eng.erase_all()
