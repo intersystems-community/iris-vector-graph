@@ -86,7 +86,8 @@ def _one(w, cypher):
 
 
 def _qual_marker(w, s, o):
-    return w.native.classMethodValue("Graph.KG.TypedStore", "GetQual", "", s, REL, o, 0)
+    """The edge row's marker, "" for none (the Native API answers an empty string as None)."""
+    return str(w.native.classMethodValue("Graph.KG.TypedStore", "GetQual", "", s, REL, o, 0) or "")
 
 
 def test_a_sql_only_loader_loads_relationship_strings_that_spell_another_kind(b4):
@@ -164,7 +165,8 @@ def _call(conn, w, proc, store, rows):
 
 
 def _prop_marker(w, s, key):
-    return w.native.classMethodValue("Graph.KG.TypedStore", "GetProp", "", s, key)
+    """The node value's marker letter, "" for none (the Native API answers an empty string as None)."""
+    return str(w.native.classMethodValue("Graph.KG.TypedStore", "GetProp", "", s, key) or "")
 
 
 def _live_rows(w):
@@ -225,3 +227,17 @@ def test_a_user_with_update_can_change_an_existing_marker(b4):
     assert (_prop_marker(w, a, "t"), _qual_marker(w, a, b)) == ("", "")
     t_val, since = _readings(w, a)
     assert t_val is True and since == 2020, (t_val, since)  # unmarked, each reads as 4.8.0 read its text
+
+
+@pytest.mark.parametrize("empty", ["", None], ids=["sql_empty_string", "sql_null"])
+def test_set_markers_with_no_json_drops_the_floor_and_answers_zero(b4, empty):
+    """BulkLoader ends each marker step with Set_Markers(store, graph, ''). SQL hands the procedure '' as $Char(0)
+    and NULL as "": both drop the floor and set nothing, so the next call on the connection needs UPDATE again."""
+    w, _user, _connect = b4
+    a, b = _live_rows(w)
+    before = (_prop_marker(w, a, "t"), _qual_marker(w, a, b))
+    for store in ("edges", "props"):
+        rows = w.sql(f"SELECT {w.schema}.Set_Markers(?, ?, ?)", [store, "", empty])
+        assert [int(r[0]) for r in rows] == [0], (store, rows)
+    assert (_prop_marker(w, a, "t"), _qual_marker(w, a, b)) == before
+    assert _readings(w, a) == ("true", "2020")

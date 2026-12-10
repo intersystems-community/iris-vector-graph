@@ -242,12 +242,12 @@ ClassMethod KillStaleMarkers(pStore As %String = "", pGraph As %RawString = "", 
 /// pStore "props" (SetPropKeys, only where the namespace stores typed values, On), [[s, p, o_id, ekey, {"leaf":
 /// "kind"}], ...] for "edges" (SetQualKeys). A key whose row is above this process's load floor (KillStaleMarkers) was
 /// inserted since; any other key needs UPDATE on the table, as a change of how an existing row reads. With no floor,
-/// every key needs it. pJson "" drops the floor and answers 0. Throws for another store. SQL callers reach it through
-/// Set_Markers, which checks their INSERT first.
+/// every key needs it. pJson "" (or $Char(0), how SQL hands over '') drops the floor and answers 0. Throws for another
+/// store. SQL callers reach it through Set_Markers, which checks their INSERT first.
 ClassMethod SetMarkers(pStore As %String = "", pGraph As %RawString = "", pJson As %String = "") As %Integer
 {
 	Set tTable = ..StoreTable(pStore)
-	If pJson = "" {
+	If (pJson = "") || (pJson = $Char(0)) {
 		Kill ^||IVG.LoadFloor(pStore), ^||IVG.LoadScan(pStore), ^||IVG.LoadNew(pStore)
 		Quit 0
 	}
