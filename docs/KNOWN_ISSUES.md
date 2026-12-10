@@ -351,8 +351,6 @@ coalesce(n.c, 0) + 1`, `CASE`, `size(n.id)`), or the merged relationship's own p
 - **Check:** `SELECT qualifiers FROM Graph_KG.rdf_edges WHERE s = ? AND p = ? AND o_id = ?` shows `"score": "0.95"`
   (quoted) for such a string; 4.9.0 stores the number 0.95 as `"score": 0.95`.
 
-<!-- TODO(T072b): run this block on the release branch and confirm the answer. -->
-
 ```python
 engine.create_node("sc1", labels=["Scorer"])
 for q in ("q1", "q2", "q3"):
@@ -425,6 +423,21 @@ GROUP BY graph_id` lists the hierarchy a default check reads; `ledger.shapes().g
 - **Check:** `engine.validate_shacl(shapes).violations` after the commit lists the nodes the new edge put under the
   shape.
 
+### Arithmetic and `size()` read a stored string that spells a number, a list or a map as one
+
+- **Symptom:** after `CREATE (:C {code: '7'})`, `MATCH (c:C) RETURN c.code + 1` answers `8` (openCypher: `'71'`) and
+  `c.code * 2` answers `14` (openCypher raises TypeError). For a stored `'[1, 2]'`, `size(n.p)` answers `2` (openCypher:
+  `6`) and `n.p + 1` answers `[1, 2, 1]` (`'[1, 2]1'`); `size()` of a stored `'{"a": 1}'` answers `1` (`8`), and of
+  `'true'` raises TypeError (`4`). `'' + 1` answers `1` (`'1'`), and `n.l + n.s` with `l = [1, 2]` and `s = '5'`
+  answers `[1, 2, 5]` (`[1, 2, '5']`). The same holds for a `WITH` column of such a property. `RETURN n.p`, filters
+  and `ORDER BY n.p` read the string.
+- **Cause:** arithmetic and `size()` read the property's stored text and guess its type from the spelling; they do
+  not read the type marker 4.9.0 writes with it.
+- **Versions:** all; 4.8.0 answers the same, for strings written by the Python API and by Cypher.
+- **Workaround:** convert first: `toString(c.code) + 1` answers `'71'` and `size(toString(n.p))` the length of the
+  string.
+- **Check:** `RETURN n.p, n.p + 1` on the row: the first column is the string, the second the number.
+
 <a id="a-stored-string-that-spells-a-boolean-a-list-or-a-map-reads-as-one-and-u0000-as-the-empty-string"></a>
 
 ### A string written before 4.9.0 that spells a boolean, a list or a map reads as one, and `"\u0000"` as the empty string
@@ -447,13 +460,9 @@ GROUP BY graph_id` lists the hierarchy a default check reads; `ledger.shapes().g
   boolean spelling, or `SET n.text = $s` with the string as a parameter (`store_node` and `create_node` work too).
 - **Check:** `RETURN x.p` next to `toString(x.p)` shows the type.
 
-<!-- TODO(T072b): confirm whether US3 fixes the sort of a query-built string; if it does, delete this paragraph. -->
-
 In `ORDER BY`, a string the query builds that spells a number or a list sorts as one, though it reads as the string:
 `UNWIND ['7', '10', 'a', '[1]'] AS v RETURN v ORDER BY v` answers `'[1]', 'a', '7', '10'` (openCypher:
 `'10', '7', '[1]', 'a'`); `ORDER BY toString(v)` gives the text order.
-
-<!-- TODO(T072b): run this block on the release branch and confirm the answer. -->
 
 ```python
 engine.create_node("note1", labels=["Note"], properties={"text": "[1, 2]", "tags": ["a", "b"]})
