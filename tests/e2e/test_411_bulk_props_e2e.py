@@ -72,8 +72,10 @@ class TestBulkPropsMatchCreateNode:
             engine.bulk_create_nodes(
                 [{"id": pfx + "bulk", "labels": ["Drug"], "properties": PROPS}]
             )
+        # spec 266 FR-002: a typed namespace's server loader is the typed twin, BulkIngestNodesSQLT
+        loader = "BulkIngestNodesSQLT" if engine._typed_writes() else "BulkIngestNodesSQL"
         assert any(
-            c.args[2] == "BulkIngestNodesSQL" for c in spy.call_args_list
+            c.args[2] == loader for c in spy.call_args_list
         ), "the ObjectScript fast path was not taken; this test would prove nothing"
 
         one, bulk = _props(iris_connection, pfx + "one"), _props(iris_connection, pfx + "bulk")

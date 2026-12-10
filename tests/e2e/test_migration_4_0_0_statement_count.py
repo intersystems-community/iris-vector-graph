@@ -122,7 +122,10 @@ def _count(conn, sql, params=None):
 
 
 def test_the_upgrade_sends_batches_not_a_statement_per_row(upgraded):
-    statements, _, _ = upgraded
+    # The SQL functions are defined once per upgrade, however many rows it moves (4.8.0 defined 55, spec 266's typed
+    # storage 87): fixed overhead, so the budget counts the other statements
+    sent, _, sql = upgraded
+    statements = sent - sum(1 for s in sql if s.lstrip().upper().startswith("CREATE OR REPLACE FUNCTION"))
     assert statements < STATEMENT_BUDGET, f"{statements} statements for {NODES} vectors: still per-row"
 
 

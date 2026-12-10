@@ -207,8 +207,10 @@ def _delete_ledger(w, graph, since):
 
 def _delete_cypher(w, graph, since):
     assert graph == "", "the Cypher route runs on the default graph"
+    # spec 266 FR-014: the legacy rows' unmarked JSON "2021" reads as the number 2021, as 4.8.0's RETURN read it, and a
+    # filter agrees with RETURN, so the row is matched by the number (openCypher: 2021 <> '2021')
     w.engine.execute_cypher(
-        f"MATCH (a {{id: $a}})-[r:{REL}]->(b {{id: $b}}) WHERE r.since = '{since}' DELETE r",
+        f"MATCH (a {{id: $a}})-[r:{REL}]->(b {{id: $b}}) WHERE r.since = {int(since)} DELETE r",
         {"a": A, "b": B},
         raise_on_error=True,
     )

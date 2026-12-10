@@ -7,11 +7,10 @@ map value (`{m: {a: 1}, w: 7}`), the MERGE of such a pattern, and a property com
 which R305 does not cover: KNOWN_ISSUES). `SET r.m = [3, 4]` stored the JSON string "[3, 4]", so `r.m` read the text.
 
 By hand: each relationship holds l [1, 2], m {k: 'x'} and w 7; `properties(r)` is {l: [1, 2], m: {k: 'x'}, w: 7} and
-the stored qualifiers are {"l": [1, 2], "m": {"k": "x"}, "w": "7"} (a number keeps the text a Cypher write stores; the
-reader types it). A MERGE of the pattern that exists writes nothing (TCK Merge5 [15], "Matching using list
+the stored qualifiers are {"l": [1, 2], "m": {"k": "x"}, "w": 7} (spec 266 FR-004: a Cypher write stores a
+relationship number as a JSON number). A MERGE of the pattern that exists writes nothing (TCK Merge5 [15], "Matching using list
 property"). After `SET r.n = [3, 4]` the stored n is the JSON list [3, 4] and `r.n` is [3, 4]; `SET r.t = '[3, 4]'`
-still stores the string, which `r.t` reads back as the list (KNOWN_ISSUES, "A stored string that spells a boolean, a
-list or a map reads as one": a strict xfail here, so the fix shows).
+stores the string, which `r.t` reads back as the string (spec 266 FR-006: a string 4.9.0 writes carries its type).
 
 The namespace is `IVG_NAMESPACE` (an IVG460*/IVG262* scratch namespace with IVG set up); this file's label is removed
 before and after.
@@ -29,7 +28,8 @@ pytestmark = [pytest.mark.e2e, *alt.requires_namespace]
 
 PROPS = "{l: [1, 2], m: {k: 'x'}, w: 7}"
 WANT = {"l": [1, 2], "m": {"k": "x"}, "w": 7}
-STORED = {"l": [1, 2], "m": {"k": "x"}, "w": "7"}
+#: spec 266 FR-004: the Cypher-written number 7 is stored as a JSON number (4.8.0 stored its text "7")
+STORED = {"l": [1, 2], "m": {"k": "x"}, "w": 7}
 
 
 @pytest.fixture(scope="module")
@@ -97,14 +97,8 @@ def test_a_set_of_a_list_stores_a_json_list(engine):
     assert (stored["n"], stored["t"]) == ([3, 4], "[3, 4]"), stored
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "docs/KNOWN_ISSUES.md, 'A stored string that spells a boolean, a list or a map reads as one': the string "
-        "'[3, 4]' is stored as text (the test above) but r.t reads back as the list [3, 4]"
-    ),
-)
 def test_a_set_of_a_string_that_spells_a_list_reads_back_the_string(engine):
     eng = engine[0]
     r = _set_n_and_t(eng)
+    # spec 266 FR-006: the string '[3, 4]' reads back as the string, the list [3, 4] as the list (openCypher)
     assert [(_js(row[0]), row[1]) for row in r.rows] == [([3, 4], "[3, 4]")]

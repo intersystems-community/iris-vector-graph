@@ -583,6 +583,38 @@
     {
       "kind": "global",
       "names": [
+        "^IVG.Typed"
+      ],
+      "present": "setup",
+      "purpose": "typed storage: `\"on\"` once `initialize_schema()` turned it on, with the fingerprint of the classes it was turned on for",
+      "optional": "no",
+      "backup": "yes: without it the namespace reads its values as an untyped one does"
+    },
+    {
+      "kind": "global",
+      "names": [
+        "^IVG.PropType",
+        "^IVG.QualType",
+        "^IVG.EdgePropType"
+      ],
+      "present": "use",
+      "purpose": "the type markers of node, relationship and temporal-edge values whose stored text does not say their type (a string that spells a number, NaN, an infinity)",
+      "optional": "no",
+      "backup": "yes: the types exist nowhere else"
+    },
+    {
+      "kind": "global",
+      "names": [
+        "^IVG.TypedStage"
+      ],
+      "present": "use",
+      "purpose": "a write's staged markers, inside its transaction, emptied when the statement ends",
+      "optional": "no",
+      "backup": "no: transient"
+    },
+    {
+      "kind": "global",
+      "names": [
         "^IVG.TemporalStructural",
         "^IVG.GraphMode",
         "^IVG.CypherGen"

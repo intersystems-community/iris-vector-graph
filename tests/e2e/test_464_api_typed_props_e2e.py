@@ -206,22 +206,28 @@ def test_text_a_4_6_3_write_left_reads_as_text_until_rewritten(engines):
 #: reads 1e300 as an int, and under driver 5.4.1 the SQL route reads both as IRIS's text, whoever wrote them (a Cypher
 #: CREATE of them too, measured). An open defect of the read, not of these writes.
 FLOATS = {"a": 0.1, "b": 1 / 3, "c": 1e20, "d": 1e-10, "e": -2.5e-7, "f": 123456789.123}
-#: NaN and the infinities stay their text, as 4.6.3 stored them: a stored $DOUBLE NaN fails a read of a list holding it
-#: (`collect()` then UNWIND, `any(e IN [n.p] ...)`, -400 "Parsing error": IRIS's JSON has no NaN; KNOWN_ISSUES),
-#: which the 4.6.4 gate found when the API stored them as $DOUBLEs (b5b6dabf).
-NON_FINITE = {"g": (float("inf"), "inf"), "h": (float("-inf"), "-inf"), "n": (float("nan"), "nan")}
+#: NaN and the infinities are stored as their text, as 4.6.3 stored them: a stored $DOUBLE NaN fails a read of a list
+#: holding it (`collect()` then UNWIND, `any(e IN [n.p] ...)`, -400 "Parsing error": IRIS's JSON has no NaN), which the
+#: 4.6.4 gate found when the API stored them as $DOUBLEs (b5b6dabf). Spec 266 FR-006 and FR-009: the text carries the
+#: float marker, so `RETURN n.p` and get_node() answer the float; inside a list it is still the text (KNOWN_ISSUES).
+NON_FINITE = {"g": float("inf"), "h": float("-inf"), "n": float("nan")}
+
+
+def _kinds(values):
+    """(type name, repr) of each value: NaN equals NaN here, and 1 is not 1.0."""
+    return [(type(v).__name__, repr(v)) for v in values]
 
 
 @pytest.mark.parametrize("path", ["create_node", "bulk_server", "bulk_sql"])
 def test_floats_round_trip_exactly(engines, path):
-    """Each finite float reads back as the same float (the $DOUBLE a Cypher write of it stores); NaN and the
-    infinities read back as their text, and a list read over them answers."""
+    """Each float reads back as the same float, NaN and the infinities too (spec 266 FR-006, FR-009; 4.8.0 answered
+    their text), and a list read over them answers."""
     from iris_vector_graph import IRISGraphEngine
     from iris_vector_graph.capabilities import IRISCapabilities
 
     e = engines["default"]
     nid = f"t464:floats:{path}"
-    props = {**FLOATS, **{k: v for k, (v, _) in NON_FINITE.items()}}
+    props = {**FLOATS, **NON_FINITE}
     try:
         if path == "create_node":
             assert e.create_node(nid, labels=[LABEL], properties=props)
@@ -236,15 +242,18 @@ def test_floats_round_trip_exactly(engines, path):
             assert w.bulk_create_nodes([{"id": nid, "labels": [LABEL], "properties": dict(props)}]) == [nid]  # the batch path adds "id"
         e.conn.commit()
         q = f"MATCH (n:{LABEL} {{node_id: $id}}) RETURN {', '.join('n.' + k for k in props)}"
-        want = list(FLOATS.values()) + [text for _, text in NON_FINITE.values()]
+        # spec 266 FR-006, FR-009: openCypher answers the float NaN and the infinities as floats
+        want = list(FLOATS.values()) + list(NON_FINITE.values())
         listed = (f"MATCH (n:{LABEL} {{node_id: $id}}) WITH n, collect(n.n) AS c UNWIND c AS x "
                   "RETURN x, any(y IN [n.h] WHERE y IS NOT NULL)")
         for route in ns463.ROUTES:
             (row,) = ns463.rows(engines[route], q, {"id": nid})
-            assert [(type(v).__name__, v) for v in row] == [(type(v).__name__, v) for v in want], (route, row)
+            assert _kinds(row) == _kinds(want), (route, row)
+            # still the text inside a list: KNOWN_ISSUES "A node NaN or infinity the Python API writes reads as its
+            # text inside a list, a map or a whole node" (next release); what is pinned here is that the read answers
             assert [list(r) for r in ns463.rows(engines[route], listed, {"id": nid})] == [["nan", True]], route
         node = e.get_node(nid)
-        assert [node[k] for k in props] == want
+        assert _kinds(node[k] for k in props) == _kinds(want)
     finally:
         e.delete_node(nid)
         e.conn.commit()

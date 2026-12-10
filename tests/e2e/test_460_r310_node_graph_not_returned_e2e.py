@@ -75,5 +75,6 @@ def test_a_string_that_spells_a_node_with_a_graph(eng):
 def test_a_collected_node_keeps_its_properties_that_spell_a_node(eng):
     m = _json(_one(eng, "MATCH (n:NG310) RETURN collect(n)[0] AS c"))
     props = {p["key"]: p["value"] for p in (json.loads(x) for x in m["_props"])}
-    assert set(m) == {"_id", "_labels", "_props"} and props["s"] == json.loads(NODE_TEXT)
+    # spec 266 FR-006 and openCypher: the string property s is answered as the string it is, not the map it spells
+    assert set(m) == {"_id", "_labels", "_props"} and props["s"] == NODE_TEXT
     assert props["m"] == {"a": 1, "_graph": "x"}

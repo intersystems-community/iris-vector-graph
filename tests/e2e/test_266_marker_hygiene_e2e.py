@@ -7,7 +7,8 @@ markers they must keep (data-model.md, "Lifecycle").
   IVG itself never truncates a graph table, and ``Graph.KG.TypedStore.KillAll`` / ``KillGraph`` are the cleanup for
   whoever does.
 - A ``BulkLoader`` insert at a key holding a stale marker (a row that went with ``%NOTRIGGER``) leaves the loaded value
-  unmarked: an INSERT runs no trigger, so the loader kills the markers at the keys it inserted.
+  with its own marker only: an INSERT runs no trigger, so the loader kills the markers at the keys it inserted, then
+  marks the values that need one (FR-002). The values loaded here need none, so no marker is left.
 - After a 4.8.0 ``initialize_schema()`` (simulated here by its effect on the deploy record: another fingerprint; T009
   runs the real 4.8.0 wheel) an engine connecting to the typed namespace refuses before any read with
   ``ivg_typed_classes_not_deployed``, and ``initialize_schema()`` (exempt) redeploys and lets it go on.
@@ -150,12 +151,14 @@ def test_a_bulk_load_at_a_stale_marker_leaves_the_value_unmarked(w, graph):
     w.call("SetProp", graph, A, "other", "S")  # a key the load does not write keeps its (stale) marker
     w.call("SetQualJson", graph, A, "R", B, 0, '{"s":"S"}')
     loader = BulkLoader(w.conn, schema=w.schema, graph=graph or None)
-    loader.load_nodes([(A, {"flag": "true"}), (B, {})], label_attr=None)
-    loader.load_edges([(A, "R", B, {"s": "0.95"})])
+    # spec 266 FR-002: BulkLoader is a typed writer, so a value 4.8.0 reads as another kind ("true", "0.95") gets the
+    # S marker whatever the stale one was; plain strings need no marker, so a marker left here can only be the stale one
+    loader.load_nodes([(A, {"flag": "plain"}), (B, {})], label_attr=None)
+    loader.load_edges([(A, "R", B, {"s": "plain"})])
     rebuilt = loader.rebuild_all_indices()
     assert all(rebuilt.values()), rebuilt
     assert w.sql(f'SELECT val FROM {w.t("rdf_props")} WHERE s = ? AND "key" = ? AND COALESCE(graph_id, \'\') = ?',
-                 [A, "flag", graph]) == [("true",)]
+                 [A, "flag", graph]) == [("plain",)]
     assert tm.prop_marker(w.native, graph, A, "flag") is None
     assert tm.qual_marker(w.native, graph, A, "R", B, 0) is None
     assert tm.prop_marker(w.native, graph, A, "other") == "S"

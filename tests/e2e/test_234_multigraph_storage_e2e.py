@@ -199,15 +199,20 @@ def _to_234(conn):
             conn.commit()
 
 
-def _restore_adjacency_index(conn):
-    """Re-declare spec 252's adjacency index, which ``_downgrade`` drops."""
+def _restore_adjacency_index(conn, typed=False):
+    """Re-declare what ``_downgrade`` drops: spec 252's adjacency index, 4.9.0's ekey row trigger and spec 266's marker
+    triggers (each call declares only what is missing), and turn typed storage back on if it was (``typed``)."""
     from iris_vector_graph.schema import GraphSchema
 
     cur = conn.cursor()
     try:
+        GraphSchema.ensure_ekey_trigger(cur)
+        GraphSchema.ensure_typed_triggers(cur)
         return GraphSchema.ensure_adjacency_index(cur)
     finally:
         cur.close()
+        if typed:
+            _iris(conn).set("1", "^IVG.Typed", "on")
         with contextlib.suppress(Exception):
             conn.commit()
 
@@ -480,10 +485,19 @@ def test_build_kg_without_any_multigraph_is_the_pre_234_layout(mg):
 def _downgrade(conn):
     """Put rdf_edges back the way a pre-234 install has it.
 
-    Spec 252's adjacency index and 4.9.0's row trigger read ekey, and a pre-234 install has neither; they go first.
+    Spec 252's adjacency index, 4.9.0's row trigger and spec 266's two marker triggers on rdf_edges read ekey, and a
+    pre-234 install has none of them; they go first (IRIS refuses to drop a column a trigger names). Nor has it typed
+    storage: spec 266 turns it on only once the edge triggers are declared, which needs ekey
+    (GraphSchema.ensure_typed_triggers; initialize_schema adds ekey first), so ``^IVG.Typed("on")`` goes too, and
+    the typed ledger genesis, which reads each relationship's ekey, does not run. Answers whether typed storage was
+    on, for ``_restore_adjacency_index``.
     """
+    typed = str(_iris(conn).get("^IVG.Typed", "on") or "") == "1"
+    _iris(conn).kill("^IVG.Typed", "on")
     for sql in (
         "DROP TRIGGER ekey_outside_multigraph FROM Graph_KG.rdf_edges",
+        "DROP TRIGGER ivg_typed_edges_upd FROM Graph_KG.rdf_edges",
+        "DROP TRIGGER ivg_typed_edges_del FROM Graph_KG.rdf_edges",
         "DROP INDEX Graph_KG.rdf_edges.idx_edges_adj",
         "ALTER TABLE Graph_KG.rdf_edges ADD CONSTRAINT u_spo_graph UNIQUE (s, p, o_id, graph_id)",
         "ALTER TABLE Graph_KG.rdf_edges DROP CONSTRAINT u_spo_graph_ekey",
@@ -494,6 +508,7 @@ def _downgrade(conn):
     constraints, column = _catalog(conn)
     assert column is None, "could not drop ekey to build the pre-234 fixture"
     assert "u_spo_graph" in constraints and "u_spo_graph_ekey" not in constraints
+    return typed
 
 
 def test_upgrade_from_pre_234(iris_connection, ledger_reset):
@@ -503,7 +518,7 @@ def test_upgrade_from_pre_234(iris_connection, ledger_reset):
     conn = iris_connection
     _to_234(conn)
     try:
-        _downgrade(conn)
+        typed = _downgrade(conn)
         engine = make_engine(conn)
         iris_obj = _iris(conn)
         seed_graph(engine, 5, 4, prefix="ivg234:u")
@@ -553,4 +568,4 @@ def test_upgrade_from_pre_234(iris_connection, ledger_reset):
             )
     finally:
         _to_234(conn)
-        _restore_adjacency_index(conn)
+        _restore_adjacency_index(conn, typed)
