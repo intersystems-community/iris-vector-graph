@@ -58,11 +58,10 @@ def test_each_sc002_entry_is_a_cell_of_the_filter_matrix():
     assert set(listed.values()) <= {"wrongrows", "failed"}
 
 
-@pytest.mark.parametrize("cell,why", [
-    ("edge-E1-path_element-int_1-default", "A relationship in a path element reads its properties as null"),
-])
-def test_sc001_lists_the_background_defects(cell, why):
-    assert _listed(SC001).get(cell) == "mismatch", why
+def test_sc001_lists_no_fixed_length_path_element_cell_that_reads_a_stored_value():
+    """`relationships(p)[0].p` reads the hop's property (`_path_hops_as_relationships`): a path element cell of a
+    value every writer stores is off the list."""
+    assert "edge-E1-path_element-int_1-default" not in _listed(SC001)
 
 
 def test_sc001_lists_no_list_element_cell_its_return_prop_cell_passes():
