@@ -16477,7 +16477,8 @@ def _typed_set_text(e, context, k, prop_sql, native=None) -> Optional[Tuple[str,
                 a, b = tt(x.arguments[0]), tt(x.arguments[1])
                 if a is None or b is None:
                     return None
-                return f"{_fn('CY_TARITH_X')}({a[0]}, '{op}', {b[0]})", a[1] + b[1]
+                # under a COALESCE, CY_TARITH_X's ArithmeticError or TypeError survives being CY_PVAL_X's argument
+                return _keeps_udf_error(f"{_fn('CY_TARITH_X')}({a[0]}, '{op}', {b[0]})"), a[1] + b[1]
             if x.function_name.lower() == "coalesce" and x.arguments:
                 parts = [tt(a) for a in x.arguments]
                 if any(p is None for p in parts):
