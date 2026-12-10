@@ -28,7 +28,7 @@ class _Engine:
 
 
 def _translate(cypher, typed=True):
-    r = translator.translate_to_sql(parse_query(cypher), {}, engine=_Engine(typed))
+    r = translator.translate_to_sql(parse_query(cypher), {"v": "x"}, engine=_Engine(typed))
     sqls = [r.sql] if isinstance(r.sql, str) else list(r.sql)
     params = r.parameters if r.parameters and isinstance(r.parameters[0], list) else [r.parameters or []]
     return sqls, params
@@ -42,6 +42,16 @@ RETURN_COMPARISONS = [
     "MATCH (n) RETURN n.p = 'x' AS b, count(*) AS c",
     "MATCH (n) WITH n.p = 'x' AS b RETURN b",
     "MATCH (n) WHERE n.q = 'y' RETURN n.p = 'x' AS b",
+    "MATCH (n) RETURN n.p = $v AS b",
+    "MATCH (n) RETURN CASE WHEN n.p = 'x' THEN 1 ELSE 0 END AS b",
+    "MATCH (n) RETURN [n.p = 'x', n.q = true] AS l",
+    "MATCH (n) RETURN NOT (n.p = 'x') AS b",
+    "MATCH (n) RETURN n.p = 'x' AND n.q = true AS b",
+    "MATCH (n) RETURN n.p IN ['x', true] AS b",
+    "MATCH (n) RETURN n.p <> 'x' AS b",
+    "MATCH (n) RETURN n.p = 'x' AS b ORDER BY b",
+    "MATCH (a)-[r:R]->(b) RETURN r.p = 'x' AS b",
+    "MATCH (n) WITH n, n.p = 'x' AS b WHERE b RETURN n.node_id",
 ]
 
 
