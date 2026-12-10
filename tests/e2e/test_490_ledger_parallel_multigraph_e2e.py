@@ -50,8 +50,11 @@ def _drop_adjacency_index(w):
 
 def _restore_adjacency_index(w):
     from iris_vector_graph.schema import GraphSchema
+    from iris_vector_graph.schema_name import SchemaCursor
 
-    cur = w.conn.cursor()
+    # a SchemaCursor names the world's IVG Schema (RAG in the gate's namespace); a plain one asks about Graph_KG, which
+    # that namespace lacks, so the index was never declared again
+    cur = SchemaCursor(w.conn.cursor(), w.schema)
     try:
         GraphSchema.ensure_adjacency_index(cur)
     finally:
