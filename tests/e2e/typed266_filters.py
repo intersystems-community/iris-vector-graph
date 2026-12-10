@@ -218,7 +218,10 @@ def judge(cell: Cell, rows: List[list], written: Dict[str, Any], case_of: Dict[s
         want = sorted(keys, reverse=(f == "order_desc"))
         if sorted(got) != sorted(written) or keys != want:
             order = [case_of.get(i, i) for i in got]
-            raise WrongRows(f"{cell.id}: order {order}")
+            # the first place the order leaves openCypher's, so a truncated outcome still names the misplaced cases
+            at = next((k for k, (a, b) in enumerate(zip(keys, want)) if a != b), len(keys))
+            raise WrongRows(f"{cell.id}: order leaves openCypher's at {at}: {order[max(at - 1, 0):at + 4]}; "
+                            f"{len(got)} rows for {len(written)}; order {order}")
         return
     if f.startswith(("distinct", "group")):
         got = [r[0] for r in rows]
