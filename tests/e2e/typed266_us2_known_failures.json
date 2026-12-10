@@ -53,19 +53,6 @@
 "E16a-list_nested-default": "T035",
 "E16a-list_nested-named": "T035",
 "E16b-list_nested-default": "T035",
-"E16b-list_nested-named": "T035",
-"us2-quickstart": "T035+T038",
-"us2-s1-eq-number": "T035+T038",
-"us2-s1-eq-string": "T035+T038",
-"us2-s1-ne-number": "T035+T038",
-"us2-s2-eq-param": "T035+T038",
-"us2-s2-ge": "T035+T038",
-"us2-s2-gt": "T035+T038",
-"us2-s2-inline": "T035+T038",
-"us2-s2-le": "T035+T038",
-"us2-s2-lt": "T035+T038",
-"us2-s2-string-lt": "T035+T038",
-"us2-s2-with": "T035+T038",
-"us2-s4-float": "T035+T038"
+"E16b-list_nested-named": "T035"
 }
 }
