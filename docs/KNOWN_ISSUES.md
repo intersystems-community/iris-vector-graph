@@ -816,6 +816,16 @@ tables`), as such a write fails anyway (the entry below).
   writes one node per element; filter with a `WHERE` on a `MATCH`, or filter the list before passing it.
 - **Check:** the error names SQLCODE -119 and the query has a `WITH` between the `UNWIND` and the `CREATE`.
 
+### A `MERGE` action's `SET n += {k: [...]}` with a list literal fails
+
+- **Symptom:** `MERGE (n:T {id: 'a'}) ON CREATE SET n += {k: [1, 2]}` (and `ON MATCH`) raises: a `TypeError`
+  ("Object of type Literal is not JSON serializable") in 4.9.0, `<ARGUMENT ERROR>` in 4.8.0. Nothing is written.
+- **Cause:** the map's list value reaches the statement as its parse tree, which the driver cannot bind.
+- **Versions:** 4.8.0 and 4.9.0.
+- **Workaround:** set the key on its own, `ON CREATE SET n.k = [1, 2]`, or pass the map as a parameter,
+  `ON CREATE SET n += $m`.
+- **Check:** the query has `+=` with a map literal holding a list literal inside `ON CREATE` or `ON MATCH`.
+
 ### The first large `UNWIND $rows ... MERGE` statement of a run is slow
 
 - **Symptom:** the first 1,000-row `UNWIND $rows AS r MERGE (n:L {id: r.id}) SET ...` statement a process runs takes

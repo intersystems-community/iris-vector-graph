@@ -79,3 +79,21 @@ def test_a_merge_actions_list_literal_stages_no_string_marker(value):
 def test_a_merge_actions_string_spelling_a_list_keeps_its_string_marker():
     _binds, markers = _writes_of_p("MERGE (n:T {id: $id}) ON CREATE SET n.p = '[1, 2]'", True)
     assert markers == ["S"]
+
+
+
+@pytest.mark.xfail(strict=True, reason="next release: `SET n += {p: [1, 2]}` in a MERGE action binds the list's parse "
+                   "tree, as 4.8.0 does (<ARGUMENT ERROR> there, a TypeError here; KNOWN_ISSUES)")
+@pytest.mark.parametrize("typed", [False, True], ids=["plain", "typed"])
+def test_a_merge_actions_plus_map_holding_a_list_literal_is_written_as_plain_set_writes_it(typed):
+    want = _writes_of_p("MATCH (n:T {id: $id}) SET n.p = [1, 2]", typed)
+    assert _writes_of_p("MERGE (n:T {id: $id}) ON CREATE SET n += {p: [1, 2]}", typed) == want
+
+
+@pytest.mark.xfail(strict=True, reason="next release: as the keyed form above, the list's parse tree is bound")
+@pytest.mark.parametrize("typed", [False, True], ids=["plain", "typed"])
+@pytest.mark.parametrize("value, text", [("[1, 2]", "[1, 2]"), ("['a', 1, null]", '["a", 1, null]')])
+def test_an_unkeyed_merges_plus_map_list_literal_binds_its_text_and_no_string_marker(value, text, typed):
+    """`MERGE (n:T {k: 1}) ON CREATE SET n += {p: [...]}` writes the node it creates; its list is the JSON text."""
+    binds, markers = _writes_of_p(f"MERGE (n:T {{k: 1}}) ON CREATE SET n += {{p: {value}}}", typed)
+    assert repr(text) in binds and "S" not in markers
