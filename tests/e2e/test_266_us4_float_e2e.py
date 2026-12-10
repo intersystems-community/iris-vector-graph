@@ -136,16 +136,12 @@ def test_order_by_puts_a_ledger_float_beside_the_direct_one(ledger_and_direct, t
     assert got == [n["l25"], n["d5"], n["l5"], n["d75"]]
 
 
-@pytest.mark.xfail(strict=True, reason="spec 266 US3: a typed filter reads the marker (CY_JCMP_T over CY_TYPED_T); this "
-                   "branch's WHERE compares the stored text, so FloatText '0.5' is no number to it")
 def test_equality_matches_a_ledger_float_and_a_direct_one(ledger_and_direct, typed_reads):
     w, n = ledger_and_direct
     assert _ids(w, f"MATCH (x:{LABEL}) WHERE x.k = 0.5 RETURN x.node_id ORDER BY x.node_id") == sorted(
         [n["d5"], n["l5"]])
 
 
-@pytest.mark.xfail(strict=True, reason="spec 266 US3: a typed filter reads the marker (CY_JCMP_T over CY_TYPED_T); this "
-                   "branch's WHERE compares the stored text, so FloatText '0.5' is no number to it")
 def test_less_than_takes_a_ledger_float_by_value(ledger_and_direct, typed_reads):
     w, n = ledger_and_direct
     assert _ids(w, f"MATCH (x:{LABEL}) WHERE x.k < 0.6 RETURN x.node_id ORDER BY x.node_id") == sorted(
