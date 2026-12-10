@@ -164,6 +164,26 @@ def test_a_bulk_load_at_a_stale_marker_leaves_the_value_unmarked(w, graph):
     assert tm.prop_marker(w.native, graph, A, "other") == "S"
 
 
+@pytest.mark.parametrize("graph", ["", G], ids=["default", "named"])
+def test_a_bulk_load_at_a_stale_marker_of_another_kind_reads_as_the_string_it_loaded(w, graph):
+    """A value 4.8.0 reads as another kind ("true", "0.95") over a stale marker of yet another kind (I, F): it reads as
+    the string loaded (FR-002), with the load's own S marker, not the stale one."""
+    w.call("SetProp", graph, A, "flag", "I")
+    w.call("SetQualJson", graph, A, "R", B, 0, '{"s":"F","t":"I"}')
+    loader = BulkLoader(w.conn, schema=w.schema, graph=graph or None)
+    loader.load_nodes([(A, {"flag": "true"}), (B, {})], label_attr=None)
+    loader.load_edges([(A, "R", B, {"s": "0.95"})])
+    rebuilt = loader.rebuild_all_indices()
+    assert all(rebuilt.values()), rebuilt
+    assert w.engine.get_node(A, graph=graph or None)["flag"] == "true"
+    use = f"USE GRAPH '{graph}' " if graph else ""
+    rows = w.engine.execute_cypher(use + "MATCH (a {node_id: $a})-[r:R]->(b) RETURN r.s", {"a": A},
+                                   raise_on_error=True).rows
+    assert [list(r) for r in rows] == [["0.95"]]
+    assert tm.prop_marker(w.native, graph, A, "flag") == "S"
+    assert tm.qual_marker(w.native, graph, A, "R", B, 0) == [("s", "S")]
+
+
 def test_an_engine_on_a_typed_namespace_under_other_classes_refuses_before_any_read(w):
     saved = w.native.get("^IVG.Deploy", "fingerprint")
     w.node(A)
