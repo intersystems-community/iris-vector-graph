@@ -27446,6 +27446,10 @@ def _expr_map_literal(expr, context, segment, parts_only=False):
             # 4.6.0 R311: a list or map expression is JSON text already (`WITH [n.x] AS l RETURN {a: l}` quoted it)
             val_sql = translate_expression(v, context, segment=segment)
             parts.append(f"'\"'||'{safe_k}'||'\":'||COALESCE(CAST({val_sql} AS VARCHAR(3641144)), 'null')")
+        elif _is_bool_valued(v, context):
+            # a boolean expression's 1 / 0 as JSON's true / false / null, as a list literal spells it (`{k: n.p = 1}`
+            # answered {k: 1}); the value is read once, so its markers bind once
+            parts.append(f"'\"'||'{safe_k}'||'\":'||{_bool_json_text(translate_expression(v, context, segment=segment))}")
         else:
             val_sql = translate_expression(v, context, segment=segment)
             elem_text = _list_element_text(v, val_sql, context) if _is_property_read(v) else None
