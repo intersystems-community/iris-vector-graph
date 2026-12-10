@@ -123,6 +123,16 @@ transaction.
   byte-identical to 4.8.0's. 4.9.0 imports both forms; a file 4.8.0 wrote imports with 4.8.0's reading. A snapshot
   adds the marker globals (`^IVG.PropType`, `^IVG.QualType`, `^IVG.EdgePropType`); a 4.8.0 snapshot restores with no
   markers.
+- **Every exported line is JSON.** A NaN or an infinity exports wrapped, as `{"$ivg_type": "float", "value": "NaN"}`
+  (or `"Infinity"`, `"-Infinity"`), and a list or map holding one exports wrapped with its JSON text as a string:
+  `{"$ivg_type": "list", "value": "[1.0, NaN]"}`. A strict JSON parser reads every line, and the import reads the
+  value back as the float, list or map it was. A reader of your own that takes `value` as the list itself needs to
+  parse the string when the wrapper's `value` is one.
+- **The import reads a plain relationship string the 4.8.0 way.** `import_graph_ndjson` reads a `"kind"`-line file
+  (the format `export_graph_ndjson` writes) as 4.8.0 read it, so a 4.8.0 export imports with the types 4.8.0 answered:
+  a relationship qualifier that is a plain JSON string spelling a number, a boolean, a list or a map
+  (`"qualifiers": {"n": "1"}`) imports as that value, the integer 1. To keep such a value a string in a file you
+  write, wrap it as `{"$ivg_type": "string", "value": "1"}`, the form a 4.9.0 export writes it in.
 
 ### Type markers, and writes outside IVG
 
