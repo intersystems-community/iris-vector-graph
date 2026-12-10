@@ -132,7 +132,9 @@ def test_writer_stores_native_leaves_and_the_marker(world, writer_id, graph, cas
     except Exception as ex:  # noqa: BLE001 - the cell's answer: the writer refused a value openCypher stores
         w.conn.rollback()
         raise AssertionError(f"{writer_id} refused {value!r}: {type(ex).__name__}: {ex}") from ex
-    want = {writer.key: value}
+    # spec 266 FR-023: a writer whose input format defines the value's reading stores that reading (E23n: a plain string
+    # in a headerless NDJSON file is 4.8.0's reading of it, FR-011), as the SC-001 matrix's oracle_for says
+    want = {writer.key: mx.oracle_for(writer, case_id).value if writer.reading else value}
     if writer_id == "E15":  # SET r.p = r.q over q written by create_edge: both leaves hold the value
         want = {"q": value, "p": value}
     u2.assert_row(w.conn, w.native, graph, a, REL, b, want, where=f"{writer_id} {case_id}")
