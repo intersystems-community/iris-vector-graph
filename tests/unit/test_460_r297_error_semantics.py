@@ -200,3 +200,38 @@ def test_a_list_predicate_s_variable_gets_no_row_check():
     assert "ISNUMERIC(" not in sql, sql
     assert "ISNUMERIC(" not in _sql("MATCH (n) RETURN any(x IN n.l WHERE x % 2 = 0) AS r")
     assert "ISNUMERIC(" in _sql("MATCH (n) RETURN any(x IN n.l WHERE n.k % 2 = 0) AS r")  # other operands still are
+
+
+class _TypedEngine:
+    """A typed namespace's engine, as far as the translator asks (spec 266: `_typed_storage`)."""
+
+    _typed_storage = True
+
+    def get_table_mapping(self, label):
+        return None
+
+    def get_rel_mapping(self, *_args):
+        return None
+
+
+@pytest.mark.parametrize(
+    "q",
+    [
+        "MATCH (n:K) SET n.q = n.k / 0",
+        "MATCH (n:K) SET n.q = n.id * 2",
+        "MATCH (n:K) SET n.q = n.id - 1",
+        "MATCH (n:K) SET n.q = n.id * 1.5",
+        "MATCH (n:K) SET n.q = (n.k + 1) / 0",
+        "MATCH (n:K) SET n += {q: n.k / 0}",
+    ],
+)
+def test_a_typed_set_keeps_cy_tarith_x_s_message(q):
+    """Spec 266 stores a computed SET value as CY_PVAL_X(CY_TARITH_X(..)) and CY_PLETTER_X(CY_TARITH_X(..)): IRIS
+    reported the outer function failing with <ZSQER>, not CY_TARITH_X's ArithmeticError or TypeError (gate, 2026-12-10).
+    Every CY_TARITH_X call sits under a COALESCE, where its message survives."""
+    r = translate_to_sql(parse_query(q), {}, engine=_TypedEngine())
+    sql = r.sql if isinstance(r.sql, str) else "\n".join(r.sql)
+    calls = [m.start() for m in re.finditer(r"CY_TARITH_X\(", sql)]
+    assert calls, sql
+    for at in calls:
+        assert sql[:at].endswith("COALESCE(Graph_KG."), sql[max(0, at - 60):at + 20]
