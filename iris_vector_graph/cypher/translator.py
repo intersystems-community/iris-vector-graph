@@ -14216,8 +14216,12 @@ def translate_merge_clause(merge, context, metadata):
                         _kvsql = ("?", [context.input_params[_kv.name]])
                     elif not isinstance(_kv, ast.Literal):
                         _kvsql = _merge_action_value_sql(_kv, context, _pre_lens, var) or _kvsql
-                    if isinstance(_kvsql[1][0] if _kvsql[1] else None, bool):
-                        _kvsql = ("?", [prop_text(_kvsql[1][0])])
+                    _kvbound = _kvsql[1][0] if _kvsql[1] else None
+                    if isinstance(_kvbound, bool):
+                        _kvsql = ("?", [prop_text(_kvbound)])
+                    elif isinstance(_kvbound, (list, dict)):
+                        # a list or map parameter is bound as its JSON text, as SET binds it (the driver binds no list)
+                        _kvsql = ("?", [json.dumps(_kvbound)])
                     if _merge_keyed_action(context, _keyed_ids[0 if is_create else 1], item, _kvsql):
                         continue
                 if isinstance(item, ast.SetItem) and isinstance(
