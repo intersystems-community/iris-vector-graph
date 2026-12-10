@@ -316,6 +316,10 @@ coalesce(n.c, 0) + 1`, `CASE`, `size(n.id)`), or the merged relationship's own p
 - **Symptom (nodes):** a node number that `create_node`, `bulk_create_nodes`, `store_node` or another Python writer
   stored under 4.6.3 or earlier is the text `'0.95'`, and reads as the string `'0.95'`, as in 4.8.0. A node string
   4.9.0 or 4.8.0 wrote reads as the string.
+- **Symptom (NDJSON import):** `import_graph_ndjson` reads a `"kind"`-line file (the format `export_graph_ndjson`
+  writes, which has no header line) as a 4.8.0 export: a relationship qualifier that is a plain JSON string spelling a
+  number, a boolean, a list or a map (`"qualifiers": {"n": "1"}`) imports as that value. Write the string as
+  `{"$ivg_type": "string", "value": "1"}`, the form a 4.9.0 export writes it in, to keep it a string.
 - **Cause:** the upgrade gives every existing value the type 4.8.0 read it as and writes no type marker for it, and a
   4.8.0 row does not record which of these strings were written as strings. An SQL `UPDATE` of a relationship row
   that is not a 4.9.0 typed write (IVG 4.8.0, or your own SQL) drops the row's type markers, and every leaf of that
