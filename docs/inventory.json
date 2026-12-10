@@ -369,6 +369,22 @@
       "backup": "no: setup re-creates them"
     },
     {
+      "kind": "function",
+      "names": [
+        "CY_TMARK_X",
+        "CY_TARITH_X",
+        "CY_TLIST_X",
+        "CY_PVAL_X",
+        "CY_PLETTER_X",
+        "CY_QSET_X",
+        "CY_QWRITES_X"
+      ],
+      "present": "setup",
+      "purpose": "a Cypher SET whose value is an expression over the row, in a namespace that keeps each value's kind: each works out the value, its stored form or its marker letter from its arguments, and reads no global or table (4.9.0)",
+      "optional": "no",
+      "backup": "no: setup re-creates them"
+    },
+    {
       "kind": "procedure",
       "names": [
         "kg_KNN_VEC",

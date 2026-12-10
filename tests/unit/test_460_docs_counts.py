@@ -99,8 +99,9 @@ def test_the_docs_state_counts_this_test_reads():
 #: privileges before it reads a marker; CY_PJSON_T is US1's, CY_RPJSON_T US2's) and Prop_SetT, which reads the row it
 #: updates; US2's walks CY_VLP_PATHS_T and CY_VLP_CHAIN_T, on the read path the same way; US1's CY_MARK_PROP_T, the
 #: node writers' value expression; and US4's CY_TYPED_AT and CY_RPROP_AT, the as-of readers, which read only their
-#: arguments.
-ADDED_SINCE_460 = {"projected": 4, "catalog": 30, "routines": 26, "read_path": 25}
+#: arguments. Spec 266's SET from an expression: CY_TMARK_X, CY_TARITH_X, CY_TLIST_X, CY_PVAL_X, CY_PLETTER_X,
+#: CY_QSET_X and CY_QWRITES_X (Graph.KG.Cypher.TypedSet), which answer from their arguments alone.
+ADDED_SINCE_460 = {"projected": 4, "catalog": 37, "routines": 33, "read_path": 32}
 
 
 @pytest.mark.parametrize("doc, what, number, context", _stated(), ids=lambda v: v if isinstance(v, str) else None)
