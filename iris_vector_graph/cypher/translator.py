@@ -8427,14 +8427,15 @@ def _drop_null_coalesce_params(cypher_query, params):
 
 
 def _row_value_list(expr) -> bool:
-    """A list literal holding a value a row reads (a property, or an expression over properties and parameters) and
-    no graph value: no variable other than a parameter anywhere inside it. Its element is read by CY_LIST_ELEM over
-    its typed JSON (`_is_row_list_elem`); a list of constants folds before (R193)."""
+    """A list literal holding a value a row reads (a property, or an expression over one) and no graph value: a
+    property somewhere inside it and no variable other than a parameter. Its element is read by CY_LIST_ELEM over its
+    typed JSON (`_is_row_list_elem`). A list known before the query runs (constants and parameters only) is not one:
+    it folds (R193, and `_typed_constant` on the write side)."""
     if not (type(expr) is ast.Literal and isinstance(expr.value, list)):
         return False
-    if all(isinstance(e, ast.Literal) for e in expr.value):
-        return False
-    return not any(isinstance(n, ast.Variable) and not n.is_parameter for n in _walk_expr_nodes(expr.value))
+    nodes = list(_walk_expr_nodes(expr.value))
+    return (any(isinstance(n, ast.PropertyReference) for n in nodes)
+            and not any(isinstance(n, ast.Variable) and not n.is_parameter for n in nodes))
 
 
 def _pick_literal_list_element(cypher_query, params=None):

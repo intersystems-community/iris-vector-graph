@@ -154,3 +154,17 @@ def test_an_element_of_a_stored_or_collected_list_reads_typed_json(cypher, index
     assert sel.count("CY_LIST_ELEM(") == 1 and sel.rstrip().endswith(f", {index}) AS x"), sel
     assert "JSON_TABLE" not in sel and "JSON_ARRAYGET" not in sel
     assert r.typed_value_columns == ["x"]
+
+
+@pytest.mark.parametrize("cypher", [
+    "MATCH (n) RETURN head([$v]) AS x",
+    "MATCH (n) RETURN [$v, 1][$i] AS x",
+    "MATCH (n) RETURN last([$v, size($w)]) AS x",
+])
+def test_a_list_known_before_the_query_runs_is_left_to_the_constant_fold(cypher, monkeypatch):
+    """A list of parameters and literals holds no row value: its element is the constant fold's (266-e14's
+    `_typed_constant` on the write side), not this rewrite's."""
+    params = {"v": 1.5, "w": [1], "i": 0}
+    before = _sql(_q(cypher, params=params))
+    monkeypatch.setattr(translator, "_pick_literal_list_element", lambda q, params=None: q)
+    assert _sql(_q(cypher, params=params)) == before
