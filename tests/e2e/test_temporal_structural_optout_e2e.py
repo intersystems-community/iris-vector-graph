@@ -45,6 +45,8 @@ T0 = 1_760_000_000
 HOUR = 3600
 DIM = 768
 SPAN = "OBSERVED_AT"
+#: the ledger's globals under the default IVG Schema: ^IVG.Ledger and the two ledger classes' storage
+_LEDGER_GLOBALS = ("IVG.Ledger", "Graph.KG.LedgerRevisionD", "Graph.KG.LedgerRevisionI", "Graph.KG.LedgerStatsD")
 
 
 @pytest.fixture
@@ -364,11 +366,14 @@ def test_the_registration_is_in_a_snapshot_and_comes_back_with_it(env, tmp_path)
     engine.set_temporal_structural(SPAN, False, graph=g)
     _write(engine, _spans(3), g)
     path = str(tmp_path / "snap.ivg")
-    engine.save_snapshot(path)
     # The registration is a global, so the globals layer carries it; the ledger it carries too is not this test's subject,
     # and the namespace may hold history that earlier ledger tests left (a restore never writes an archive's ledger over a
     # ledger with revisions: spec 265 story 7, LedgerHistoryExistsError). So the archive is taken without its ledger.
-    assert ledger_free_archive.without_ledger(path), "the archive held no ledger files"
+    # Whether there is a ledger to drop depends on what ran in this namespace before (EraseAll keeps the history), so the
+    # files dropped are checked against the ledger globals the namespace holds, not merely for being there.
+    held = {f"globals/{g}.ndjson" for g in _LEDGER_GLOBALS if native.isDefined(f"^{g}")}
+    engine.save_snapshot(path)
+    assert set(ledger_free_archive.without_ledger(path)) == held
     engine.erase_all()
     assert engine.get_temporal_structural(SPAN, graph=g) is True
     engine.restore_snapshot(path)
