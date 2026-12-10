@@ -7,7 +7,7 @@ The entries (docs/KNOWN_ISSUES.md as of 357c8c06) and where each example is run 
   (the stored qualifiers bytes, then the reads and the filter);
 * "A property cannot tell a number from a string that spells it": the filter shapes on nodes and relationships, the
   ``ORDER BY`` of ``'10'`` and ``'9'``, and the arithmetic over a stored ``'7'`` (US3 scenario 2, the quickstart's
-  "Sorting and arithmetic");
+  "Sorting reads the type; arithmetic reads the text");
 * "A string 'inf' is an infinity to a number filter": US3 scenario 3;
 * "A value written through the ledger is stored as its text": tests/e2e/test_266_us4_e2e.py
   (``test_quickstart_the_ledger_keeps_types`` and US4's scenarios; the ledger is namespace-wide state, so it runs in
@@ -276,7 +276,7 @@ def test_the_note_block_answers_as_its_entry_says(world, route):
 
 @pytest.mark.parametrize("route", ROUTES)
 def test_order_by_sorts_stored_strings_as_text(world, nodes, route):
-    """The quickstart's "Sorting and arithmetic": '10' before '9'."""
+    """The quickstart's "Sorting reads the type": '10' before '9'."""
     t = world["tag"]
     q = f"MATCH (n:{t}C) WHERE n.node_id IN $ids RETURN n.p ORDER BY n.p"
     assert run(world, route, q, {"ids": [f"{t}_c_nine", f"{t}_c_ten"]}) == [["10"], ["9"]]
