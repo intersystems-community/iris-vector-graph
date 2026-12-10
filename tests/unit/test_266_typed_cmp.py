@@ -84,4 +84,20 @@ def test_it_takes_the_sort_key_from_the_class_not_the_udfs_generated_class():
     one key costs 44.7 us against 1.8 us, and a typed ORDER BY computes one per row (SC-005, native_order_limit)."""
     code = _code(CMP)
     assert "funcCYSORTKEY" not in code
-    assert code.count("##class(Graph.KG.Cypher.SortKey).Key(") == 6
+    assert code.count("##class(Graph.KG.Cypher.SortKey).Key(") == 9  # 6, and BareKey's 3
+
+
+def _body(name: str) -> str:
+    body = CMP[CMP.index(f"ClassMethod {name}("):]
+    return body[: body.index("\n}\n")]
+
+
+def test_a_distinct_key_of_a_list_keys_each_element_by_its_kind():
+    """Under kind "d" a list keys through DListKey, where a JSON string element is the string ("l" and its text):
+    SortKey.Key reads one as CY_SORT_KEY reads text ("x"), so ["1"] and [1], ["true"] and [true] shared a key and
+    DISTINCT merged two values. Every element is one $ListBuild item, so no element's text can end another's."""
+    sort_key = _body("SortKey")
+    assert "..DListKey(" in sort_key and sort_key.index("..DListKey(") < sort_key.index('Quit:pK="L"')
+    dlist = _body("DListKey")
+    assert '"l" _ tE' in dlist and '"x"' not in dlist and "SortKey).Key(" not in dlist
+    assert "$ListBuild(" in dlist and "..DListKey(tE)" in dlist

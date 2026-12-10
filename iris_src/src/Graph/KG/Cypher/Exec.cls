@@ -565,7 +565,9 @@ ClassMethod Export(ByRef pQ, pShare As %Integer) [ Private ]
 		Quit:tG=""
 		// keyed by the keys' JSON, which the workers share; the value is the group as stored (its values), so the merged
 		// group writes its row as one process would: the JSON alone wrote a whole $DOUBLE 5.0 as 5 (4.6.0 R273)
-		Set tStored = tK, tK = ..KeysJSON(.pQ, tK), ^IRIS.Temp.IVG.Cypher(pShare, "k", tK) = tStored
+		// a typed plan's by its values' grouping key (GroupKey), so two workers' 1 and 1.0 merge as one process's do
+		Set tStored = tK, tK = $Select($Get(pQ("typed")) && ($Extract(tK) = $Char(1)): "d"_..GroupKey(.pQ, $Extract(tK, 2, *)), 1: ..KeysJSON(.pQ, tK))
+		Set ^IRIS.Temp.IVG.Cypher(pShare, "k", tK) = tStored
 		For tJ = 1:1:$ListLength(tAggs) {
 			Set tA = $List(tAggs, tJ)
 			// count(DISTINCT) of any node but the split one: two workers may hold the same member
@@ -1336,14 +1338,38 @@ ClassMethod Emit(ByRef pQ, pGName As %String, ByRef pB, pW As %Integer = 1) [ Pr
 	Do ..Out(.pQ, tJSON)
 }
 
-/// Under DISTINCT, whether row pJSON was already written (and, if not, remember it); otherwise 0.
+/// Under DISTINCT, whether row pJSON was already written (and, if not, remember it); otherwise 0. A typed plan's row
+/// is keyed by its values (DistinctKey), an untyped one's by its text.
 ClassMethod Seen(ByRef pQ, pJSON As %String) As %Boolean [ Private ]
 {
 	Quit:'pQ("distinct") 0
-	Set tHash = $ZCRC(pJSON, 7)
-	Quit:$Data(^||IVG.CypherRun("seen", tHash, pJSON)) 1
-	Set ^||IVG.CypherRun("seen", tHash, pJSON) = ""
+	Set tKey = $Select($Get(pQ("typed")): ..DistinctKey(pJSON), 1: pJSON)
+	Set tHash = $ZCRC(tKey, 7)
+	Quit:$Data(^||IVG.CypherRun("seen", tHash, tKey)) 1
+	Set ^||IVG.CypherRun("seen", tHash, tKey) = ""
 	Quit 0
+}
+
+/// The DISTINCT key of a typed plan's row pJSON (spec 266 US3): each value's TypedCmp DISTINCT key (SortKey kind "d",
+/// the key SQL's typed DISTINCT groups by), one key for values openCypher's DISTINCT keeps as one (1, 1.0 and a ledger
+/// float's 1.0; -0.0 and 0.0; NaN), with a time's spelling kept. A string or number
+/// is read as Project pushed it (marked text, or a node row's bytes); '' is the empty string; a node, relationship,
+/// list or map value Project wrote whole keeps its JSON text.
+ClassMethod DistinctKey(pJSON As %String) As %String [ Private ]
+{
+	Set tKey = "", tIt = ##class(%Library.DynamicArray).%FromJSON(pJSON).%GetIterator()
+	While tIt.%GetNext(.tI, .tE, .tT) {
+		If (tT = "string") || (tT = "number") {
+			Set tKey = tKey _ $ListBuild($Select(tE = "": "l", 1: ##class(Graph.KG.Cypher.TypedCmp).SortKey(tE, "d")))
+		} ElseIf tT = "null" {
+			Set tKey = tKey _ $ListBuild("z")
+		} ElseIf tT = "boolean" {
+			Set tKey = tKey _ $ListBuild("m" _ tE)
+		} Else {
+			Set tKey = tKey _ $ListBuild("x" _ tE.%ToJSON())
+		}
+	}
+	Quit tKey
 }
 
 /// Add one match to its group: ^||IVG.CypherRun("g", group) = $Char(1) and the keys' values (KeysJSON), or "[]" for
@@ -1424,8 +1450,7 @@ ClassMethod GroupOf(ByRef pQ, pGName As %String, ByRef pB) As %Integer [ Private
 				// it (KeysJSON): BI04's 34,054 forum titles, of which LIMIT 10 keeps 10
 				Set tG = $Get(^||IVG.CypherRun("grpv", tVals))
 				If tG = "" {
-					Set tG = $Increment(^||IVG.CypherRun("g")), ^||IVG.CypherRun("g", tG) = $Char(1)_tVals
-					Set ^||IVG.CypherRun("grpv", tVals) = tG
+					Set tG = ..NewGroup(.pQ, tVals), ^||IVG.CypherRun("grpv", tVals) = tG
 				}
 			} Else {
 				// found by its JSON, but stored as its values, as a short key is (4.6.0 R273): the JSON writes a whole
@@ -1433,14 +1458,53 @@ ClassMethod GroupOf(ByRef pQ, pGName As %String, ByRef pB) As %Integer [ Private
 				Set tKeys = ..Project(.pQ, pGName, .pB), tHash = $ZCRC(tKeys, 7)
 				Set tG = $Get(^||IVG.CypherRun("grp", tHash, tKeys))
 				If tG = "" {
-					Set tG = $Increment(^||IVG.CypherRun("g")), ^||IVG.CypherRun("g", tG) = $Char(1)_tVals
-					Set ^||IVG.CypherRun("grp", tHash, tKeys) = tG
+					Set tG = ..NewGroup(.pQ, tVals), ^||IVG.CypherRun("grp", tHash, tKeys) = tG
 				}
 			}
 			Set:pQ("hops")>0 ^||IVG.CypherRun("gc", tSig) = tG
 		}
 	}
 	Quit tG
+}
+
+/// The group of key values pVals (KeyValues' $List) met for the first time: on a typed plan (spec 266 US3) the group of
+/// equal values met before, found by GroupKey, as SQL's typed GROUP BY keys a value (CY_SORT_T(x, 'd')): 1 and 1.0
+/// one group, the string 'true' and true two; else a new group storing pVals. The caller records pVals for it.
+ClassMethod NewGroup(ByRef pQ, pVals As %List) As %Integer [ Private ]
+{
+	Set tTyped = $Get(pQ("typed")), tDK = "", tH = ""
+	If tTyped {
+		Set tDK = ..GroupKey(.pQ, pVals), tH = $ZCRC(tDK, 7), tN = ""
+		For {
+			Set tN = $Order(^||IVG.CypherRun("grpd", tH, tN), 1, tE)
+			Quit:tN=""
+			Return:$List(tE, 1)=tDK $List(tE, 2)
+		}
+	}
+	Set tG = $Increment(^||IVG.CypherRun("g")), ^||IVG.CypherRun("g", tG) = $Char(1)_pVals
+	Set:tTyped ^||IVG.CypherRun("grpd", tH, $Increment(^||IVG.CypherRun("grpd", tH))) = $ListBuild(tDK, tG)
+	Quit tG
+}
+
+/// A typed plan's grouping key of key values pVals: one $ListBuild item a key, a value's TypedCmp DISTINCT key
+/// (SortKey kind "d", as DistinctKey keys a row), a node, an id or a substring by its own spelling, a missing value
+/// null's "z" and a found '' the empty string's "l".
+ClassMethod GroupKey(ByRef pQ, pVals As %List) As %String [ Private ]
+{
+	Set tK = "", tRet = pQ("ret")
+	For tJ = 1:1:$ListLength(pVals) {
+		If '$ListData(pVals, tJ) {
+			Set tK = tK_$ListBuild("z")
+			Continue
+		}
+		Set tV = $List(pVals, tJ), tItem = $ListGet(tRet, tJ)
+		If ($ListGet(tItem, 2) = "__node") || ($ListGet(tItem, 2) = "__id") || ($ListGet(tItem, 3) '= "") {
+			Set tK = tK_$ListBuild("x"_tV)
+		} Else {
+			Set tK = tK_$ListBuild($Select(tV = "": "l", 1: ##class(Graph.KG.Cypher.TypedCmp).SortKey(tV, "d")))
+		}
+	}
+	Quit tK
 }
 
 /// A label scan with no hop whose matches are only counted, grouped by the scanned node's properties (BI01's shape),

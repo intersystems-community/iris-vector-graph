@@ -15,7 +15,9 @@ expected answer comes from tests/fixtures/cypher_compare.py (the TCK's rules) ov
 * ``in``: ``x.p IN [<probe>]`` and ``x.p IN $list``;
 * ``map``: the inline map ``(n:T266F {p: <probe>})`` / ``[r:T266FR {p: <probe>}]``, literal and ``$param``;
 * ``order``: ``ORDER BY x.p``, ``ORDER BY x.p DESC`` and ``ORDER BY`` a ``WITH`` column;
-* ``distinct``: ``RETURN DISTINCT x.p`` and ``WITH DISTINCT x.p``.
+* ``distinct``: ``RETURN DISTINCT x.p`` and ``WITH DISTINCT x.p``;
+* ``group``: ``RETURN x.p, count(*)`` and the same grouped by a ``WITH``: one row per openCypher value, each counting
+  the entities that hold it (1 and 1.0 one group, 'true' and true two).
 
 Each node cell runs on two surfaces: ``sql`` (the engine with ``native_cypher=False``) and ``native`` (the native
 executor; the statement matches the run's own label, ``native_label``, in place of the id prefix, so the planner takes
@@ -50,7 +52,8 @@ PROBES: Tuple[Tuple[str, str, Any], ...] = (
 PROBE_BY_ID = {p[0]: p for p in PROBES}
 SURFACES = ("sql", "native")
 #: the forms the native planner takes, with a string probe where the form has one
-NATIVE_FORMS = ("cmp_literal", "cmp_param", "map_literal", "map_param", "order_asc", "order_desc", "distinct")
+NATIVE_FORMS = ("cmp_literal", "cmp_param", "map_literal", "map_param", "order_asc", "order_desc", "distinct", "group",
+                "group_with")
 #: (case id, value): node floats stored as the typed ledger stores them, FloatText (repr) with the marker F
 LEDGER_FLOATS: Tuple[Tuple[str, float], ...] = (
     ("lf_0_95", 0.95), ("lf_1_0", 1.0), ("lf_neg0", -0.0), ("lf_1e20", 1e20), ("lf_nan", _NAN),
@@ -101,7 +104,8 @@ def cells() -> List[Cell]:
                 out += [Cell(store, g, form, op, p[0]) for op in OPS for p in PROBES]
             for form in ("in_literal", "in_param", "map_literal", "map_param"):
                 out += [Cell(store, g, form, "", p[0]) for p in PROBES]
-            out += [Cell(store, g, f) for f in ("order_asc", "order_desc", "order_with", "distinct", "distinct_with")]
+            out += [Cell(store, g, f) for f in ("order_asc", "order_desc", "order_with", "distinct", "distinct_with",
+                                                     "group", "group_with")]
     out += [Cell(c.store, c.graph, c.form, c.op, c.probe, "native") for c in list(out) if c.store == "node"]
     return out
 
@@ -171,6 +175,10 @@ def statement(cell: Cell, tag: str) -> Tuple[str, Dict[str, Any]]:
         return use + f"{m} RETURN DISTINCT {x}.p AS v", params
     if f == "distinct_with":
         return use + f"{m} WITH DISTINCT {x}.p AS v RETURN v", params
+    if f == "group":
+        return use + f"{m} RETURN {x}.p AS v, count(*) AS c", params
+    if f == "group_with":
+        return use + f"{m} WITH {x}.p AS v, count(*) AS c RETURN v, c", params
     raise ValueError(f"no form {f!r}")
 
 
@@ -212,8 +220,9 @@ def judge(cell: Cell, rows: List[list], written: Dict[str, Any], case_of: Dict[s
             order = [case_of.get(i, i) for i in got]
             raise WrongRows(f"{cell.id}: order {order}")
         return
-    if f.startswith("distinct"):
+    if f.startswith(("distinct", "group")):
         got = [r[0] for r in rows]
+        counts = [r[1] for r in rows] if f.startswith("group") else [None] * len(rows)
         classes: List[List[str]] = []
         for eid, v in written.items():
             for c in classes:
@@ -223,14 +232,18 @@ def judge(cell: Cell, rows: List[list], written: Dict[str, Any], case_of: Dict[s
             else:
                 classes.append([eid])
         hit = [False] * len(classes)
-        stray = []
-        for g in got:
+        stray, miscount = [], []
+        for g, n in zip(got, counts):
             for k, c in enumerate(classes):
                 if not hit[k] and any(not mismatch(g, oracle(case_of[e])) for e in c):
                     hit[k] = True
+                    if n is not None and n != len(c):
+                        miscount.append((case_of[c[0]], n, len(c)))
                     break
             else:
                 stray.append(g)
+        if miscount:
+            raise WrongRows(f"{cell.id}: counts (case, got, want) {miscount!r:.200}")
         if stray or not all(hit):
             missing = [[case_of[e] for e in c] for k, c in enumerate(classes) if not hit[k]]
             raise WrongRows(f"{cell.id}: {len(got)} rows for {len(classes)} values; not openCypher's: {stray!r:.200}; "

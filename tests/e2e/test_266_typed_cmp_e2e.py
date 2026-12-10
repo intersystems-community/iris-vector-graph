@@ -39,6 +39,8 @@ VALUES: List[Tuple[str, Any]] = [
     ("str_list", "[1, 2]"), ("str_marked", "\x01x"), ("str_p1d", "P1D"), ("list_12", [1, 2]), ("list_1", [1]), ("list_1null", [1, None]),
     ("list_1f", [1, 2.0]), ("list_empty", []), ("list_a", ["a"]), ("list_nested", [[1], [2]]), ("map_a1", {"a": 1}),
     ("map_a1f", {"a": 1.0}), ("map_anull", {"a": None}), ("map_empty", {}), ("map_ab", {"a": 1, "b": "x"}),
+    # a list holding NaN or an infinity: its JSON text (Python's, NaN, Infinity) is no JSON IRIS parses
+    ("list_nan", [1.0, NAN]), ("list_inf", [-math.inf, math.inf]), ("list_nested_nan", [[NAN]]),
     ("null", None),
 ]
 
@@ -167,3 +169,42 @@ def test_sort_keys_order_every_value_as_opencypher(native):
     wrong = [f"{a[2]} before {b[2]}: {a[1]!r} vs {b[1]!r}" for a in keyed for b in keyed
              if a[0] < b[0] and not a[1] < b[1]]
     assert not wrong, f"{len(wrong)} wrong, first: " + "; ".join(wrong[:6])
+
+
+def _distinct_key(native, text, tag):
+    """The DISTINCT key as SQL writes it: a node row's bytes under "d", a stored value with its marker letter marked
+    as the reader marks it (a WITH stage's CY_SORT_T(CASE WHEN k IS NULL THEN val ELSE CHAR(1) || k || val END, 'd'))."""
+    if tag != "v":
+        text = "\x01" + tag + text
+    return native.classMethodValue("Graph.KG.Cypher.TypedCmp", "SortKey", text, "d")
+
+
+#: lists whose elements' kinds alone tell them apart: a string element is the string ("1" is no number, "true" no
+#: boolean, "12:00" no time), so DISTINCT keeps ["1"] and [1] as two rows
+DISTINCT_VALUES = VALUES + [
+    ("list_s1", ["1"]), ("list_s1f", ["1.0"]), ("list_strue", ["true"]), ("list_true", [True]), ("list_snull", ["null"]),
+    ("list_time", ["12:00"]), ("list_time_s", ["12:00:00"]), ("list_sa1", ["a", 1]), ("list_nested_s1", [["1"]]),
+    ("list_nested_1f", [[1.0]]), ("list_s_nan", ["NaN"]), ("list_s_x01", ["\x01x"]),
+]
+
+
+def test_distinct_keys_are_equal_exactly_for_equivalent_values(native):
+    """TypedCmp.SortKey under kind 'd', the key a typed DISTINCT groups by (CY_SORT_T(x, 'd'), Exec.DistinctKey):
+    every form of two values keys the same exactly when openCypher's DISTINCT keeps them as one row
+    (cypher_compare.equivalent): 1 and 1.0, -0.0 and 0.0, NaN and NaN, [1, 2] and [1, 2.0] are one; 'true' and true,
+    '1' and 1, '' and null, ["1"] and [1], ["true"] and [true] are two. A map keys by its text, so {a: 1} and {a: 1.0} are two (the one pair it misses)."""
+    keyed = [(v, _distinct_key(native, text, tag), f"{vid}/{f}") for vid, v in DISTINCT_VALUES for f, text, tag in forms(v)
+             if f in SORT_FORMS and not (vid == "str_p1d" and f == "bytes")]
+    wrong = {(a[2].split("/")[0], b[2].split("/")[0]) for a in keyed for b in keyed
+             if a[2] < b[2] and cc.equivalent(a[0], b[0]) != (a[1] == b[1])}
+    assert wrong == {("map_a1", "map_a1f")}, sorted(wrong)[:8]
+
+
+@pytest.mark.parametrize("a, b", [("2020-01-01T00:00Z", "2020-01-01T01:00+01:00"), ("12:00", "12:00:00"),
+                                  ("2020-01-01T12:00", "2020-01-01T12:00:00")])
+def test_a_distinct_key_keeps_the_spelling_of_text_read_as_a_time(native, a, b):
+    """Stored text spelling one instant two ways sorts as one instant ('v') and stays two rows under DISTINCT ('d'),
+    as 4.8.0's SELECT DISTINCT kept them."""
+    sort = [native.classMethodValue("Graph.KG.Cypher.TypedCmp", "SortKey", t, "v") for t in (a, b)]
+    keys = [_distinct_key(native, t, "v") for t in (a, b)]
+    assert sort[0] == sort[1] and keys[0] != keys[1] and all(k.startswith(s) for k, s in zip(keys, sort))

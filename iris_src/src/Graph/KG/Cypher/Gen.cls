@@ -582,7 +582,8 @@ ClassMethod Emission(ByRef pQ, pW As %String, pT As %Integer, ByRef pL) [ Privat
 		}
 		Do ..Add(.pL, pT + 1, "If $Length(kv) < 400 {")
 		Do ..Add(.pL, pT + 2, "Set g = $Get(^||IVG.CypherRun(""grpv"", kv))")
-		Do ..Add(.pL, pT + 2, "If g = """" { Set g = $Increment(^||IVG.CypherRun(""g"")), ^||IVG.CypherRun(""g"", g) = $Char(1)_kv, ^||IVG.CypherRun(""grpv"", kv) = g }")
+		// a new group as GroupOf makes one (Exec.NewGroup: on a typed plan, the group of equal values met before)
+		Do ..Add(.pL, pT + 2, "If g = """" { Set g = ..NewGroup(.pQ, kv), ^||IVG.CypherRun(""grpv"", kv) = g }")
 		Do ..Add(.pL, pT + 1, "} Else {")
 		Do ..Add(.pL, pT + 2, "Set g = ..GroupOf(.pQ, pGName, .pB)")
 		Do ..Add(.pL, pT + 1, "}")

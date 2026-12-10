@@ -102,9 +102,12 @@ ClassMethod Cmp(pA As %String, pTA As %String, pB As %String, pTB As %String, pO
 /// string. A marker letter as pK marks text pV with it (a node row's val with its CY_PKIND_T); "v" reads a stored
 /// value by its bytes, as Cmp's tag "v" does (string text that spells a number, or 'NaN', is a string); any other pK
 /// reads pV as CY_SORT_KEY does (a computed value). "" is null. A float's nan, inf and -inf (FloatText) are NaN and
-/// the infinities.
+/// the infinities. "d" is the DISTINCT key (Graph_KG.CY_SORT_T(x, 'd'), Exec.DistinctKey): "v"'s key, equal for two
+/// values exactly when DISTINCT keeps them as one row, so text read as a time or datetime also keeps its spelling.
 ClassMethod SortKey(pV As %String, pK As %String) As %String
 {
+	Set tD = (pK = "d")
+	Set:tD pK = "v"
 	// a marker letter as the kind: pV is a row's stored text with that marker (it may itself start with $Char(1))
 	Set:(pV'="")&&($Length(pK)=1)&&("SNIDFZJBLM"[pK) pV = $Char(1)_pK_pV
 	If $Extract(pV) = $Char(1) {
@@ -117,13 +120,31 @@ ClassMethod SortKey(pV As %String, pK As %String) As %String
 	Set:pK="D" pK = "F"
 	Quit:(pV="")||(pK="Z") "z"
 	Quit:pK="S" "l"_pV
+	// DISTINCT: a list keys each element by its kind (DListKey), a string element as the string
+	If tD && ((pK = "L") || (pK = "v")) && ($Extract(pV) = "[") {
+		Set tB = $Select((pV [ "NaN") || (pV [ "Infinity"): ..Bare(pV), 1: ""), tA = ""
+		Try {
+			Set tA = ##class(%Library.DynamicArray).%FromJSON($Select(tB '= "": tB, 1: pV))
+		} Catch {
+			Set tA = ""
+		}
+		Quit:$IsObject(tA) ..DListKey(tA)
+	}
+	// a list holding NaN or an infinity (Python's JSON spells them NaN, Infinity), which no IRIS JSON parse reads
+	If ((pK = "L") || (pK = "v")) && ($Extract(pV) = "[") && ((pV [ "NaN") || (pV [ "Infinity")) {
+		Set tB = ..Bare(pV)
+		Quit:tB'="" ..BareKey(tB)
+	}
 	Quit:pK="B" "m"_(pV = "true")
 	Quit:pK="M" "a"_pV
 	Quit:pK="L" ##class(Graph.KG.Cypher.SortKey).Key(pV, "array")
 	Quit:pK="I" ##class(Graph.KG.Cypher.SortKey).Key(pV, "number")
 	Quit:pK="F" ##class(Graph.KG.Cypher.SortKey).Key($Select($ZConvert(pV, "L") [ "n": $Double(pV), 1: pV), "number")
 	Quit:(pK="v")&&($ASCII($ListBuild(pV), 2)<3)&&($IsValidNum(pV)||(pV="NaN")) "l"_pV
-	Quit ##class(Graph.KG.Cypher.SortKey).Key(pV, "x")
+	Set tKey = ##class(Graph.KG.Cypher.SortKey).Key(pV, "x")
+	// DISTINCT: a time or datetime keys by its instant, and two spellings of one instant are two rows
+	Quit:tD&&("fgij"[$Extract(tKey)) tKey_$Char(1)_pV
+	Quit tKey
 }
 
 /// The kind of operand pV under tag pT (null, number, boolean, string, array, object) and, in pX, its value: a
@@ -182,6 +203,17 @@ ClassMethod JSON(pV As %String, Output pX, pSoft As %Boolean = 0) As %String [ P
 	} Catch {
 		Set tA = ""
 	}
+	If '$IsObject(tA) && (pV '= "") && ("[{" [ $Extract(pV)) && ((pV [ "NaN") || (pV [ "Infinity")) {
+		// a list or map holding NaN or an infinity, its JSON as Python spells it: each one as Bare's marked string
+		Set tB = ..Bare(pV)
+		If tB '= "" {
+			Try {
+				Set tA = ##class(%Library.DynamicArray).%FromJSON("[" _ tB _ "]")
+			} Catch {
+				Set tA = ""
+			}
+		}
+	}
 	If '$IsObject(tA) || (tA.%Size() '= 1) {
 		Quit:pSoft ""
 		Set pX = pV
@@ -190,9 +222,101 @@ ClassMethod JSON(pV As %String, Output pX, pSoft As %Boolean = 0) As %String [ P
 	Set tK = tA.%GetTypeOf(0)
 	Quit:pSoft&&(tK'="array")&&(tK'="object") ""
 	Set pX = tA.%Get(0)
+	If (tK = "string") && ((pX = ($Char(1, 2) _ "NAN")) || (pX = ($Char(1, 2) _ "INF")) || (pX = ($Char(1, 2) _ "-INF"))) {
+		// an element Bare marked: the float
+		Set pX = $Double($Extract(pX, 3, *))
+		Quit "number"
+	}
 	Quit:tK="boolean" "boolean"
 	Quit:tK="number" ..Number(pX, 0, .pX)
 	Quit:tK="null" "null"
+	Quit tK
+}
+
+/// JSON text pV with each NaN, Infinity and -Infinity outside its strings (Python's spelling, which no IRIS JSON parse
+/// reads) as the JSON string of $Char(1, 2) and NAN, INF or -INF, which JSON and SortKey read as that float; "" when
+/// pV holds none. A stored string beginning $Char(1, 2) NAN reads as NaN inside such a list only.
+ClassMethod Bare(pV As %String) As %String [ Private ]
+{
+	Set tOut = "", tIn = 0, tHit = 0, tI = 1, tL = $Length(pV)
+	While tI <= tL {
+		Set tC = $Extract(pV, tI)
+		If tIn {
+			If tC = "\" {
+				Set tOut = tOut _ $Extract(pV, tI, tI + 1), tI = tI + 2
+				Continue
+			}
+			Set:tC="""" tIn = 0
+			Set tOut = tOut _ tC, tI = tI + 1
+			Continue
+		}
+		If tC = """" {
+			Set tIn = 1, tOut = tOut _ tC, tI = tI + 1
+			Continue
+		}
+		Set tW = $Select($Extract(pV, tI, tI + 2) = "NaN": "NaN", $Extract(pV, tI, tI + 7) = "Infinity": "Infinity", $Extract(pV, tI, tI + 8) = "-Infinity": "-Infinity", 1: "")
+		If tW '= "" {
+			Set tOut = tOut _ """\u0001\u0002" _ $Case(tW, "NaN": "NAN", "Infinity": "INF", : "-INF") _ """"
+			Set tI = tI + $Length(tW), tHit = 1
+			Continue
+		}
+		Set tOut = tOut _ tC, tI = tI + 1
+	}
+	Quit $Select(tHit: tOut, 1: "")
+}
+
+/// The sort key of list JSON pB that Bare wrote: SortKey.Key's list key, each marked element the float it marks.
+/// The DISTINCT key of list pA (SortKey kind "d"), one $ListBuild item an element: a string the string ("l" and its
+/// text; Bare's NaN and infinity marks the floats), a number by its value (1 and 1.0 one key), a boolean, null, a
+/// nested list its own key, a map its JSON text.
+ClassMethod DListKey(pA As %DynamicArray) As %String [ Private ]
+{
+	Set tK = "d", tIt = pA.%GetIterator()
+	While tIt.%GetNext(.tI, .tE, .tT) {
+		If tT = "array" {
+			Set tE = ..DListKey(tE)
+		} ElseIf tT = "object" {
+			Set tE = "a" _ tE.%ToJSON()
+		} ElseIf tT = "boolean" {
+			Set tE = "m" _ $Select(tE: 1, 1: 0)
+		} ElseIf tT = "null" {
+			Set tE = "z"
+		} ElseIf tT = "string" {
+			Set tE = $Select((tE = ($Char(1, 2) _ "NAN")) || (tE = ($Char(1, 2) _ "INF")) || (tE = ($Char(1, 2) _ "-INF")): ..SortKey($ZConvert($Extract(tE, 3, *), "L"), "F"), 1: "l" _ tE)
+		} Else {
+			Set tE = ..SortKey(tE, "I")
+		}
+		Set tK = tK _ $ListBuild(tE)
+	}
+	Quit tK
+}
+
+ClassMethod BareKey(pB As %String) As %String [ Private ]
+{
+	Set tA = ""
+	Try {
+		Set tA = ##class(%Library.DynamicArray).%FromJSON(pB)
+	} Catch {
+		Set tA = ""
+	}
+	Quit:'$IsObject(tA) ##class(Graph.KG.Cypher.SortKey).Key(pB, "x")
+	Set tK = "d", tIt = tA.%GetIterator()
+	While tIt.%GetNext(.tI, .tE, .tT) {
+		If (tT = "string") && ((tE = ($Char(1, 2) _ "NAN")) || (tE = ($Char(1, 2) _ "INF")) || (tE = ($Char(1, 2) _ "-INF"))) {
+			Set tK = tK _ ##class(Graph.KG.Cypher.SortKey).Key($Double($Extract(tE, 3, *)), "number") _ $Char(1)
+			Continue
+		}
+		If tT = "array" {
+			Set tK = tK _ ..BareKey(tE.%ToJSON()) _ $Char(1)
+			Continue
+		}
+		If tT = "object" {
+			Set tE = tE.%ToJSON()
+		} ElseIf tT = "boolean" {
+			Set tE = $Select(tE: 1, 1: 0)
+		}
+		Set tK = tK _ ##class(Graph.KG.Cypher.SortKey).Key(tE, $Select(tT = "string": "x", 1: tT)) _ $Char(1)
+	}
 	Quit tK
 }
 

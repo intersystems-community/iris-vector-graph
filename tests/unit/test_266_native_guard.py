@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from iris_vector_graph import typed_kinds
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -129,3 +131,79 @@ def test_gens_grouped_key_reads_a_stored_empty_string_as_empty_string():
     text = GEN.read_text()
     mapped = 'tf = 1 Set:tv=$Char(0) tv = """" Set:(' + CASE_GUARD("tv").replace('"', '""') + ") tv = ..Typed("
     assert text.count(mapped) == 1
+
+
+def test_a_typed_distinct_keys_each_row_by_its_values():
+    """RETURN DISTINCT on a typed plan: 1, 1.0 and a ledger float's "1.0" are one value (openCypher's equivalence,
+    tests/fixtures/cypher_compare.equivalent), and NaN is one; the row's JSON text told them apart (SC-002 distinct
+    cells). Each value's key is TypedCmp.SortKey's DISTINCT key (kind "d": the sort key, which encodes a number by its
+    value, with a time's spelling kept), the key SQL's typed DISTINCT groups by, and a string '' the empty string's."""
+    text = EXEC.read_text()
+    seen = text[text.index("ClassMethod Seen("):]
+    seen = seen[: seen.index("\n}\n")]
+    assert 'Set tKey = $Select($Get(pQ("typed")): ..DistinctKey(pJSON), 1: pJSON)' in seen
+    assert "pJSON" not in seen.split("Set tKey", 1)[1].replace("..DistinctKey(pJSON), 1: pJSON)", "")
+    key = text[text.index("ClassMethod DistinctKey("):]
+    key = key[: key.index("\n}\n")]
+    assert '##class(Graph.KG.Cypher.TypedCmp).SortKey(tE, "d")' in key and '"l"' in key
+    assert '"v")' not in key
+
+
+def _method(text: str, name: str) -> str:
+    body = text[text.index(f"ClassMethod {name}("):]
+    return body[: body.index("\n}\n")]
+
+
+def _top_level_args(call: str) -> list:
+    """The arguments of the call `call` starts with (`$Select(` ...), split at its own commas."""
+    depth, out, cur, quoted = 0, [], "", False
+    for ch in call[call.index("(") + 1:]:
+        if ch == '"':
+            quoted = not quoted
+        elif not quoted and ch == "(":
+            depth += 1
+        elif not quoted and ch == ")":
+            if depth == 0:
+                out.append(cur)
+                return out
+            depth -= 1
+        elif not quoted and ch == "," and depth == 0:
+            out.append(cur)
+            cur = ""
+            continue
+        cur += ch
+    raise AssertionError("unbalanced")
+
+
+@pytest.mark.parametrize("method, var", [("OrderKey", "tVal"), ("EmitGroups", "tKV")])
+def test_a_typed_sort_key_costs_one_call_per_value(method, var):
+    """Budget (SC-005): a typed plan's key for an unmarked value is one class call, as the untyped key is; only a
+    list's text (a NaN inside it, TypedCmp's own parse) takes TypedCmp.SortKey. perf-d measured a second call at +19.5%
+    on native_order_limit; this fails before a benchmark has to."""
+    body = _method(EXEC.read_text(), method)
+    start = body.index(f'$Select({var} = "": "z"')
+    for alt in _top_level_args(body[start:]):
+        cond, _, value = alt.partition(": ")
+        calls = value.count("##class(") + value.count("..")
+        assert calls <= 1, (method, alt)
+        if "TypedCmp" in value:
+            assert cond.strip() == f'$Extract({var}) = "["', (method, alt)
+    if method == "OrderKey":
+        # the whole method, per matched row: Props.Get, then the guarded Typed (a marker lookup) or the key
+        assert body.count("##class(") + body.count("..") <= 7, body
+
+
+def test_a_typed_group_is_found_by_its_values_distinct_keys():
+    """A typed plan's aggregate groups by value, as SQL's typed GROUP BY does (CY_SORT_T(x, 'd')): a key list not met
+    before joins the group of an equal one (NewGroup, by GroupKey: each value's TypedCmp.SortKey kind "d"), so 1 and
+    1.0 are one group and 'true' and true two. Every new group, interpreted (GroupOf) or compiled (Gen), is NewGroup's."""
+    text = EXEC.read_text()
+    group_of = _method(text, "GroupOf")
+    assert group_of.count("..NewGroup(.pQ, tVals)") == 2
+    assert '$Increment(^||IVG.CypherRun("g")), ^||IVG.CypherRun("g", tG) = $Char(1)_tVals' not in group_of
+    new = _method(text, "NewGroup")
+    assert 'Set tTyped = $Get(pQ("typed"))' in new and "If tTyped {" in new and "..GroupKey(.pQ, pVals)" in new
+    key = _method(text, "GroupKey")
+    assert '##class(Graph.KG.Cypher.TypedCmp).SortKey(tV, "d")' in key and "$ListData(pVals, tJ)" in key
+    gen = GEN.read_text()
+    assert "..NewGroup(.pQ, kv)" in gen and 'Set g = $Increment(^||IVG.CypherRun(""g""))' not in gen

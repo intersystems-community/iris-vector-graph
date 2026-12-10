@@ -141,7 +141,11 @@ def _carry_value_kind(expr, sql, alias, prev_kinds, has_agg, context) -> None:
         return
     col = f"{prefix}{alias}"
     context.select_items.append(f"{kind_sql} AS {col}")
-    if has_agg:
+    if has_agg and context.group_by_items and context.group_by_items[-1] == sql and "?" not in sql:
+        # spec 266 US3: the value and its marker are one key, its DISTINCT key (1 and 1.0 one group, 'true' two)
+        read = kind_sql if prefix == "__t_" else _typed_marked_sql(sql, kind_sql)
+        context.group_by_items[-1] = _typed_distinct_key(read)
+    elif has_agg:
         context.group_by_items.append(kind_sql)
     context.value_kind_cols[alias] = col
 
@@ -161,6 +165,37 @@ def _typed_stage_value_sql(expr, sql, context) -> Optional[tuple]:
         return kind, kind  # a relationship leaf's typed read, carried whole
     return (f"CASE WHEN {kind} = 'S' AND {sql} = '' THEN CHAR(1) || 'J' || '\"\\u0000\"' "
             f"WHEN {kind} = 'S' THEN CHAR(1) || 'S' || {sql} ELSE {_fn('CY_TYPED')}({sql}) END"), kind
+
+
+def _typed_marked_sql(val: str, kind: str) -> str:
+    """Stage value `val` marked with the letter `kind` carried beside it, as the row reader marks it: unmarked text
+    as it is, a marked "S" NUL by its JSON (SQL's `||` drops a $Char(0), which would key it as the empty string)."""
+    return (f"CASE WHEN {kind} IS NULL THEN {val} WHEN {kind} = 'S' AND {val} = '' THEN CHAR(1) || 'J' || '\"\\u0000\"' "
+            f"ELSE CHAR(1) || {kind} || {val} END")
+
+
+def _typed_distinct_key(read: str) -> str:
+    """The DISTINCT key of a typed read (TypedCmp.SortKey kind "d"): one key for values openCypher's DISTINCT and
+    grouping keep as one (1 and 1.0), two for two values ('true' and true)."""
+    return f"%EXACT({_fn('CY_SORT_T')}({read}, 'd'))"
+
+
+def _typed_group_key(expr, sql: str, context) -> Optional[str]:
+    """Spec 266 US3: a RETURN aggregate's grouping key for item `expr` (SQL `sql`) on a typed translation, the
+    DISTINCT key of what the RETURN reads: a node value's row read (CY_TYPED_ID), a WITH column marked with the letter
+    carried beside it, a relationship leaf's marked reading. None for 4.8.0's key (`sql`): untyped, a parameter in
+    the item, or any other item."""
+    if not _typed_cmp_on() or "?" in sql:
+        return None
+    staged = _typed_stage_value_sql(expr, sql, context)
+    if staged is not None:
+        kind = staged[1]
+        return _typed_distinct_key(kind if kind.split(".")[-1].startswith("__t_") else _typed_marked_sql(sql, kind))
+    if _typed_prop_alias(sql) is not None and _is_node_prop_ref(expr, context):
+        return _typed_distinct_key(_typed_return_sql(sql))
+    if _is_typed_reader_text(sql):
+        return _typed_distinct_key(sql)
+    return None
 
 
 def _typed_rel_row(qualifiers: str, context) -> Optional[str]:
@@ -2259,6 +2294,9 @@ class TranslationContext:
                         sql += "\n" + "\n".join(join_parts)
                     return sql, list(self.select_params)
 
+        distinct_keys = self._typed_distinct_keys() if distinct and not select_override else None
+        if distinct_keys:
+            distinct = False
         select = (
             select_override
             if select_override
@@ -2290,6 +2328,8 @@ class TranslationContext:
             ordered_where_params = list(self.where_params)
         if self.group_by_items:
             parts.append(f"GROUP BY {', '.join(self.group_by_items)}")
+        elif distinct_keys:
+            parts.append(f"GROUP BY {', '.join(distinct_keys)}")
         if self.having_conditions:
             parts.append(f"HAVING {' AND '.join(self.having_conditions)}")
         sql = "\n".join(parts)
@@ -2301,6 +2341,38 @@ class TranslationContext:
             + self.having_params
         )
         return sql, params
+
+    def _typed_distinct_keys(self) -> Optional[List[str]]:
+        """Spec 266 US3: the GROUP BY that keeps one row per openCypher value for a typed DISTINCT whose items are all
+        stored values a row reader answers, each grouped by its DISTINCT key CY_SORT_T(x, 'd') (TypedCmp.SortKey: a
+        number by its value, so 1, 1.0 and a ledger float's "1.0" are one row, NaN one, a list's string element a
+        string, a time's spelling kept). A WITH column keys marked with the letter carried beside it (`__k_x`), as
+        the row reader marks it, a relationship leaf by its marked reading (`__t_x`), and the companion is answered
+        from the same group's row. None, for 4.8.0's SELECT DISTINCT, when the translation is untyped, groups already
+        (an aggregate), or an item is anything else (a node, a computed value)."""
+        if not _typed_cmp_on() or self.group_by_items or self.having_conditions or not self.select_items:
+            return None
+        items = []
+        for item in self.select_items:
+            m = re.fullmatch(r'(.*)\s+AS\s+"?([A-Za-z_]\w*)"?\s*', item, re.S)
+            if m is None:
+                return None
+            items.append((m.group(1).strip(), m.group(2)))
+        by_alias = {a: e for e, a in items}
+        keys = []
+        for expr, alias in items:
+            if alias[:4] in ("__k_", "__t_") and alias[4:] in by_alias:
+                continue
+            if f"__t_{alias}" in by_alias:
+                keys.append(_typed_distinct_key(by_alias[f"__t_{alias}"]))
+            elif f"__k_{alias}" in by_alias:
+                # marked as the row reader marks it: a marker letter as the kind would give the sort key, not 'd's
+                keys.append(_typed_distinct_key(_typed_marked_sql(expr, by_alias[f"__k_{alias}"])))
+            elif _is_typed_reader_text(expr):
+                keys.append(_typed_distinct_key(expr))
+            else:
+                return None
+        return keys
 
     @staticmethod
     def _param_slices(texts: List[str], params: List[Any]) -> List[List[Any]]:
@@ -34972,11 +35044,16 @@ def translate_return_clause(ret, context):
         # If there's aggregation in the RETURN clause and this item does not contain
         # any aggregation, add it to GROUP BY (same logic as translate_with_clause)
         if has_agg and not _contains_aggregation(item.expression):
-            context.group_by_items.append(sql)
-            context.group_params.extend(_item_params)  # the GROUP BY item is the SELECT item's SQL again
-            _staged = _typed_stage_value_sql(item.expression, sql, context)
-            if _staged is not None:
-                context.group_by_items.append(_staged[1])  # spec 266: the value's marker is part of the key
+            _gkey = _typed_group_key(item.expression, sql, context)
+            if _gkey is not None:
+                # spec 266 US3: grouped by value, as a typed DISTINCT keeps rows (1 and 1.0 one group, 'true' two)
+                context.group_by_items.append(_gkey)
+            else:
+                context.group_by_items.append(sql)
+                context.group_params.extend(_item_params)  # the GROUP BY item is the SELECT item's SQL again
+                _staged = _typed_stage_value_sql(item.expression, sql, context)
+                if _staged is not None:
+                    context.group_by_items.append(_staged[1])  # spec 266: the value's marker is part of the key
         if isinstance(item.expression, ast.AggregationFunction):
             agg_aliases.add(alias) if alias else None
         # Build null-row value for OPTIONAL MATCH fallback:
