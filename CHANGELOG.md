@@ -170,6 +170,19 @@ has the steps and every change below with what to do about it.
 
 **Fixed**
 
+- **`MERGE ... ON CREATE SET` and `ON MATCH SET` store a list or map parameter.** `MERGE (n:T {id: $id}) ON CREATE SET
+n.p = $v`, `ON MATCH SET n.p = $v` and `ON CREATE SET n += {p: $v}` with `$v` a list or a map raised
+  `<ARGUMENT ERROR>`: the parameter was bound as the Python list or dict itself. 4.9.0 binds its JSON text, as
+  `SET n.p = $v` does, and the value reads back as the list or map. A list or map holding NaN or an infinity is
+  refused before anything is written, with `GraphWriteError` ("a node property holds NaN or an infinity inside a list
+  or map, which JSON cannot store: nothing written"), as a relationship write refuses one; `SET n.p = $v` of such a
+  value is unchanged in this release.
+- **`relationships(p)[i].k` reads the relationship's property.** On a fixed-length path,
+  `MATCH p = (a)-[:R]->(b) RETURN relationships(p)[0].w` answered null for every relationship, because the element was
+  read as the relationship's type name and the property looked up as a node's. 4.9.0 reads `relationships(p)[i].k`
+  with an integer index as the hop's `r.k`, so it answers what `r.k` answers in `RETURN`, `WITH`, `WHERE`, `ORDER BY`
+  and expressions, typed and untyped. A negative index counts from the end. A variable-length path, a non-literal
+  index, a path carried through `WITH`, and `last(relationships(p)).k` are unchanged and stay in Known issues.
 - **`SET n.p = null` removes the property.** A `SET` of a node property to a null literal or a null parameter
   (`SET n.p = null`, `SET n.p = $v` with `v = None`, the same inside a `FOREACH`) bound the null into the write and
   left a row holding SQL NULL: `keys(n)` still listed `p`, `properties(n)` answered `p: ''` and the

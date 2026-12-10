@@ -485,7 +485,8 @@ it is written again.
   - every relationship writer, for a list or map holding NaN or an infinity:
     `create_edge("a", "R", "b", qualifiers={"l": [1.0, float("nan")]})` raises `ValueError` ("NaN and infinities are
     refused inside a list or map"), and a Cypher write of such a list to a relationship raises `GraphWriteError`;
-  - `MERGE ... ON CREATE SET n.p = $l` and `ON MATCH SET n.p = $l` with such a list;
+  - `MERGE ... ON CREATE SET n.p = $l` and `ON MATCH SET n.p = $l` with such a list: `GraphWriteError` ("a node
+    property holds NaN or an infinity inside a list or map, which JSON cannot store: nothing written");
   - a node `SET` that reads such a list from another node or relationship (`SET m.p = n.l`): SQLCODE -149;
   - `SET n += $m` and `SET n = $m`, on a node or a relationship, when a value of `m` is a nested list
     (`{k: [[1], [2]]}`): `TypeError` (`InvalidPropertyType`: "must be a scalar or a list of scalars, not a map or a
