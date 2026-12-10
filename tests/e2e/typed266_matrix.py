@@ -19,7 +19,9 @@ Outcomes of one cell, each its own exception so a strict xfail can name exactly 
 from __future__ import annotations
 
 import json
+import math
 import os
+import re
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -486,7 +488,9 @@ class Reader:
     #: fn(world, writer, graph, ids) -> {id: answer | ABSENT | ReadFailed}
     fn: Callable
     graphs: Tuple[Optional[str], ...] = GRAPHS
-    expect: str = "value"  # "value" (the case's answer) | "collect" ([answer], or [] for null)
+    #: "value" (the case's answer) | "collect" ([answer], or [] for null) | "export" (the answer, wrapped when the
+    #: stored form carries a marker: export_marked)
+    expect: str = "value"
     needs_label: bool = False
 
 
@@ -827,7 +831,7 @@ NODE_READERS: Tuple[Reader, ...] = (
     Reader("rest", "node", "REST POST /api/cypher, RETURN n.p", _rest("node")),
     Reader("bolt", "node", "Bolt, RETURN n.p", _bolt("node")),
     Reader("export_ndjson", "node", "export_graph_ndjson (default graph only)", _export_reader("node"),
-           graphs=DEFAULT_ONLY),
+           graphs=DEFAULT_ONLY, expect="export"),
 )
 
 
@@ -862,7 +866,7 @@ EDGE_READERS: Tuple[Reader, ...] = (
     Reader("rest", "edge", "REST POST /api/cypher, RETURN r.p", _rest("edge")),
     Reader("bolt", "edge", "Bolt, RETURN r.p", _bolt("edge")),
     Reader("export_ndjson", "edge", "export_graph_ndjson (default graph only)", _export_reader("edge"),
-           graphs=DEFAULT_ONLY),
+           graphs=DEFAULT_ONLY, expect="export"),
 )
 READERS = {"node": NODE_READERS, "edge": EDGE_READERS}
 
@@ -902,6 +906,61 @@ def cell_id(store, writer_id, graph, case_id, reader_id) -> str:
     return f"{store}-{writer_id}-{reader_id}-{case_id}-{'named' if graph else 'default'}"
 
 
+#: data-model.md: a relationship string that spells a number reads as one in 4.8.0 ("0.95", "1"; not ".95", "1e20")
+_SPELLS_NUMBER = re.compile(r"^-?(0|[1-9][0-9]*)(\.[0-9]+)?$")
+#: contracts/python-api.md: JSON has no NaN or infinity, so a wrapper holds them as these strings
+_WIRE_FLOATS = {"NaN": math.nan, "Infinity": math.inf, "-Infinity": -math.inf}
+
+
+def _spells_list_or_map(text: str) -> bool:
+    if (text[:1], text[-1:]) not in (("[", "]"), ("{", "}")):
+        return False
+    try:
+        json.loads(text)
+    except ValueError:
+        return False
+    return True
+
+
+def _holds_nonfinite(v: Any) -> bool:
+    if isinstance(v, float):
+        return not math.isfinite(v)
+    items = v.values() if isinstance(v, dict) else v if isinstance(v, list) else ()
+    return any(_holds_nonfinite(x) for x in items)
+
+
+def export_marked(store: str, value: Any) -> bool:
+    """Whether a typed writer stores ``value`` with a type marker, so export_graph_ndjson wraps it: data-model.md's
+    marker table, restated from its words. A string 4.8.0 would read as another kind (node and relationship: ``true``,
+    ``false``, ``$Char(0)``, text that parses as a JSON list or map, text starting with ``$Char(1)``; a relationship
+    string that spells a number too); NaN and the infinities; a node list or map holding one."""
+    if isinstance(value, float):
+        return not math.isfinite(value)
+    if isinstance(value, (list, dict)):
+        return store == "node" and _holds_nonfinite(value)
+    if not isinstance(value, str):
+        return False
+    if value in ("true", "false", "\x00") or value.startswith("\x01") or _spells_list_or_map(value):
+        return True
+    return store == "edge" and bool(_SPELLS_NUMBER.match(value))
+
+
+def _unwrap_export(answer: Any, oracle: Oracle, store: str, where: str) -> Any:
+    """The value an export line holds for the case: the wrapper's value when the case is marked, else the answer."""
+    if not export_marked(store, oracle.value):
+        if isinstance(answer, dict) and set(answer) == {"$ivg_type", "value"}:
+            raise TypeMismatch(f"{where}: wrapped {answer!r}, 4.8.0's bytes say the kind")
+        return answer
+    if not (isinstance(answer, dict) and set(answer) == {"$ivg_type", "value"}):
+        raise TypeMismatch(f"{where}: {answer!r} is no wrapper, the stored form carries a marker")
+    if answer["$ivg_type"] != oracle.kind:
+        raise TypeMismatch(f"{where}: wrapped as {answer['$ivg_type']}, openCypher answers {oracle.kind}")
+    v = answer["value"]
+    if oracle.kind == "float" and isinstance(v, str) and v in _WIRE_FLOATS:
+        return _WIRE_FLOATS[v]
+    return v
+
+
 def judge(answer: Any, oracle: Oracle, reader: Reader, where: str) -> None:
     """Raise the cell's outcome: nothing when the answer is openCypher's."""
     if answer is NO_ROW:
@@ -932,6 +991,8 @@ def judge(answer: Any, oracle: Oracle, reader: Reader, where: str) -> None:
         if answer is not None:
             raise TypeMismatch(f"{where}: holds {answer!r} for a null, openCypher stores no property")
         return
+    if reader.expect == "export":
+        answer = _unwrap_export(answer, oracle, reader.store, where)
     why = mismatch(answer, oracle)
     if why:
         raise TypeMismatch(f"{where}: {why}")
