@@ -816,6 +816,17 @@ tables`), as such a write fails anyway (the entry below).
   writes one node per element; filter with a `WHERE` on a `MATCH`, or filter the list before passing it.
 - **Check:** the error names SQLCODE -119 and the query has a `WITH` between the `UNWIND` and the `CREATE`.
 
+### A relationship `SET` from a key of a map a `WITH` carried writes null
+
+- **Symptom:** `UNWIND $rows AS row MATCH (a {id: row.id})-[r:R]->(b) WITH r, row SET r.q = row.t` stores null in
+  `r.q` (the key is removed), with no error. The same `SET` of a node (`WITH m, row SET m.q = row.t`) stores the key's
+  value.
+- **Cause:** a relationship's `SET` reads `row.t` as the stored property `t` of a node `row`, which `row` is not.
+- **Versions:** 4.8.0 and 4.9.0.
+- **Workaround:** set the relationship in the `UNWIND`'s own clauses, with no `WITH` between:
+  `UNWIND $rows AS row MATCH (a {id: row.id})-[r:R]->(b) SET r.q = row.t`.
+- **Check:** `RETURN r.q` answers null after the write.
+
 ### The first large `UNWIND $rows ... MERGE` statement of a run is slow
 
 - **Symptom:** the first 1,000-row `UNWIND $rows AS r MERGE (n:L {id: r.id}) SET ...` statement a process runs takes

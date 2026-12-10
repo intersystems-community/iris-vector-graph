@@ -16559,6 +16559,8 @@ def _node_typed_prop_sql(context, var):
         other_row = (getattr(context, "_set_other_rows", None) or {}).get(ref.variable)
         if other_row is not None:
             return _typed_node_prop_read(other_row[0], other_row[1], ref.property_name)
+        if _is_with_value(ref.variable, context):
+            return None  # a key of a map a WITH carried (`WITH m, row SET m.q = row.t`): its stage column holds it
         alias = context.variable_aliases.get(ref.variable)
         found = getattr(context, "_typed_set_captures", None)
         if not alias or found is None or getattr(context, "_set_target", None) is None or (
