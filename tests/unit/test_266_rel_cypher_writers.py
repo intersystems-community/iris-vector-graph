@@ -221,12 +221,15 @@ def test_a_copy_of_a_leaf_copies_its_stored_json_and_its_letter():
     assert _contiguous(binds, [json.dumps({"p": "=q"}), "p", "q"]), binds
 
 
-def test_an_expression_is_written_as_4_8_0_and_takes_the_letter_away():
-    """E14 `SET r.p = head([$v])`: IVGJSONSET decides the leaf from the expression's text, as 4.8.0 does; its letter
-    goes, so a letter of the old value does not type the new one."""
-    sql, binds = _one_update(_MATCH_R + "SET r.p = head([$v])", {"v": 1.5})
-    assert sql.count("CY_STAGE_QUAL_T(") == 1 and "IVGJSONSET" in sql
-    assert binds[0] == json.dumps({"p": ""}), binds
+@pytest.mark.parametrize("value, leaf, letter", [(1.5, 1.5, ""), ("0.95", "0.95", "S"), (math.nan, "NAN", "F"),
+                                                  (7, 7, ""), (None, None, "")])
+def test_head_of_a_known_list_is_written_as_the_known_element(value, leaf, letter):
+    """E14 `SET r.p = head([$v])`: the element is known before the query runs, so it is written with its kind and
+    letter as `SET r.p = $v` writes it (tests/unit/test_266_set_expression_sql.py has the values worked out per row)."""
+    sql, binds = _one_update(_MATCH_R + "SET r.p = head([$v])", {"v": value})
+    want_sql, want_binds = _one_update(_MATCH_R + "SET r.p = $v", {"v": value})
+    assert (sql, binds) == (want_sql, want_binds)
+    assert binds[0] == json.dumps({"p": letter}), binds
 
 
 def test_a_map_set_stages_every_key_it_writes():

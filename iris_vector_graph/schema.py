@@ -2645,6 +2645,33 @@ CREATE OR REPLACE FUNCTION Graph_KG.CY_QMERGE_T(g VARCHAR(256), s VARCHAR(256), 
             """
 CREATE OR REPLACE FUNCTION Graph_KG.CY_QCOPY_T(j VARCHAR(32000), lf VARCHAR(1000), src VARCHAR(32000), fl VARCHAR(1000)) RETURNS VARCHAR(32000) LANGUAGE OBJECTSCRIPT { New obj, so, t, nv, out, sep, it, k, v, a, done If (src = "") || (src = $Char(0)) { Set src = "{}" } Set so = ##class(%Library.DynamicObject).%FromJSON(src), t = so.%GetTypeOf(fl), nv = "" If (t = "unassigned") || (t = "null") { Set nv = "" } Else { Set nv = so.%Get(fl, , "json") } If (j = "") || (j = $Char(0)) { Set obj = ##class(%Library.DynamicObject).%New() } Else { Set obj = ##class(%Library.DynamicObject).%FromJSON(j) } Set out = "", sep = "", done = 0, it = obj.%GetIterator() While it.%GetNext(.k, .v) { If k = lf { Set done = 1 If $Length(nv) = 0 { Continue } } Set a = ##class(%Library.DynamicArray).%New() Do a.%Push(k) Set out = out _ sep _ $Extract(a.%ToJSON(), 2, *-1) _ ":" _ $Select(k = lf: nv, 1: obj.%Get(k, , "json")), sep = "," } If (done = 0) && ($Length(nv) > 0) { Set a = ##class(%Library.DynamicArray).%New() Do a.%Push(lf) Set out = out _ sep _ $Extract(a.%ToJSON(), 2, *-1) _ ":" _ nv } Quit "{" _ out _ "}" }
 """,
+            # A SET whose value is an expression over the row (spec 266): the value is worked out per row as typed
+            # text (CY_TYPED_ID's and CY_RPROP_T's marked text), and stored with its kind. CY_TMARK_X marks a native
+            # value of a kind the query fixes, CY_TARITH_X is openCypher's arithmetic over typed texts, CY_TLIST_X
+            # appends to a typed list; CY_PVAL_X and CY_PLETTER_X are what a node stores and its marker letter,
+            # CY_QSET_X the qualifiers with the leaf set and CY_QWRITES_X its letter for CY_QMERGE_T. Each answers
+            # from its arguments alone (Graph.KG.Cypher.TypedSet; Python twins in iris_vector_graph.typed_set).
+            """
+CREATE OR REPLACE FUNCTION Graph_KG.CY_TMARK_X(v VARCHAR(32000), kd VARCHAR(16)) RETURNS VARCHAR(32000) LANGUAGE OBJECTSCRIPT { Quit ##class(Graph.KG.Cypher.TypedSet).TMark(v, kd) }
+""",
+            """
+CREATE OR REPLACE FUNCTION Graph_KG.CY_TARITH_X(a VARCHAR(32000), op VARCHAR(4), b VARCHAR(32000)) RETURNS VARCHAR(32000) LANGUAGE OBJECTSCRIPT { Quit ##class(Graph.KG.Cypher.TypedSet).Arith(a, op, b) }
+""",
+            """
+CREATE OR REPLACE FUNCTION Graph_KG.CY_TLIST_X(l VARCHAR(32000), e VARCHAR(32000)) RETURNS VARCHAR(32000) LANGUAGE OBJECTSCRIPT { Quit ##class(Graph.KG.Cypher.TypedSet).ListAdd(l, e) }
+""",
+            """
+CREATE OR REPLACE FUNCTION Graph_KG.CY_PVAL_X(t VARCHAR(32000)) RETURNS VARCHAR(64000) LANGUAGE OBJECTSCRIPT { Quit ##class(Graph.KG.Cypher.TypedSet).PVal(t) }
+""",
+            """
+CREATE OR REPLACE FUNCTION Graph_KG.CY_PLETTER_X(t VARCHAR(32000)) RETURNS VARCHAR(1) LANGUAGE OBJECTSCRIPT { Quit ##class(Graph.KG.Cypher.TypedSet).PLetter(t) }
+""",
+            """
+CREATE OR REPLACE FUNCTION Graph_KG.CY_QSET_X(j VARCHAR(32000), lf VARCHAR(1000), t VARCHAR(32000)) RETURNS VARCHAR(32000) LANGUAGE OBJECTSCRIPT { Quit ##class(Graph.KG.Cypher.TypedSet).QSet(j, lf, t) }
+""",
+            """
+CREATE OR REPLACE FUNCTION Graph_KG.CY_QWRITES_X(lf VARCHAR(1000), t VARCHAR(32000)) RETURNS VARCHAR(4000) LANGUAGE OBJECTSCRIPT { Quit ##class(Graph.KG.Cypher.TypedSet).QWrites(lf, t) }
+""",
             # The JSON text of leaf lf of JSON object j, null for none: a path's relationship object on a typed
             # translation (a typed walk's, CY_VLP_PATHS_T, or a fixed path's, CY_RPROPS_MAP_T) holds each leaf with
             # its kind already, so a list of a leaf lists it as it is.

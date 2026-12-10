@@ -354,8 +354,10 @@ def _fresh_setup(monkeypatch, grants_per_object=0):
 #: 604 with spec 266 US4's Graph.KG.TypedLedger and Graph.KG.TypedLedgerRedact (four calls each), its as-of readers
 #: CY_TYPED_AT and CY_RPROP_AT (one CREATE OR REPLACE each) and Graph.KG.TypedLedgerGenesis (four calls).
 #: 608 with spec 266 US5's Graph.KG.TypedAdmin (status, verify and the marker repair; four calls, setup asks it
-#: nothing).
-FRESH_SETUP_ROUND_TRIPS = 608
+#: nothing). 619 with spec 266's SET from an expression: the class Graph.KG.Cypher.TypedSet (four calls) and its
+#: seven functions CY_TMARK_X, CY_TARITH_X, CY_TLIST_X, CY_PVAL_X, CY_PLETTER_X, CY_QSET_X, CY_QWRITES_X (one
+#: CREATE OR REPLACE each).
+FRESH_SETUP_ROUND_TRIPS = 619
 
 
 def test_a_fresh_setup_makes_a_fixed_number_of_round_trips(monkeypatch):

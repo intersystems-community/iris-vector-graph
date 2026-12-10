@@ -190,6 +190,21 @@ def n17c(ctx, g, nid, v):
     ctx.cy(g, "MATCH (n:T266 {id: $id}) SET n = {id: $id, p: $v}", {"id": nid, "v": v})
 
 
+def n17x(ctx, g, nid, v):  # a value known only when the statement runs: the row's missing key, then $v
+    ctx.cy(g, "CREATE (:T266 {id: $id})", {"id": nid})
+    ctx.cy(g, "MATCH (n:T266 {id: $id}) SET n.p = coalesce(n.nokey, $v)", {"id": nid, "v": v})
+
+
+def n17m(ctx, g, nid, v):  # copied from another node of the row; the source (not a T266 node) holds $v
+    ctx.cy(g, "CREATE (:T266 {id: $id}), (:T266X {id: $src, p: $v})", {"id": nid, "src": nid + "_src", "v": v})
+    ctx.cy(g, "MATCH (n:T266 {id: $id}), (m:T266X {id: $src}) SET n.p = m.p", {"id": nid, "src": nid + "_src"})
+
+
+def n17r(ctx, g, nid, v):  # copied from a relationship of the row, whose q holds $v
+    ctx.cy(g, "CREATE (:T266 {id: $id})-[:T266X {q: $v}]->(:T266X {id: $o})", {"id": nid, "o": nid + "_o", "v": v})
+    ctx.cy(g, "MATCH (n:T266 {id: $id})-[r:T266X]->() SET n.p = r.q", {"id": nid})
+
+
 def n18a(ctx, g, nid, v):
     ctx.cy(g, "MERGE (n:T266 {id: $id}) ON CREATE SET n.p = $v", {"id": nid, "v": v})
 
@@ -309,10 +324,20 @@ def e14(ctx, g, a, b, v):
     ctx.cy(g, _MATCH_R + "SET r.p = head([$v])", {"a": a, "b": b, "v": v})
 
 
+def e14r(ctx, g, a, b, v):  # a value known only when the statement runs: the row's missing key, then $v
+    _cy_rel(ctx, g, a, b)
+    ctx.cy(g, _MATCH_R + "SET r.p = coalesce(r.nokey, $v)", {"a": a, "b": b, "v": v})
+
+
 def e15(ctx, g, a, b, v):
     _nodes(ctx, g, a, b)
     _edge(ctx, g, a, b, qualifiers={"q": v})
     ctx.cy(g, _MATCH_R + "SET r.p = r.q", {"a": a, "b": b})
+
+
+def e15n(ctx, g, a, b, v):  # copied from a node of the row, whose q holds $v
+    ctx.cy(g, "CREATE (:T266 {id: $a, q: $v})-[:T266R]->(:T266 {id: $b})", {"a": a, "b": b, "v": v})
+    ctx.cy(g, "MATCH (x:T266 {id: $a})-[r:T266R]->(:T266 {id: $b}) SET r.p = x.q", {"a": a, "b": b})
 
 
 def e16a(ctx, g, a, b, v):
@@ -378,6 +403,9 @@ WRITERS: Tuple[Writer, ...] = (
     Writer("N17a", "node", "Cypher SET n.p", n17a),
     Writer("N17b", "node", "Cypher SET n += map", n17b),
     Writer("N17c", "node", "Cypher SET n = map", n17c),
+    Writer("N17x", "node", "Cypher SET n.p = expression over the row", n17x),
+    Writer("N17m", "node", "Cypher SET n.p = m.p (another node)", n17m),
+    Writer("N17r", "node", "Cypher SET n.p = r.q (a relationship)", n17r),
     Writer("N18a", "node", "Cypher MERGE ON CREATE SET", n18a),
     Writer("N18b", "node", "Cypher MERGE ON MATCH SET", n18b),
     Writer("N19", "node", "Cypher FOREACH SET", n19),
@@ -398,7 +426,9 @@ WRITERS: Tuple[Writer, ...] = (
     Writer("E11", "edge", "Cypher CREATE from a stage column", e11),
     Writer("E13", "edge", "Cypher SET r.p = $param", e13),
     Writer("E14", "edge", "Cypher SET r.p = expression", e14),
+    Writer("E14r", "edge", "Cypher SET r.p = expression over the row", e14r),
     Writer("E15", "edge", "Cypher SET r.p = r.q", e15),
+    Writer("E15n", "edge", "Cypher SET r.p = n.q (a node)", e15n),
     Writer("E16a", "edge", "Cypher SET r = map", e16a),
     Writer("E16b", "edge", "Cypher SET r += map", e16b),
     Writer("E17a", "edge", "Cypher MERGE ON CREATE SET r.p", e17a),
