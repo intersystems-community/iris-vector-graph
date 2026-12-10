@@ -100,7 +100,7 @@ ClassMethod Cmp(pA As %String, pTA As %String, pB As %String, pTB As %String, pO
 /// (Exec.TKey) reads: Graph_KG.CY_SORT_KEY's ranks and value encodings. Text starting $Char(1) is marked, whatever
 /// pK: $Char(1), a letter (S B I F L M Z, or a row reader's J N D) and the text, where an S of no text is the empty
 /// string. A marker letter as pK marks text pV with it (a node row's val with its CY_PKIND_T); "v" reads a stored
-/// value by its bytes, as Cmp's tag "v" does (string text that spells a number, or 'NaN', is a string); any other pK
+/// value by its bytes, as Cmp's tag "v" does (string text that spells a number, at any magnitude, or 'NaN', is a string); any other pK
 /// reads pV as CY_SORT_KEY does (a computed value). "" is null. A float's nan, inf and -inf (FloatText) are NaN and
 /// the infinities. "d" is the DISTINCT key (Graph_KG.CY_SORT_T(x, 'd'), Exec.DistinctKey): "v"'s key, equal for two
 /// values exactly when DISTINCT keeps them as one row, so text read as a time or datetime also keeps its spelling.
@@ -141,7 +141,7 @@ ClassMethod SortKey(pV As %String, pK As %String) As %String
 	Quit:pK="I" ##class(Graph.KG.Cypher.SortKey).Key(pV, "number")
 	// DISTINCT reads a float's text as its $DOUBLE, which a written float's bytes hold (SortKey.Key spells the two apart)
 	Quit:pK="F" ##class(Graph.KG.Cypher.SortKey).Key($Select(tD || ($ZConvert(pV, "L") [ "n"): $Double(pV), 1: pV), "number")
-	Quit:(pK="v")&&($ListBuild(pV) = $ListBuild(pV _ ""))&&($IsValidNum(pV)||(pV="NaN")) "l"_pV
+	Quit:(pK="v")&&($ListBuild(pV) = $ListBuild(pV _ ""))&&($IsValidNum(pV)||(pV="NaN")||(pV?.1(1"-",1"+")1(1.N.1(1".".N),1"."1.N).1(1(1"E",1"e").1(1"+",1"-")1.N))) "l"_pV
 	Set tKey = ##class(Graph.KG.Cypher.SortKey).Key(pV, "x")
 	// DISTINCT: a time or datetime keys by its instant, and two spellings of one instant are two rows
 	Quit:tD&&("fgij"[$Extract(tKey)) tKey_$Char(1)_pV

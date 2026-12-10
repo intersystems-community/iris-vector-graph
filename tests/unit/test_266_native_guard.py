@@ -83,13 +83,17 @@ def test_the_case_spelling_is_built_from_the_twins_table():
 
 
 #: Graph.KG.Cypher.TypedCmp.SortKey's rule for an unmarked stored value (tag "v"), which the executor's typed OrderKey
-#: and EmitGroups spell inline (one call per key, as the untyped key costs): change both
-TYPED_V_RULE = 'Quit:(pK="v")&&($ListBuild(pV) = $ListBuild(pV _ ""))&&($IsValidNum(pV)||(pV="NaN")) "l"_pV'
+#: and EmitGroups spell inline (one call per key, as the untyped key costs): change both. Text spelling a number is a
+#: string at any magnitude: $IsValidNum is 0 past IRIS's range (a 259-digit text), so typed_kinds.NUM_TEXT_OS's pattern
+#: says it too (it keyed as a local time, "j", and sorted before every string)
+TYPED_V_RULE = ('Quit:(pK="v")&&($ListBuild(pV) = $ListBuild(pV _ ""))&&($IsValidNum(pV)||(pV="NaN")||'
+                + typed_kinds.NUM_TEXT_OS.format(v="pV") + ') "l"_pV')
 
 
 def _typed_key(var: str) -> str:
     return (f'$Select({var} = "": "z", $Extract({var}) = "[": ##class(Graph.KG.Cypher.TypedCmp).SortKey({var}, "v"), '
-            f'($ListBuild({var}) = $ListBuild({var} _ "")) && ($IsValidNum({var}) || ({var} = "NaN")): "l" _ {var}, '
+            f'($ListBuild({var}) = $ListBuild({var} _ "")) && ($IsValidNum({var}) || ({var} = "NaN") || '
+            + typed_kinds.NUM_TEXT_OS.format(v=var) + f'): "l" _ {var}, '
             f'1: ##class(Graph.KG.Cypher.SortKey).Key({var}, "x"))')
 
 
@@ -231,3 +235,10 @@ def test_a_typed_groups_sort_key_reads_a_found_empty_string_as_the_empty_string(
     assert "Set tKV = ..KeyFound(.pQ, tKeyJSON, tI, .tKeys, .tF)" in emit
     set_at = emit.index('Set:$Get(pQ("typed"))&&tF&&(tKV="") tKV = $Char(0)')
     assert set_at < emit.index("Set tSub(tJ) = $Select($Extract(tKV) = $Char(1)")
+
+
+def test_number_text_is_an_iris_pattern_of_a_number_at_any_length():
+    """NUM_TEXT_OS: an optional sign, digits with an optional fraction (or a fraction alone), an optional exponent; no
+    space, no other character. Its answers on IRIS are tests/e2e/test_266_group_fast_path_e2e's ORDER BY cases."""
+    assert typed_kinds.NUM_TEXT_OS.format(v="x") == ('(x?.1(1"-",1"+")1(1.N.1(1".".N),1"."1.N)'
+                                                     '.1(1(1"E",1"e").1(1"+",1"-")1.N))')
