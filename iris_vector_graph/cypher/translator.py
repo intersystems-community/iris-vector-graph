@@ -17829,15 +17829,24 @@ def _subquery_untyped_columns(child_ctx) -> set:
     """The columns of a subquery's RETURN that read through CY_TYPED (a stored value, or a `+` over values only the row
     types), with the wrapper taken off: the outer query reads the column as it reads a WITH column of a stored value, so
     the type mark must not be in the column itself (4.8.0: a `+` answered '\\x01N5')."""
-    wrapped = f"{_fn('CY_TYPED')}("
+    wrapped, row_read, row_id = f"{_fn('CY_TYPED')}(", f"{_fn('CY_TYPED_ID')}(", ".%ID)"
     names = set()
     for i, item in enumerate(child_ctx.select_items):
-        m = _SELECT_ALIAS_RE.search(str(item))
-        if m and m.group(2) in child_ctx.typed_value_aliases and str(item).startswith(wrapped):
-            body = str(item)[len(wrapped) : m.start()]
+        text = str(item)
+        m = _SELECT_ALIAS_RE.search(text)
+        if not (m and m.group(2) in child_ctx.typed_value_aliases):
+            continue
+        alias, expr = m.group(2), text[: m.start()]
+        if expr.startswith(wrapped):
+            body = expr[len(wrapped) :]
             if body.endswith(")"):
-                child_ctx.select_items[i] = f"{body[:-1]} AS {m.group(2)}"
-                names.add(m.group(2))
+                child_ctx.select_items[i] = f"{body[:-1]} AS {alias}"
+                names.add(alias)
+        elif expr.startswith(row_read) and expr.endswith(row_id):
+            # a typed translation's row read (CY_TYPED_ID(pN.%ID), spec 266): the row's value, as 4.8.0's column holds it
+            row = expr[len(row_read) : -len(row_id)]
+            child_ctx.select_items[i] = f"%EXACT({row}.val) AS {alias}"
+            names.add(alias)
     return names
 
 
