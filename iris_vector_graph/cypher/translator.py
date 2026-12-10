@@ -21608,6 +21608,7 @@ def _boolean_expr_logical(op, expr, context):
         combined = "(" + " AND ".join(non_trivial) + ")"
         if has_null:
             return _tri_where_predicate(f"CASE WHEN NOT ({combined}) THEN 0 ELSE NULL END", context)
+        _register_de_morgan(context, combined, non_trivial, "OR")
         return combined
     if op == ast.BooleanOperator.OR:
         # Type validation: OR requires boolean operands
@@ -21674,6 +21675,7 @@ def _boolean_expr_logical(op, expr, context):
             combined_or = "(" + " OR ".join(non_trivial_or) + ")"
             if has_null_or:
                 return _tri_where_predicate(f"CASE WHEN ({combined_or}) THEN 1 ELSE NULL END", context)
+            _register_de_morgan(context, combined_or, non_trivial_or, "AND")
             return combined_or
         finally:
             context._null_guarded_props = _prev_null_guarded
@@ -21752,7 +21754,7 @@ def _boolean_expr_logical(op, expr, context):
         if operand_sql == "NULL":
             return "NULL"
         operand_sql = _coerce_varchar_boolean_if_needed(operand, operand_sql, context)
-        return f"NOT ({operand_sql})"
+        return _negation_of(operand_sql, context) or f"NOT ({operand_sql})"
     return None
 
 
@@ -25014,7 +25016,44 @@ def _jcmp_cond(context, ls, rs, sym: str, fn: str = "CY_JCMP", prefilter: Option
     if not hasattr(context, "tri_valued_predicates"):
         context.tri_valued_predicates = {}
     context.tri_valued_predicates[cond] = f"CASE WHEN {cmp} IS NULL THEN NULL WHEN {holds} THEN 1 ELSE 0 END"
+    if fn == "CY_JCMP_T":
+        # its negation answers 0, so a null stays null (IRIS takes `NOT (f(...) = 1)` over a null f as true); a row the
+        # prefilter leaves out is one the comparison is false for
+        neg = f"(NOT ({prefilter}) OR {cmp} = 0)" if prefilter else f"({cmp} = 0)"
+        _register_negation(context, cond, neg)
+        context.tri_valued_predicates[neg] = f"CASE WHEN {cmp} IS NULL THEN NULL WHEN {neg} THEN 1 ELSE 0 END"
     return cond
+
+
+def _register_negation(context, cond: str, neg: str) -> None:
+    """Record `neg` as the three-valued negation of WHERE predicate `cond`, and `cond` as `neg`'s (spec 266 R5)."""
+    if not hasattr(context, "typed_negations"):
+        context.typed_negations = {}
+    context.typed_negations[cond] = neg
+    context.typed_negations[neg] = cond
+
+
+def _negation_of(cond: str, context) -> Optional[str]:
+    """The three-valued negation `_register_negation` recorded for `cond`, or None (then `NOT (cond)` is right)."""
+    return getattr(context, "typed_negations", {}).get(cond)
+
+
+def _register_de_morgan(context, combined: str, parts, joiner: str) -> None:
+    """For `combined`, the AND or OR of `parts`, record De Morgan's negation (the `joiner` of each part's negation)
+    when a part has a recorded negation, so `NOT (a AND b)` over a typed comparison keeps a null null. A part with a
+    typed comparison and no recorded negation leaves `combined` with none."""
+    negs = getattr(context, "typed_negations", None)
+    if not negs or not any(p in negs for p in parts):
+        return
+    out = []
+    for p in parts:
+        n = negs.get(p)
+        if n is None:
+            if "CY_JCMP_T(" in p:
+                return
+            n = f"NOT ({p})"
+        out.append(n)
+    _register_negation(context, combined, "(" + f" {joiner} ".join(out) + ")")
 
 
 def _typed_node_kind(pa: str) -> str:
@@ -34360,7 +34399,8 @@ def _expr_boolean(expr, context, segment):
         context.select_params.extend(new_wp)
     # Duplicate all newly-added select_params (cond appears twice in the CASE expression).
     context.select_params.extend(context.select_params[_sp0:])
-    return f"CASE WHEN ({cond}) THEN 1 WHEN NOT ({cond}) THEN 0 ELSE NULL END"
+    neg = _negation_of(cond, context) or f"NOT ({cond})"
+    return f"CASE WHEN ({cond}) THEN 1 WHEN {neg} THEN 0 ELSE NULL END"
 
 
 _QUOTED_TEXT = re.compile(r"'(?:[^']|'')*'|\"[^\"]*\"")
