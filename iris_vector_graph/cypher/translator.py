@@ -795,6 +795,22 @@ def _rel_literal_props(rel, context, skip=(), native=False) -> Optional[dict]:
     return out
 
 
+def _json_text_or_refuse(value) -> str:
+    """The JSON text of a list or map property value; GraphWriteError, before anything is written, for a NaN or an
+    infinity inside it, which JSON cannot spell (`json.dumps` wrote the invalid `NaN`, read back as a string)."""
+    from iris_vector_graph.errors import GraphWriteError
+
+    try:
+        return json.dumps(value, allow_nan=False)
+    except ValueError:
+        raise GraphWriteError(
+            "execute_cypher",
+            ValueError("a node property holds NaN or an infinity inside a list or map, which JSON cannot store: "
+                       "nothing written"),
+            plain=True,
+        ) from None
+
+
 def _typed_qualifiers(props: dict) -> Tuple[str, Optional[str]]:
     """A typed write's qualifiers for properties `props` (spec 266, `typed_kinds.rel_write`): the JSON text of the
     native leaves, and the row marker's overrides as CY_SET_QUAL_T takes them (None when no leaf needs one).
@@ -8486,6 +8502,66 @@ def _pick_literal_list_element(cypher_query, params=None):
     return _map_ast(cypher_query, leaf)
 
 
+def _path_hops_as_relationships(cypher_query):
+    """The query with each `relationships(p)[i].k` of a fixed-length path `p` that its own query part binds, `i` an
+    integer literal, read as the hop's `r.k` (the hop's relationship variable; an anonymous hop is named `__hop_p_i`).
+    `relationships(p)` lists the hops' types only, so an element's property read a node row keyed by the type name and
+    answered null (KNOWN_ISSUES); read as `r.k` it is the relationship's property, through every reader `r.k` takes.
+    The tree is cached: it is copied. A query with no fixed-length named path is returned as it is."""
+    parts = getattr(cypher_query, "query_parts", None) or []
+    ret, order, new_parts = cypher_query.return_clause, cypher_query.order_by_clause, []
+    for k, part in enumerate(parts):
+        paths = {np_.variable: np_.pattern for c in part.clauses if isinstance(c, ast.MatchClause)
+                 for np_ in c.named_paths
+                 if np_.pattern.relationships and all(r.variable_length is None for r in np_.pattern.relationships)}
+        if not paths:
+            new_parts.append(part)
+            continue
+        named = {}  # (path, hop) -> the name an anonymous hop takes
+
+        def leaf(n):
+            if type(n) is not ast.PropertyAccessExpression or type(n.expression) is not ast.SubscriptExpression:
+                return None
+            fn, index = n.expression.expression, n.expression.index
+            if not (type(fn) is ast.FunctionCall and fn.function_name.lower() == "relationships"
+                    and len(fn.arguments) == 1 and type(fn.arguments[0]) is ast.Variable
+                    and fn.arguments[0].name in paths and type(index) is ast.Literal and type(index.value) is int):
+                return None
+            path = fn.arguments[0].name
+            rels = paths[path].relationships
+            i = index.value + (len(rels) if index.value < 0 else 0)
+            if not 0 <= i < len(rels):
+                return None
+            var = rels[i].variable or named.setdefault((path, i), f"__hop_{path}_{i}")
+            return ast.PropertyReference(var, n.property_name)
+
+        clauses = [_map_ast(c, leaf) if isinstance(c, ast.WhereClause) else c for c in part.clauses]
+        with_clause = _map_ast(part.with_clause, leaf)
+        if k == len(parts) - 1 and with_clause is None:
+            ret, order = _map_ast(ret, leaf), _map_ast(order, leaf)
+        renamed = {}
+        for (path, i), var in named.items():
+            pat = renamed.get(path, paths[path])
+            rels = list(pat.relationships)
+            rels[i] = dataclasses.replace(rels[i], variable=var)
+            renamed[path] = dataclasses.replace(pat, relationships=rels)
+        if renamed:
+            olds = {id(paths[p]): pat for p, pat in renamed.items()}
+            for j, c in enumerate(clauses):
+                if isinstance(c, ast.MatchClause):
+                    clauses[j] = dataclasses.replace(
+                        c, patterns=[olds.get(id(pt), pt) for pt in c.patterns],
+                        named_paths=[dataclasses.replace(np_, pattern=olds[id(np_.pattern)])
+                                     if id(np_.pattern) in olds else np_ for np_ in c.named_paths])
+        changed = with_clause is not part.with_clause or any(a is not b for a, b in zip(clauses, part.clauses))
+        new_parts.append(dataclasses.replace(part, clauses=clauses, with_clause=with_clause) if changed else part)
+    unchanged = (ret is cypher_query.return_clause and order is cypher_query.order_by_clause
+                 and all(a is b for a, b in zip(new_parts, parts)))
+    if unchanged:
+        return cypher_query
+    return dataclasses.replace(cypher_query, query_parts=new_parts, return_clause=ret, order_by_clause=order)
+
+
 def _bind_dynamic_names(cypher_query, params):
     """The query with each dynamic label (`n:$(expr)`, in a pattern, SET or REMOVE) written as the label names its
     expression holds and each `n[expr]` target of a SET or REMOVE as the property `n.<key>` (4.8.0); `cypher_query`
@@ -8917,6 +8993,7 @@ def _translate_to_sql(cypher_query, params, engine, procedures) -> SQLQuery:
     cypher_query = _lower_scoped_calls(cypher_query)
     cypher_query = yield_where_as_with(cypher_query)
     cypher_query = _lower_with_star_items(cypher_query)
+    cypher_query = _path_hops_as_relationships(cypher_query)
     cypher_query, params = _isolate_colliding_parameters(cypher_query, params)
     graph_context = getattr(cypher_query, "graph_context", None)
     _check_deleted_entity_access(cypher_query)
@@ -14222,8 +14299,13 @@ def translate_merge_clause(merge, context, metadata):
                         _kvsql = ("?", [context.input_params[_kv.name]])
                     elif not isinstance(_kv, ast.Literal):
                         _kvsql = _merge_action_value_sql(_kv, context, _pre_lens, var) or _kvsql
-                    if isinstance(_kvsql[1][0] if _kvsql[1] else None, bool):
-                        _kvsql = ("?", [prop_text(_kvsql[1][0])])
+                    _kvbound = _kvsql[1][0] if _kvsql[1] else None
+                    if isinstance(_kvbound, bool):
+                        _kvsql = ("?", [prop_text(_kvbound)])
+                    elif isinstance(_kvbound, (list, dict)):
+                        # a list or map parameter is bound as its JSON text, as SET binds it (the driver binds no list);
+                        # a NaN or an infinity inside it is refused, as a relationship write refuses it
+                        _kvsql = ("?", [_json_text_or_refuse(_kvbound)])
                     if _merge_keyed_action(context, _keyed_ids[0 if is_create else 1], item, _kvsql):
                         continue
                 if isinstance(item, ast.SetItem) and isinstance(
