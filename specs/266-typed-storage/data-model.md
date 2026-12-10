@@ -38,6 +38,14 @@ A writer stores each kind in a form whose bytes already say it, so markers stay 
 - a node float the ledger applies (`Graph.KG.TypedLedgerApply`) is its FloatText, Python's `repr` (`0.5`, `-0.0`,
   `1e+300`, `nan`, `inf`, `-inf`), with the marker `F`: the bytes 4.8.0's own ledger writes, so 4.8.0's `verify()`
   reads the stored text as its record's, on every driver, and 4.8.0 reads the value by its own rule (a string);
+- NaN or an infinity a Python writer stores on a node (`prop_values.prop_value`) is its text, `nan`, `inf` or `-inf`
+  (a stored `$DOUBLE` NaN fails every read of a list holding it), with the marker `F`, as a ledger-applied float: the
+  string `'inf'` has the same bytes and no marker (`typed_writes.node_mark`);
+- a node list or map holding NaN or an infinity is its JSON text as Python's `json` writes it (`[1.0, NaN]`), which is
+  no JSON, so 4.8.0's readers (`decode_json_list_map`, `CY_JSON_LISTMAP`) read it as the string it spells: it gets
+  the marker `L` or `M` (`typed_kinds.node_marker`), and a node reader answers `\x01J` before the text, which
+  `decode_typed_text` reads as the list or map holding the float. The string `'[1.0, NaN]'` has the same bytes and
+  the marker `S`, since Python's `json` reads that text as a list;
 - a node float in an as-of read's scratch rows (`asof_scratch`, spec 265) is stored the same way, its recorded
   FloatText with `vmark` `F`, whoever wrote it: the scratch column hands `CY_TYPED_AT` IRIS's text of a `$DOUBLE`,
   which spells `1e300` as 301 digits and `-0.0` as `0` (measured on driver 5.4.1). An as-of filter then compares the
@@ -49,13 +57,14 @@ A writer stores each kind in a form whose bytes already say it, so markers stay 
 - NaN and the infinities on relationships are the JSON strings `"NAN"`, `"INF"`, `"-INF"`, which 4.8.0 reads as those
   strings, so each gets the marker `F`.
 
-So a marker is left for a **string** that 4.8.0 would read as another kind, for a ledger-applied node float, and for a
-relationship NaN or infinity:
+So a marker is left for a **string** that 4.8.0 would read as another kind, for a ledger-applied node float, for a
+node NaN or infinity a Python writer stores, for a node list or map holding one (`L`, `M`), and for a relationship NaN
+or infinity:
 
-| Store        | Marker `S` (a string)                                                                                                                                                     | Marker `F` (a float)                                                |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| node         | `true`, `false`, `$Char(0)` (the one-character string), text that parses as a JSON list or map, text starting with `$Char(1)`                                             | a float the ledger applies, stored as its FloatText                 |
-| relationship | a JSON string whose text is any of the node cases or spells a number (KNOWN_ISSUES: 4.8.0 reads a `create_edge` string `'true'` or `'[1, 2]'` as the boolean or list too) | NaN, infinity and minus infinity, stored `"NAN"`, `"INF"`, `"-INF"` |
+| Store        | Marker `S` (a string)                                                                                                                                                     | Marker `F` (a float)                                                                                        |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| node         | `true`, `false`, `$Char(0)` (the one-character string), text that parses as a JSON list or map, text starting with `$Char(1)`                                             | a float the ledger applies, stored as its FloatText; NaN or an infinity a Python writer stores, as its text |
+| relationship | a JSON string whose text is any of the node cases or spells a number (KNOWN_ISSUES: 4.8.0 reads a `create_edge` string `'true'` or `'[1, 2]'` as the boolean or list too) | NaN, infinity and minus infinity, stored `"NAN"`, `"INF"`, `"-INF"`                                         |
 
 ## The read guard
 

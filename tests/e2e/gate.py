@@ -233,6 +233,9 @@ GROUPS: Dict[str, Group] = {
     "us266": Group("IVG_NS_IVG470TUS", "266US", "graph_kg"),
     # spec 266 US2: what each relationship writer stores, US2's scenarios and the row granularity of a marker
     "us2266": Group("IVG_NS_IVG470U2", "266U2", "graph_kg"),
+    # spec 266 FR-017 for the native executor (test_266_fr017_native_e2e): a namespace the 4.8.0 wheel builds and
+    # writes, which this checkout upgrades, writes marked values into and reads.
+    "nx266": Group("IVG_NS_IVG470TNX", "266NX", "name"),
     # spec 266 US4: the ledger's typed writes (its own namespace: the ledger is namespace-wide state), and the chain
     # the 4.7.2 and 4.8.0 wheels and 4.9.0 commit into a namespace the file makes anew
     "us4266": Group("IVG_NS_IVG470U4", "266U4", "graph_kg"),

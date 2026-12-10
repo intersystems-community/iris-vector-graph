@@ -521,22 +521,6 @@ def _aggregate(expr, names: List[str], rel_names: Sequence[str] = ()) -> Dict[st
     raise _Decline
 
 
-def reads_stored_values(plan: Dict[str, Any]) -> bool:
-    """Whether `plan` reads a stored node value: a property other than the node id (`__id`) returned, sorted on,
-    grouped by, compared (a WHERE, an inline map, a cross filter). The executor reads a value's stored bytes with no
-    marker, so a typed namespace (spec 266) answers such a plan on the SQL path; a key that is not a name (a whole
-    node grouped by) counts as a read."""
-    agg = plan.get("agg") or {}
-    keys = [r[1] if len(r) > 1 else None for r in plan.get("returns") or ()]
-    keys += [o[1] for o in plan.get("order") or ()]
-    keys += [k[1] if len(k) > 1 else None for k in agg.get("keys") or ()]
-    for c in plan.get("cross") or ():
-        keys += [c[1], c[4]]
-    for spec in plan.get("nodes") or ():
-        keys += [p[0] for p in spec.get("props") or ()] + [c[0] for c in spec.get("cmp") or ()]
-    return any(k != _ID_KEY for k in keys)
-
-
 def native_gate(engine) -> Optional[str]:
     """None when a native plan may run on this engine, else the reason it may not."""
     if not getattr(engine, "native_cypher", False):

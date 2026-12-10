@@ -8,9 +8,10 @@ tests hold them to the table; the integration tests hold the SQL and the ObjectS
 
 A value gets a marker only when 4.8.0's reading of its stored bytes answers another kind or value than was written.
 Bytes carry the kind where they can (a node float a writer stores directly is a `$DOUBLE`, a relationship float a JSON
-number spelled with a point or an exponent), so a node marker a direct writer sets is only ever a string's: a string
-whose text 4.8.0 reads as a boolean, a list, a map, or the empty string, or that begins with `$Char(1)`. A node float the
-ledger applies is its FloatText (`repr`: `0.5`, `-0.0`, `1e+300`, `nan`, `inf`) with marker "F", the bytes 4.8.0's
+number spelled with a point or an exponent), so a node marker a direct writer sets is a string's (a string whose
+text 4.8.0 reads as a boolean, a list, a map, or the empty string, or that begins with `$Char(1)`), a list's or a
+map's holding NaN or an infinity (`L`, `M`: its text `[1.0, NaN]` is no JSON), or a non-finite float's (`F`,
+typed_writes.node_mark). A node float the ledger applies is its FloatText (`repr`: `0.5`, `-0.0`, `1e+300`, `nan`, `inf`) with marker "F", the bytes 4.8.0's
 ledger writes, so the guard also lets text of that shape through (`node_float_text`). On a relationship, a string with any of those texts or one
 that spells a number (`0.95`, `1`; not `.95` or `1e20`) is marked "S", and a float NaN or infinity, stored as the JSON
 string `"NAN"`, `"INF"` or `"-INF"` (which 4.8.0 reads as that string; t266-store's live check of v4.8.0), is marked
@@ -52,6 +53,11 @@ REL_FLOAT_WORDS = {"NAN": math.nan, "INF": math.inf, "-INF": -math.inf}
 
 #: A key the relationship guard can spell inside JSON text without escaping.
 _PLAIN_KEY = re.compile(r"^[A-Za-z0-9_]+$")
+
+
+def _no_json_constant(name: str):
+    """NaN, Infinity and -Infinity, which Python's json reads and JSON (IRIS's %FromJSON, 4.8.0's readers) does not."""
+    raise ValueError(name)
 
 
 def _json_list_map(text: str) -> Optional[Any]:
@@ -119,7 +125,18 @@ def node_reading_480(stored: Any) -> Tuple[str, Any]:
 
 
 def node_marker(kind: str, value: Any) -> Optional[str]:
-    """The marker letter a node value is stored with, or None when its bytes read back as it is."""
+    """The marker letter a node value is stored with, or None when its bytes read back as it is. A list or map holding
+    NaN or an infinity is stored as text that is no JSON (`[1.0, NaN]`), which 4.8.0's readers answer as that string:
+    it is marked L or M."""
+    if kind in ("list", "map"):
+        text = node_stored(kind, value)
+        if "NaN" not in text and "Infinity" not in text:  # the write budget: no parse for a list without either word
+            return None
+        try:
+            json.loads(text, parse_constant=_no_json_constant)
+        except ValueError:
+            return KIND_LETTERS[kind]
+        return None
     if kind != "string":
         return None
     if value.startswith("\x01"):
@@ -141,6 +158,58 @@ def node_float_guard_os(var: str) -> str:
     return (f'((({var} = "nan") || ({var} = "inf") || ({var} = "-inf") || '
             f'(($Find("0123456789", $Extract({var}, 1 + ($Extract({var}) = "-"))) > 1) && '
             f'($Find({var}, ".") + $Find({var}, "e")))) && ($ASCII($ListBuild({var}), 2) < 3))')
+
+
+#: node_guard as a table on the first character of the text, for the native executor's $Case spelling
+#: (`node_guard_case_os`): (first character, condition), where the condition is "all" (admitted), ("is", text) (the
+#: text itself), "minus" (-inf, or FloatText after a -) or "digit" (FloatText starting with a digit, every other first
+#: character). The float conditions hold only for string text, as `node_float_guard_os`'s last part says.
+NODE_GUARD_FIRST = (("", "all"), ("[", "all"), ("{", "all"), ("\x01", "all"), ("\x00", ("is", "\x00")),
+                    ("t", ("is", "true")), ("f", ("is", "false")), ("n", ("is", "nan")), ("i", ("is", "inf")),
+                    ("-", "minus"))
+
+
+def node_guard_case(stored: Any) -> bool:
+    """`node_guard` decided by `NODE_GUARD_FIRST`: the Python twin of `node_guard_case_os`."""
+    if not isinstance(stored, str):
+        return False
+    first = stored[:1]
+    cond = dict(NODE_GUARD_FIRST).get(first, "digit")
+    has_float = "." in stored or "e" in stored
+    if cond == "all":
+        return True
+    if cond == "minus":
+        return stored == "-inf" or (stored[1:2] != "" and stored[1:2] in "0123456789" and has_float)
+    if cond == "digit":
+        return first != "" and first in "0123456789" and has_float
+    return stored == cond[1]
+
+
+def _guard_case_label(first: str) -> str:
+    return {"\x00": "$Char(0)", "\x01": "$Char(1)"}.get(first, f'"{first}"')
+
+
+def node_guard_case_os(var: str) -> str:
+    """`node_guard` for string text `var` as one ObjectScript $Case on its first character (`NODE_GUARD_FIRST`), the
+    native executor's spelling: a first character no marked text starts with decides in one comparison. Equal to the
+    node readers' chain (`node_float_guard_os` and the texts and prefixes before it) on every text."""
+    text = f"($ASCII($ListBuild({var}), 2) < 3)"
+    has_float = f'($Find({var}, ".") + $Find({var}, "e"))'
+
+    def digit(pos: int) -> str:
+        return f'($Find("0123456789", $Extract({var}{", " + str(pos) if pos > 1 else ""})) > 1)'
+
+    parts = []
+    for first, cond in NODE_GUARD_FIRST:
+        if cond == "all":
+            body = "1"
+        elif cond == "minus":
+            body = f'((({var} = "-inf") || ({digit(2)} && {has_float})) && {text})'
+        else:
+            body = f"({var} = {_guard_case_label(cond[1])})"
+        parts.append(f"{_guard_case_label(first)}: {body}")
+    parts.append(f": ({digit(1)} && {has_float} && {text})")
+    return f"$Case($Extract({var}), {', '.join(parts)})"
 
 
 def node_guard(stored: Any) -> bool:

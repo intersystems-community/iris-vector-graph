@@ -111,7 +111,7 @@ ClassMethod RowBySQL(pId As %RawString, pTable As %String) As %RawString [ Priva
 ClassMethod TypedT(pV As %RawString, pGraph As %RawString, pS As %RawString, pKey As %RawString) As %RawString
 {
 	Quit:pV="" pV
-	If $Length(pV) < 40 {
+	If $Length(pV) < 400 {
 		Set tT = $ASCII($ListBuild(pV), 2)
 		Quit:(tT=8)||(tT=9) $Char(1)_"D"_pV
 		Quit:(tT>3)&&(tT<8) $Char(1)_"N"_pV

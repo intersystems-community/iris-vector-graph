@@ -1,15 +1,16 @@
-"""Spec 266 T029, option (c): on a typed namespace the engine answers on the SQL path any statement whose native plan
-reads a stored node value, as a returned column, a sort key, a grouping key or a filter.
+"""Spec 266, the FR-026 exemption of Graph.KG.Cypher.Exec and Gen (spec Clarifications 2026-12-09) and US3: on a typed
+namespace every native plan runs natively, comparisons included, and carries ``"typed": 1``.
 
-Graph.KG.Cypher.Exec reads a value's stored bytes with no marker (FR-026 keeps its body 4.8.0's), so a stored '[1, 2]'
-marked "S" would come back as the list. A plan that reads only node ids (`__id`), and any plan on an untyped
-namespace, runs natively as before. Each reroute is logged at debug level and counted (`_typed_rerouted_sql`). The
-live answer is tests/e2e/test_266_us1_native_reroute_e2e.py.
+With that key the executor reads every value the plan touches by its marker (returned columns, sort and grouping keys)
+and makes every comparison (an inline map, a WHERE comparison, a cross filter) through Graph.KG.Cypher.TypedCmp.Cmp,
+the comparison the SQL twin CY_JCMP_T makes. Without it (a 4.8.0 engine, or this one on a namespace with no typed
+storage) the executor compares stored text as 4.8.0 does. No plan is sent to the SQL path for being typed: the list of
+such reroutes is empty. The live answers are tests/e2e/test_266_filter_matrix_e2e.py (both surfaces) and
+tests/e2e/test_266_fr017_native_e2e.py (the 4.8.0 wheel on an upgraded namespace).
 """
 
 from __future__ import annotations
 
-import logging
 from unittest.mock import MagicMock
 
 import pytest
@@ -19,39 +20,24 @@ from iris_vector_graph.cypher.parser import parse_query
 from iris_vector_graph.engine import IRISGraphEngine
 from iris_vector_graph.result import IVGResult
 
-READS = [
-    "MATCH (n:L) RETURN n.p",
-    "MATCH (n:L) RETURN n.node_id ORDER BY n.p",
-    "MATCH (n:L)-[:R]->(m) RETURN m.p, count(*)",
-    "MATCH (n:L) RETURN substring(n.p, 0, 2), count(*)",
+#: plans that compare a stored value: an inline map, a WHERE comparison, a cross filter, and two at once
+COMPARING = [
     "MATCH (n:L) WHERE n.q > '3' RETURN n.node_id",
     "MATCH (n:L {k: 'x'})-[:R]->(m) RETURN m.node_id",
     "MATCH (a:L)-[:R]->(b) WHERE a.k = b.k RETURN a.node_id",
+    "MATCH (n:L {k: 'x'}) WHERE n.q > '3' RETURN n.p",
+    "MATCH (p:L)-[:R*1..3]-(f:L) WHERE p.sid = $id AND f.first = $first RETURN DISTINCT f.sid ORDER BY f.sid LIMIT 20",
+]
+#: plans that read stored values without comparing them
+READING = [
+    "MATCH (n:L) RETURN n.p",
+    "MATCH (n:L) RETURN n.node_id, n.p ORDER BY n.p LIMIT 10",
+    "MATCH (n:L)-[:R]->(m) RETURN m.p, count(*)",
+    "MATCH (n:L) RETURN substring(n.p, 0, 2), count(*)",
     "MATCH (n:L)-[:R*1..3]->(m) RETURN DISTINCT m.p",
-    "MATCH (n:L) WITH n.p AS x, count(*) AS c RETURN x, c",
 ]
-IDS_ONLY = [
-    "MATCH (n:L) RETURN n.node_id",
-    "MATCH (n {node_id: 'a'})-[:R]->(m) RETURN m.node_id ORDER BY m.node_id",
-    "MATCH (n:L)-[:R*1..3]->(m) RETURN DISTINCT m.node_id",
-    "MATCH (n:L)-[:R]->(m) RETURN n.node_id, count(*)",
-]
-
-
-def _plan(q):
-    plan = native_plan.plan_query(parse_query(q), {})
-    assert plan is not None, f"no native plan for {q}"
-    return plan
-
-
-@pytest.mark.parametrize("q", READS)
-def test_a_plan_that_reads_a_stored_value_says_so(q):
-    assert native_plan.reads_stored_values(_plan(q))
-
-
-@pytest.mark.parametrize("q", IDS_ONLY)
-def test_a_plan_that_reads_only_ids_does_not(q):
-    assert not native_plan.reads_stored_values(_plan(q))
+IDS_ONLY = ["MATCH (n:L) RETURN n.node_id", "MATCH (n {node_id: 'a'})-[:R]->(m) RETURN m.node_id"]
+PARAMS = {"id": "a", "first": "Ann"}
 
 
 def _engine(typed):
@@ -65,23 +51,24 @@ def _engine(typed):
     return e
 
 
-def test_a_typed_namespace_answers_a_value_reading_plan_on_the_sql_path(caplog):
+def _sent(e, q):
+    assert e._try_native(parse_query(q), PARAMS) is not None, q
+    return e._run_native_plan.call_args[0][0]
+
+
+def test_no_plan_is_rerouted_for_being_typed():
+    assert not hasattr(native_plan, "untyped_reads")
+    assert not hasattr(native_plan, "TYPED_REROUTES")
+
+
+@pytest.mark.parametrize("q", COMPARING + READING + IDS_ONLY)
+def test_a_typed_namespace_runs_every_plan_natively_marked_typed(q):
     e = _engine(True)
-    with caplog.at_level(logging.DEBUG, logger="iris_vector_graph._engine.query"):
-        assert e._try_native(parse_query(READS[0]), {}) is None
-        assert e._try_native(parse_query(READS[1]), {}) is None
-    e._run_native_plan.assert_not_called()
-    assert e._typed_rerouted_sql == 2
-    assert any("typed" in r.getMessage() and r.levelno == logging.DEBUG for r in caplog.records)
+    assert _sent(e, q).get("typed") == 1
+    assert not hasattr(e, "_typed_rerouted_sql")
 
 
-def test_a_typed_namespace_still_runs_an_ids_only_plan_natively():
-    e = _engine(True)
-    assert e._try_native(parse_query(IDS_ONLY[0]), {}) is not None
-    assert getattr(e, "_typed_rerouted_sql", 0) == 0
-
-
-def test_an_untyped_namespace_runs_a_value_reading_plan_natively():
-    e = _engine(False)
-    assert e._try_native(parse_query(READS[0]), {}) is not None
-    assert getattr(e, "_typed_rerouted_sql", 0) == 0
+@pytest.mark.parametrize("q", COMPARING + READING + IDS_ONLY)
+def test_an_untyped_namespace_sends_the_480_plan(q):
+    """No "typed" key: the executor compares as 4.8.0 does, which the 4.8.0 wheel's plans rely on (FR-017)."""
+    assert "typed" not in _sent(_engine(False), q)

@@ -236,12 +236,20 @@ def test_a_relationship_value_may_read_another_leaf_of_its_own_row():
     assert f"CY_RPROP_T({_ROW}, 'q')" in sql
 
 
-@pytest.mark.parametrize("expr, kind", [("toString(r.w)", "string"), ("toLower(r.w)", "string"),
-                                        ("r.w > 1", "boolean"), ("NOT r.w", "boolean"), ("toInteger(r.w)", "integer")])
-def test_a_relationship_value_of_one_kind_is_the_expression_marked_with_it(expr, kind):
+_W_PATH = "(Graph_KG.rdf_edges.qualifiers, '$.w')"
+_W_TYPED = f"CY_RPROP_T({_ROW}, 'w')"
+
+
+@pytest.mark.parametrize("expr, kind, reads", [("toString(r.w)", "string", (_W_PATH,)),
+                                               ("toLower(r.w)", "string", (_W_PATH,)),
+                                               ("r.w > 1", "boolean", ("CY_JCMP_T(", _W_TYPED)),
+                                               ("NOT r.w", "boolean", (_W_PATH,)),
+                                               ("toInteger(r.w)", "integer", (_W_PATH,))])
+def test_a_relationship_value_of_one_kind_is_the_expression_marked_with_it(expr, kind, reads):
     sql, _ = _typed_rel(_MATCH_R + f"SET r.w = {expr}")
     set_part = sql.split(" WHERE edge_id IN (")[0]
-    assert "CY_TMARK_X(" in set_part and "(Graph_KG.rdf_edges.qualifiers, '$.w')" in set_part, sql
+    # the operand is the row's own leaf w; a comparison reads it typed (US3's CY_JCMP_T over CY_RPROP_T), never as text
+    assert "CY_TMARK_X(" in set_part and all(r in set_part for r in reads), sql
     assert not re.search(r"\b[a-z]\d+\.", set_part), "the UPDATE reads its own row, not the MATCH's alias"
     assert sql.count(f"'{kind}')") == 2
 

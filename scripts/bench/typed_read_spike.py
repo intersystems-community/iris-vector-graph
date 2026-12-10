@@ -25,6 +25,14 @@ Each shape also stores every measured execution in order, as `sequence` (arm, se
 other, so its on/off ratio cancels what slows both, and `paired` is the median of those ratios - 1 with a 95%
 bootstrap CI (10000 resamples, `--seed`). A run is noisy when the load before or after an execution passes
 `--noisy-load` (16); noisy runs are kept and marked, and `paired_quiet` leaves them out.
+
+The native executor's typed reads (Graph.KG.Cypher.Exec and Gen, exempt from FR-026 by the spec's Clarifications
+2026-12-09) are measured with `--native-against NS` and the `native_*` shapes: NS is a second scratch namespace with
+the same data (`--setup` with the same `--seed` and `--nodes`) whose Exec and Gen are 4.8.0's (a checkout with those two
+files from v4.8.0, installed by scripts/dev/make_scratch_namespace.py). The off arm runs the shape's plan in NS, the on
+arm in IVG_NAMESPACE, both through the engine's plan runner (`_run_native_plan`, every page read) with one plan: this
+checkout's, with "typed": 1 when the on arm's namespace is typed (the plan `_try_native` sends; 4.8.0's Exec ignores
+the key), never parallel, in the compiled-walk mode `sync` (Graph.KG.Cypher.Gen) after the warm runs built it.
 """
 
 from __future__ import annotations
@@ -49,6 +57,16 @@ SHAPES = {
     "order_by": "MATCH (n:L) RETURN n.id ORDER BY n.p",
     "filter": "MATCH (n:L) WHERE n.c = 'v7' RETURN n.a",
     "rel_return": "MATCH (a:L)-[r:R]->(b) RETURN r.p",
+}
+
+#: The native executor's shapes (`--native-against`): a returned property, ORDER BY with LIMIT, one hop ORDER BY, a
+#: count grouped by a property after a label scan and after one hop.
+NATIVE_SHAPES = {
+    "native_return": "MATCH (n:L) RETURN n.a, n.b, n.c",
+    "native_order_limit": "MATCH (n:L) RETURN n.node_id, n.p ORDER BY n.p LIMIT 10",
+    "native_hop_order": "MATCH (a:L)-[:R]->(b) RETURN b.node_id, b.p ORDER BY b.p",
+    "native_scan_group": "MATCH (n:L) RETURN n.p, count(*)",
+    "native_hop_group": "MATCH (a:L)-[:R]->(b) RETURN b.p, count(*)",
 }
 
 #: (share, maker): the value of a property, by a uniform draw. "M" marks a string that 4.8.0 would read as another kind.
@@ -238,6 +256,81 @@ def _run(cur, sql, params):
     return time.perf_counter() - t0, rows
 
 
+def native_plan_for(engine, cypher: str) -> dict:
+    """The plan both native arms run: this checkout's planner, the columns its translation names and, on a typed
+    namespace, "typed": 1 (as `_try_native` adds them), never parallel."""
+    from iris_vector_graph.cypher import native_plan
+    from iris_vector_graph.cypher.parser import parse_query
+
+    parsed = parse_query(cypher)
+    plan = native_plan.plan_query(parsed, {})
+    if plan is None:
+        raise SystemExit(f"no native plan for {cypher}")
+    columns = [a for a in engine._native_translation(parsed, {}).select_aliases if not a.startswith("__")]
+    plan = dict(plan, columns=columns, parallel_min=-1, v=native_plan.PLAN_VERSION)
+    return dict(plan, typed=1) if getattr(engine, "_typed_storage", False) else plan
+
+
+def check_native_against(baseline: str, ns: str) -> None:
+    if not baseline.startswith("IVG470") or baseline == ns:
+        raise SystemExit("--native-against must name another IVG470* scratch namespace")
+
+
+def _native_engine(conn, native):
+    from iris_vector_graph.engine import IRISGraphEngine
+
+    engine = IRISGraphEngine(conn, embedding_dimension=768, native_route_ms=0)
+    native.classMethodValue("Graph.KG.Cypher.Gen", "Mode", "sync")
+    return engine
+
+
+def _run_native(engine, plan):
+    t0 = time.perf_counter()
+    rows = engine._run_native_plan(plan, {}).rows
+    return time.perf_counter() - t0, rows
+
+
+def measure_native(on_engine, off_engine, runs: int, warm: int, shapes, budget: float = BUDGET_ALL,
+                   noisy_load: float = 16.0, seed: int = 266) -> dict:
+    """The native shapes: the off arm in the baseline namespace (4.8.0's Exec and Gen), the on arm typed."""
+    arms = {"off": off_engine, "on": on_engine}
+    out = {}
+    for name in shapes:
+        plan = native_plan_for(on_engine, NATIVE_SHAPES[name])
+        for _ in range(warm):
+            for eng in arms.values():
+                _run_native(eng, plan)
+        times = {"off": [], "on": []}
+        sequence, n_rows, diff_cells = [], None, 0
+        for k in range(runs):
+            order = ("off", "on") if k % 2 == 0 else ("on", "off")
+            got = {}
+            for arm in order:
+                before = _load()
+                dt, rows = _run_native(arms[arm], plan)
+                after = _load()
+                times[arm].append(dt)
+                got[arm] = rows
+                sequence.append({"arm": arm, "s": round(dt, 4), "run": k, "load_before": before, "load_after": after,
+                                 "noisy": is_noisy(before, after, noisy_load)})
+            if k == 0:
+                a, b = got["off"], got["on"]
+                n_rows = (len(a), len(b))
+                if "order" not in name and "group" not in name:
+                    diff_cells = sum(x != y for ra, rb in zip(a, b) for x, y in zip(ra, rb))
+        so, sn = _stats(times["off"]), _stats(times["on"])
+        delta = sn["median"] / so["median"] - 1
+        paired = paired_bootstrap(paired_ratios(sequence), seed=seed)
+        quiet = paired_bootstrap(paired_ratios(sequence, quiet_only=True), seed=seed)
+        out[name] = {"off": so, "on": sn, "delta": round(delta, 4), "pass": passes(delta, budget), "paired": paired,
+                     "paired_quiet": quiet, "noisy_runs": sorted({r["run"] for r in sequence if r["noisy"]}),
+                     "sequence": sequence, "rows": n_rows, "cells_differing": diff_cells, "plan": plan}
+        print(f"{name:18s} off {so['median']:.4f}s [{so['min']:.4f}-{so['max']:.4f}]  on {sn['median']:.4f}s "
+              f"[{sn['min']:.4f}-{sn['max']:.4f}]  delta {delta * 100:+.2f}%  paired {_pct(paired)}  "
+              f"noisy {len(out[name]['noisy_runs'])}  rows {n_rows}", file=sys.stderr, flush=True)
+    return out
+
+
 def _stats(xs):
     xs = sorted(xs)
     q = statistics.quantiles(xs, n=4) if len(xs) >= 4 else [xs[0], statistics.median(xs), xs[-1]]
@@ -301,7 +394,9 @@ def parse_args(argv=None):
     ap.add_argument("--warm", type=int, default=2)
     ap.add_argument("--seed", type=int, default=266)
     ap.add_argument("--setup", action="store_true")
-    ap.add_argument("--shape", action="append", choices=sorted(SHAPES))
+    ap.add_argument("--shape", action="append", choices=sorted(SHAPES) + sorted(NATIVE_SHAPES))
+    ap.add_argument("--native-against", help="a scratch namespace of the same data with 4.8.0's Exec and Gen: "
+                    "measure the native_* shapes against it")
     ap.add_argument("--budget", type=float, help="on/off - 1 a shape may reach (default: 0.05 with %%All, else 0.15)")
     ap.add_argument("--noisy-load", type=float, default=16.0,
                     help="a run is noisy when the 1-minute load average before or after an execution passes this")
@@ -314,7 +409,8 @@ def main(argv=None) -> int:
     ns = os.environ.get("IVG_NAMESPACE", "")
     if not ns.startswith("IVG470"):
         raise SystemExit("IVG_NAMESPACE must name an IVG470* scratch namespace")
-    conn, native = _connect(ns, int(os.environ.get("IVG_PORT", "31972")))
+    port = int(os.environ.get("IVG_PORT", "31972"))
+    conn, native = _connect(ns, port)
     doc = {"namespace": ns, "nodes": args.nodes, "runs": args.runs, "warm": args.warm}
     if args.setup:
         t0 = time.perf_counter()
@@ -325,8 +421,16 @@ def main(argv=None) -> int:
     doc["caller"] = {"username": os.environ.get("IRIS_USERNAME", "_SYSTEM"), "roles": roles,
                      "budget": budget_for(roles, args.budget), "budget_overridden": args.budget is not None}
     doc["noisy_load"] = args.noisy_load
-    doc["shapes"] = measure(conn, args.runs, args.warm, args.shape or list(SHAPES), doc["caller"]["budget"],
-                            args.noisy_load, args.seed)
+    if args.native_against:
+        check_native_against(args.native_against, ns)
+        off_conn, off_native = _connect(args.native_against, port)
+        doc["native_against"] = args.native_against
+        doc["shapes"] = measure_native(_native_engine(conn, native), _native_engine(off_conn, off_native), args.runs,
+                                       args.warm, args.shape or list(NATIVE_SHAPES), doc["caller"]["budget"],
+                                       args.noisy_load, args.seed)
+    else:
+        doc["shapes"] = measure(conn, args.runs, args.warm, args.shape or list(SHAPES), doc["caller"]["budget"],
+                                args.noisy_load, args.seed)
     doc["pass"] = all(v["pass"] for v in doc["shapes"].values())
     text = json.dumps(doc, indent=1, default=str)
     if args.out:

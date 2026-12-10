@@ -88,6 +88,12 @@ def _as_of_marked() -> bool:
     return _as_of_marks.get() and _translation_data_schema.get() is not None
 
 
+def _typed_cmp_on() -> bool:
+    """Whether comparisons and sort keys of stored node values go through TypedCmp (CY_JCMP_T, CY_SORT_T): a typed
+    namespace's translation, or an as-of read of one (its node rows' markers are the scratch row's vmark)."""
+    return _translation_typed.get() or _as_of_marked()
+
+
 def _typed_return_sql(sql: str) -> str:
     """A RETURN column of a stored node value, `CY_TYPED(sql)`, or on a typed translation `CY_TYPED_ID` of its row. An
     as-of read whose rows carry markers passes the row's own (`vmark`) to CY_TYPED_AT."""
@@ -100,10 +106,13 @@ def _typed_return_sql(sql: str) -> str:
 
 
 def _typed_sort_key(expr: str) -> Optional[str]:
-    """Under TYPED_READS, the typed sort key of a stored node value `expr` (CY_SORT_ID of its row); None otherwise."""
-    alias = _typed_prop_alias(expr) if _typed_on() else None
+    """Under TYPED_READS, the typed sort key of a stored node value `expr` (CY_SORT_ID of its row), in an as-of read of
+    a typed namespace CY_SORT_T of the scratch row's text and marker (vmark); None otherwise."""
+    alias = _typed_prop_alias(expr) if _typed_on() or _as_of_marked() else None
     if alias is None:
         return None
+    if _as_of_marked():
+        return f"%EXACT({_fn('CY_SORT_T')}({alias}.val, {_typed_node_kind(alias)}))"
     return f"%EXACT({_fn('CY_SORT_ID')}({alias}.%ID))"
 
 
@@ -132,14 +141,20 @@ def _carry_value_kind(expr, sql, alias, prev_kinds, has_agg, context) -> None:
         return
     col = f"{prefix}{alias}"
     context.select_items.append(f"{kind_sql} AS {col}")
-    if has_agg:
+    if has_agg and context.group_by_items and context.group_by_items[-1] == sql and "?" not in sql:
+        # spec 266 US3: the value and its marker are one key, its DISTINCT key (1 and 1.0 one group, 'true' two)
+        read = kind_sql if prefix == "__t_" else _typed_marked_sql(sql, kind_sql)
+        context.group_by_items[-1] = _typed_distinct_key(read)
+    elif has_agg:
         context.group_by_items.append(kind_sql)
     context.value_kind_cols[alias] = col
 
 
 def _typed_stage_value_sql(expr, sql, context) -> Optional[tuple]:
     """`(read, companion)` for a RETURN of a WITH column that carries its marker (`_carry_value_kind`): a marked "S"
-    as that string, anything else through CY_TYPED as 4.8.0 reads it. None for any other item. SQL's `||` drops a
+    as that string, a marked "F" (FloatText) as the float, marked "D" as CY_TYPED marks a $DOUBLE, a marked "B", "L" or
+    "M" as its JSON (a list holding NaN is no JSON, which CY_TYPED alone answers as text), anything else
+    through CY_TYPED as 4.8.0 reads it. None for any other item. SQL's `||` drops a
     $Char(0), the bytes of the marked string NUL, so that one is its JSON text marked "J"."""
     if not isinstance(expr, ast.Variable):
         return None
@@ -151,7 +166,40 @@ def _typed_stage_value_sql(expr, sql, context) -> Optional[tuple]:
     if col.startswith("__t_"):
         return kind, kind  # a relationship leaf's typed read, carried whole
     return (f"CASE WHEN {kind} = 'S' AND {sql} = '' THEN CHAR(1) || 'J' || '\"\\u0000\"' "
-            f"WHEN {kind} = 'S' THEN CHAR(1) || 'S' || {sql} ELSE {_fn('CY_TYPED')}({sql}) END"), kind
+            f"WHEN {kind} = 'S' THEN CHAR(1) || 'S' || {sql} WHEN {kind} = 'F' THEN CHAR(1) || 'D' || {sql} "
+            f"WHEN {kind} IN ('B', 'L', 'M') THEN CHAR(1) || 'J' || {sql} "
+            f"ELSE {_fn('CY_TYPED')}({sql}) END"), kind
+
+
+def _typed_marked_sql(val: str, kind: str) -> str:
+    """Stage value `val` marked with the letter `kind` carried beside it, as the row reader marks it: unmarked text
+    as it is, a marked "S" NUL by its JSON (SQL's `||` drops a $Char(0), which would key it as the empty string)."""
+    return (f"CASE WHEN {kind} IS NULL THEN {val} WHEN {kind} = 'S' AND {val} = '' THEN CHAR(1) || 'J' || '\"\\u0000\"' "
+            f"ELSE CHAR(1) || {kind} || {val} END")
+
+
+def _typed_distinct_key(read: str) -> str:
+    """The DISTINCT key of a typed read (TypedCmp.SortKey kind "d"): one key for values openCypher's DISTINCT and
+    grouping keep as one (1 and 1.0), two for two values ('true' and true)."""
+    return f"%EXACT({_fn('CY_SORT_T')}({read}, 'd'))"
+
+
+def _typed_group_key(expr, sql: str, context) -> Optional[str]:
+    """Spec 266 US3: a RETURN aggregate's grouping key for item `expr` (SQL `sql`) on a typed translation, the
+    DISTINCT key of what the RETURN reads: a node value's row read (CY_TYPED_ID), a WITH column marked with the letter
+    carried beside it, a relationship leaf's marked reading. None for 4.8.0's key (`sql`): untyped, a parameter in
+    the item, or any other item."""
+    if not _typed_cmp_on() or "?" in sql:
+        return None
+    staged = _typed_stage_value_sql(expr, sql, context)
+    if staged is not None:
+        kind = staged[1]
+        return _typed_distinct_key(kind if kind.split(".")[-1].startswith("__t_") else _typed_marked_sql(sql, kind))
+    if _typed_prop_alias(sql) is not None and _is_node_prop_ref(expr, context):
+        return _typed_distinct_key(_typed_return_sql(sql))
+    if _is_typed_reader_text(sql):
+        return _typed_distinct_key(sql)
+    return None
 
 
 def _typed_rel_row(qualifiers: str, context) -> Optional[str]:
@@ -2250,6 +2298,9 @@ class TranslationContext:
                         sql += "\n" + "\n".join(join_parts)
                     return sql, list(self.select_params)
 
+        distinct_keys = self._typed_distinct_keys() if distinct and not select_override else None
+        if distinct_keys:
+            distinct = False
         select = (
             select_override
             if select_override
@@ -2281,6 +2332,8 @@ class TranslationContext:
             ordered_where_params = list(self.where_params)
         if self.group_by_items:
             parts.append(f"GROUP BY {', '.join(self.group_by_items)}")
+        elif distinct_keys:
+            parts.append(f"GROUP BY {', '.join(distinct_keys)}")
         if self.having_conditions:
             parts.append(f"HAVING {' AND '.join(self.having_conditions)}")
         sql = "\n".join(parts)
@@ -2292,6 +2345,38 @@ class TranslationContext:
             + self.having_params
         )
         return sql, params
+
+    def _typed_distinct_keys(self) -> Optional[List[str]]:
+        """Spec 266 US3: the GROUP BY that keeps one row per openCypher value for a typed DISTINCT whose items are all
+        stored values a row reader answers, each grouped by its DISTINCT key CY_SORT_T(x, 'd') (TypedCmp.SortKey: a
+        number by its value, so 1, 1.0 and a ledger float's "1.0" are one row, NaN one, a list's string element a
+        string, a time's spelling kept). A WITH column keys marked with the letter carried beside it (`__k_x`), as
+        the row reader marks it, a relationship leaf by its marked reading (`__t_x`), and the companion is answered
+        from the same group's row. None, for 4.8.0's SELECT DISTINCT, when the translation is untyped, groups already
+        (an aggregate), or an item is anything else (a node, a computed value)."""
+        if not _typed_cmp_on() or self.group_by_items or self.having_conditions or not self.select_items:
+            return None
+        items = []
+        for item in self.select_items:
+            m = re.fullmatch(r'(.*)\s+AS\s+"?([A-Za-z_]\w*)"?\s*', item, re.S)
+            if m is None:
+                return None
+            items.append((m.group(1).strip(), m.group(2)))
+        by_alias = {a: e for e, a in items}
+        keys = []
+        for expr, alias in items:
+            if alias[:4] in ("__k_", "__t_") and alias[4:] in by_alias:
+                continue
+            if f"__t_{alias}" in by_alias:
+                keys.append(_typed_distinct_key(by_alias[f"__t_{alias}"]))
+            elif f"__k_{alias}" in by_alias:
+                # marked as the row reader marks it: a marker letter as the kind would give the sort key, not 'd's
+                keys.append(_typed_distinct_key(_typed_marked_sql(expr, by_alias[f"__k_{alias}"])))
+            elif _is_typed_reader_text(expr):
+                keys.append(_typed_distinct_key(expr))
+            else:
+                return None
+        return keys
 
     @staticmethod
     def _param_slices(texts: List[str], params: List[Any]) -> List[List[Any]]:
@@ -9290,14 +9375,62 @@ def _collect_var_names(expr) -> set:
     return set()
 
 
-def _sort_key(expr: str) -> str:
+def _typed_sort_operand(e, expr: str, context) -> Tuple[str, str]:
+    """(SQL, CY_SORT_T kind) of ORDER BY item `e`, read as `expr`, under TYPED_READS: a relationship leaf as CY_RPROP_T
+    reads it, a WITH column by the marked form or the marker letter carried beside it (`__t_x`, `__k_x`,
+    `_carry_value_kind`); else `expr` read as CY_SORT_KEY reads it ('x')."""
+    if not (_typed_on() or _as_of_marked()):
+        return expr, "'x'"
+    if _is_rel_prop_ref(e, context):
+        leaf = _typed_stored_operand(e, context)
+        return (leaf[0], "'v'") if leaf is not None else (expr, "'x'")
+    col = (context.__dict__.get("value_kind_cols") or {}).get(e.name) if isinstance(e, ast.Variable) else None
+    m = re.fullmatch(r"((?:Stage\d+\.)?)(\w+)", expr.strip())
+    if col is None or m is None:
+        return expr, "'x'"
+    if col.startswith("__t_"):
+        return f"{m.group(1)}{col}", "'v'"
+    return expr, f"COALESCE({m.group(1)}{col}, 'v')"
+
+
+def _sort_key(expr: str, kind: str = "'x'") -> str:
     """Wrap an ORDER BY expression so SQL collation follows Cypher orderability.
 
     CY_SORT_KEY encodes type rank (map < node < relationship < list < path <
     temporal < string < boolean < number < NaN < null) and an order-preserving value
     (lists element-wise, zoned temporals by instant). %EXACT keeps codepoint order.
+    Under TYPED_READS a stored node value sorts by its row (CY_SORT_ID) and anything else by CY_SORT_T: marked text
+    (CY_RPROP_T's, a WITH column's) by its marker, a WITH column of a node value by its marker letter `kind`
+    (unmarked, 'v': by its bytes), a computed value as CY_SORT_KEY reads it.
     """
-    return _typed_sort_key(expr) or f"%EXACT({_fn('CY_SORT_KEY')}({expr}, 'x'))"
+    if not (_typed_on() or _as_of_marked()):
+        return f"%EXACT({_fn('CY_SORT_KEY')}({expr}, 'x'))"
+    if kind == "'x'" and _is_typed_reader_text(expr):
+        kind = "'v'"
+    return _typed_sort_key(expr) or f"%EXACT({_fn('CY_SORT_T')}({expr}, {kind}))"
+
+
+_TYPED_READER_CALL = re.compile(r"(?:Graph_KG\.)?CY_(?:TYPED|TYPED_ID|TYPED_T|TYPED_AT|RPROP_T)\(")
+
+
+def _is_typed_reader_text(expr: str) -> bool:
+    """Whether `expr` is a row reader's answer (CY_TYPED, CY_TYPED_ID, CY_TYPED_T, CY_RPROP_T, or a WITH column's
+    marked form ending in one): marked text, or unmarked text that is a string, a boolean or JSON (the reader marks
+    every number), so number text in it is a string."""
+    s = expr.strip()
+    if s.startswith("CASE WHEN ") and s.endswith(" END"):
+        tail = s[: -len(" END")].rsplit(" ELSE ", 1)
+        s = tail[1].strip() if len(tail) == 2 else ""
+    m = _TYPED_READER_CALL.match(s)
+    if m is None or not s.endswith(")"):
+        return False
+    depth = 0
+    for i, ch in enumerate(s[m.end() - 1:], m.end() - 1):
+        depth += ch == "("
+        depth -= ch == ")"
+        if depth == 0:
+            return i == len(s) - 1
+    return False
 
 
 def preprocess_order_by(query: ast.CypherQuery, context: TranslationContext) -> list:
@@ -9564,7 +9697,8 @@ def _preprocess_order_by_items(query, context, items, alias_to_sql, _proc_prefix
                     expr = f"CASE WHEN {col_ref} IS NULL THEN NULL ELSE {_fn('JSON_VALUE')}({col_ref}, '$.{_jsonpath_key(prop)}') END"
             else:
                 raise
-        items.append(f"{_sort_key(expr)} {'ASC' if item.ascending else 'DESC'}")
+        items.append(f"{_sort_key(*_typed_sort_operand(item.expression, expr, context))} "
+                     f"{'ASC' if item.ascending else 'DESC'}")
         # what the item bound while it was translated (its own parameters, a RETURN alias's parameters it read) moves
         # from the SELECT and WHERE lists to the ORDER BY's; an alias read whole binds its own values again
         _own = context.select_params[_ob_select_mark:] + context.where_params[_ob_where_mark:]
@@ -16105,7 +16239,8 @@ def _set_node_from_rel_dml(context, k, v, var, alias) -> bool:
 
 def _mark_node_value(context, k, v, rows_sql, rows_params, cte="", guard="") -> None:
     """Spec 266 T027: after a write of value `v` to property `k` of the nodes `rows_sql` selects (`s = ?`,
-    `s IN (...)`), a typed namespace marks a string whose bytes 4.8.0 reads as another kind (`typed_kinds.node_marker`).
+    `s IN (...)`), a typed namespace marks a string whose bytes 4.8.0 reads as another kind, and a list or map holding
+    NaN or an infinity (`typed_kinds.node_marker`).
 
     One UPDATE of the rows of `k` holding the bytes written: its SET stages the marker (CY_STAGE_PROP_T) and its AFTER
     UPDATE trigger moves it into place, inside the statement. Only a value known here (a literal, a parameter, a FOREACH
@@ -16117,13 +16252,23 @@ def _mark_node_value(context, k, v, rows_sql, rows_params, cte="", guard="") -> 
     from iris_vector_graph.typed_kinds import node_marker, node_stored
 
     raw = _constant_value(v, context)
-    marker = node_marker("string", raw) if isinstance(raw, str) else None
+    if isinstance(v, ast.Variable) and v.is_parameter:  # a list or map parameter: `_constant_value` folds scalars only
+        raw = context.input_params.get(v.name, raw)
+    if isinstance(raw, str):
+        kind = "string"
+    elif isinstance(raw, list):
+        kind = "list"
+    elif isinstance(raw, dict):
+        kind = "map"
+    else:
+        return
+    marker = node_marker(kind, raw)
     if marker is None:
         return
     context.add_dml(
         f"{cte}UPDATE {_table('rdf_props')} SET val = {_fn('CY_STAGE_PROP_T')}(graph_id, s, \"key\", '{marker}', val) "
         f'WHERE {rows_sql} AND "key" = ?{guard} AND %EXACT(val) = ?',
-        _lead_cte(context, cte, [], rows_params) + [k, node_stored("string", raw)],
+        _lead_cte(context, cte, [], rows_params) + [k, node_stored(kind, raw)],
     )
 
 
@@ -19198,7 +19343,15 @@ def _trp_apply_rel_inline_props(rel, edge_alias, context):
     """
     if not rel.properties:
         return
+    row = _typed_rel_row(f"{edge_alias}.qualifiers", context) if _translation_typed.get() else None
     for k, v in rel.properties.items():
+        if row is not None and _jsonpath_key(k) == k:
+            # spec 266 US3: the leaf as CY_RPROP_T reads it, compared by kind (CY_JCMP_T)
+            known = _typed_known_operand(v, context)
+            if known is not None:
+                leaf = (f"{_fn('CY_RPROP_T')}({row}, '{k}')", "v")
+                context.where_conditions.append(_jcmp_cond(context, leaf, known, "=", fn="CY_JCMP_T"))
+                continue
         col = f"{_fn('JSON_VALUE')}({edge_alias}.qualifiers, '$.{_jsonpath_key(k)}')"
         num = _static_number(v, context)
         if num is not None:
@@ -20085,6 +20238,8 @@ def translate_where_clause(where, context):
     # join's ON clause (-94): allowed in a MATCH's WHERE, not in one an OPTIONAL MATCH pushes into its join.
     _udf_ok_before = getattr(context, "_cmp_udf_ok", False)
     context._cmp_udf_ok = not getattr(context, "optional_match_new_aliases", set())
+    _typed_off_before = getattr(context, "_typed_cmp_off", False)
+    context._typed_cmp_off = not context._cmp_udf_ok  # spec 266: an outer join's ON keeps 4.8.0's comparison
     _guardable_before = getattr(context, "_guardable_refs", frozenset())
     context._guardable_refs = _null_rejecting_refs(where.expression)
     _filter_before = getattr(context, "_filter_position", False)
@@ -20093,6 +20248,7 @@ def translate_where_clause(where, context):
         cond = translate_boolean_expression(where.expression, context)
     finally:
         context._cmp_udf_ok = _udf_ok_before
+        context._typed_cmp_off = _typed_off_before
         context._guardable_refs = _guardable_before
         context._filter_position = _filter_before
     # NULL in WHERE is invalid SQL. In Cypher, NULL in WHERE means "no match" — use (1=0).
@@ -21174,7 +21330,11 @@ def _typed_row_equality(expr, context) -> Optional[str]:
 
 
 def _prop_eq_sql(col_sql: str, v, val_sql: str, context) -> str:
-    """`{k: v}` in a pattern: `col = v`, or every stored spelling of a boolean or a number (4.6.0 R168)."""
+    """`{k: v}` in a pattern: `col = v`, or every stored spelling of a boolean or a number (4.6.0 R168); on a typed
+    namespace, a node row's value by its marker (`_typed_inline_eq`)."""
+    stored = _typed_inline_eq(col_sql, v, val_sql, context)
+    if stored is not None:
+        return stored
     typed = _row_value_case(col_sql, v, f"{col_sql} = {val_sql}", context)
     if typed is not None:
         return f"({typed} = 1)"
@@ -21186,6 +21346,37 @@ def _prop_eq_sql(col_sql: str, v, val_sql: str, context) -> str:
         return _number_eq_sql(col_sql, num, doubles=True, value_key=_has_value_key(context))
     key = _value_key_predicate(col_sql, v, context)
     return f"({col_sql} = {val_sql}{key})" if key else f"{col_sql} = {val_sql}"
+
+
+def _typed_inline_eq(col_sql: str, v, val_sql: str, context) -> Optional[str]:
+    """Spec 266 US3: `{k: v}` of node value column `col_sql` (a pattern's `pN.val`, a MERGE's `_mpN.val`) on a typed
+    namespace, as `n.k = v` compares (`_typed_stored_comparison`): v known before the query runs, or a stored value a
+    WITH carried. None elsewhere, for a null v, and in an OPTIONAL MATCH (its conditions go to an outer join's ON).
+
+    The caller translated v already (`val_sql`): a string or list parameter is bound there once, and its marker is used
+    here, as the `val = ?` prefilter of a string and the JSON operand of a list or map; a binding this cannot place
+    leaves the comparison as it was."""
+    if not _typed_cmp_on() or getattr(context, "optional_match_new_aliases", None):
+        return None
+    if not _NODE_VAL_RE.fullmatch(col_sql) or isinstance(v, str):
+        return None
+    pa = col_sql[: -len(".val")]
+    stored = (col_sql, _typed_node_kind(pa))
+    if "?" in val_sql:
+        value = _cmp_static_value(v, context)
+        if val_sql.strip() != "?" or not isinstance(value, (str, list, dict)):
+            return None
+        if isinstance(value, str):
+            other = _typed_value_operand(value)
+            return None if other is None else _jcmp_cond(context, stored, other, "=", fn="CY_JCMP_T",
+                                                         prefilter=f"{col_sql} = {val_sql}")
+        return _jcmp_cond(context, stored, (val_sql, "j"), "=", fn="CY_JCMP_T")  # bound as its compact JSON
+    other = _typed_stored_operand(v, context)
+    other = other[:2] if other else _typed_known_operand(v, context)
+    if other is None:
+        return None
+    return _jcmp_cond(context, stored, other, "=", fn="CY_JCMP_T",
+                      prefilter=_typed_val_prefilter(col_sql, "=", v, context))
 
 
 def _coerce_varchar_boolean_if_needed(operand, translated_sql, context) -> str:
@@ -22036,6 +22227,12 @@ def _translate_boolean_expression(expr, context, direct: bool) -> str:
                 if isinstance(_rcoll, list) and len(_rcoll) == 0:
                     return "(1=0)"  # false
         return "NULL"
+    if _typed_cmp_on() and not getattr(context, "_typed_cmp_off", False):
+        # spec 266 US3: a stored value against a known one, or two stored values, by kind (CY_JCMP_T); an OPTIONAL
+        # MATCH's WHERE, which becomes an outer join's ON, keeps 4.8.0's (IRIS refuses a function there, -94)
+        stored_cond = _typed_stored_comparison(op, left_expr, right_expr, context)
+        if stored_cond is not None:
+            return stored_cond
     # 4.6.0 R308: values of two kinds, a list, a map or a list element, by openCypher's rules (_typed_comparison)
     typed_cond = _typed_comparison(op, left_expr, right_expr, context)
     if typed_cond is not None:
@@ -24634,17 +24831,162 @@ def _typed_comparison(op, left_expr, right_expr, context) -> Optional[str]:
     return _jcmp_cond(context, ls, rs, sym)
 
 
-def _jcmp_cond(context, ls, rs, sym: str) -> str:
-    """`(CY_JCMP(...) = 1)` over two (SQL, tag) operands, and its three-valued form for a RETURN item."""
+def _jcmp_cond(context, ls, rs, sym: str, fn: str = "CY_JCMP", prefilter: Optional[str] = None) -> str:
+    """`(CY_JCMP(...) = 1)` over two (SQL, tag) operands, and its three-valued form for a RETURN item. `prefilter`, a
+    condition every row the comparison holds for meets (an index's `val = ?`), goes before it."""
     def tag(t):
-        return t if t.startswith(("'", "CASE")) else f"'{t}'"
+        return t if t.startswith(("'", "CASE", "COALESCE")) else f"'{t}'"
 
-    cmp = f"{_fn('CY_JCMP')}({ls[0]}, {tag(ls[1])}, {rs[0]}, {tag(rs[1])}, '{sym}')"
-    cond = f"({cmp} = 1)"
+    cmp = f"{_fn(fn)}({ls[0]}, {tag(ls[1])}, {rs[0]}, {tag(rs[1])}, '{sym}')"
+    cond = f"({prefilter} AND {cmp} = 1)" if prefilter else f"({cmp} = 1)"
     if not hasattr(context, "tri_valued_predicates"):
         context.tri_valued_predicates = {}
     context.tri_valued_predicates[cond] = f"CASE WHEN {cmp} IS NULL THEN NULL WHEN {cmp} = 1 THEN 1 ELSE 0 END"
     return cond
+
+
+def _typed_node_kind(pa: str) -> str:
+    """CY_JCMP_T tag of node property row `pa`'s value: its marker letter (CY_PKIND_T), "v" when it has none."""
+    if _as_of_marked():
+        return f"COALESCE({pa}.vmark, 'v')"
+    return f"COALESCE({_fn('CY_PKIND_T')}({pa}.graph_id, {pa}.s, {pa}.\"key\"), 'v')"
+
+
+def _typed_stored_operand(e, context) -> Optional[Tuple[str, str, Optional[str]]]:
+    """Spec 266 US3: (SQL, CY_JCMP_T tag, node `val` column) of a stored value on a typed namespace, else None: a node
+    row's val with its marker letter as the tag (CY_PKIND_T; no marker is "v", the bytes read as 4.8.0 reads them), a
+    relationship leaf as CY_RPROP_T reads it (marked), or a WITH column carrying either (`_carry_value_kind`)."""
+    if _is_rel_prop_ref(e, context):
+        leaf = _typed_rel_leaf_sql(translate_expression(e, context, segment="where"), context, "CY_RPROP_T")
+        return None if leaf is None else (leaf, "v", None)
+    if _is_node_prop_ref(e, context):
+        pa = _typed_prop_alias(translate_expression(e, context, segment="where"))
+        if pa is None:
+            return None
+        return f"{pa}.val", _typed_node_kind(pa), f"{pa}.val"
+    if isinstance(e, ast.Variable) and not getattr(e, "is_parameter", False):
+        col = (context.__dict__.get("value_kind_cols") or {}).get(e.name)
+        stage = context.variable_aliases.get(e.name)
+        if col is None or not stage:
+            return None
+        if col.startswith("__t_"):
+            return f"{stage}.{col}", "v", None
+        return translate_expression(e, context, segment="where"), f"COALESCE({stage}.{col}, 'v')", None
+    return None
+
+
+def _typed_known_operand(e, context) -> Optional[Tuple[str, str]]:
+    """(SQL, CY_JCMP_T tag) of a comparison operand known before the query runs, or of a WITH or UNWIND variable of
+    known kind (`_cmp_operand`); a NaN or an infinity as its FloatText under "n". None for anything else."""
+    folded = _typed_float_fold(e)
+    if folded is not None:
+        return _typed_value_operand(folded)
+    o = _cmp_operand(e, context)
+    if o is None:
+        return None
+    if o.value is _NO_STATIC_VALUE or isinstance(o.value, _TemporalStatic):
+        return _cmp_operand_sql(o)
+    return _typed_value_operand(o.value)
+
+
+_FLOAT_FOLD_OPS = {"__arith_+": lambda a, b: a + b, "__arith_-": lambda a, b: a - b, "__arith_*": lambda a, b: a * b}
+
+
+def _typed_float_fold(e) -> Optional[float]:
+    """The value of `+ - * /` over number literals where a float takes part, by IEEE arithmetic (`0.0 / 0.0` NaN,
+    `1.0 / 0.0` infinity), else None: integer arithmetic stays as the query computes it (1 / 0 is an error)."""
+    if isinstance(e, ast.Literal):
+        v = e.value
+        return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+    if not (isinstance(e, ast.FunctionCall) and len(e.arguments) == 2):
+        return None
+    if e.function_name not in _FLOAT_FOLD_OPS and e.function_name != "__arith_/":
+        return None
+    a, b = (_typed_float_fold(x) for x in e.arguments)
+    if a is None or b is None or not (isinstance(a, float) or isinstance(b, float)):
+        return None
+    a, b = float(a), float(b)
+    if e.function_name != "__arith_/":
+        return _FLOAT_FOLD_OPS[e.function_name](a, b)
+    if b != 0.0:
+        return a / b
+    return math.nan if a == 0.0 or a != a else math.copysign(math.inf, a) * math.copysign(1.0, b)
+
+
+def _typed_value_operand(v) -> Optional[Tuple[str, str]]:
+    """(SQL, CY_JCMP_T tag) of a value known before the query runs: its JSON, a NaN or an infinity its FloatText."""
+    if isinstance(v, float) and v != v:
+        return "'nan'", "n"
+    if isinstance(v, float) and v in (math.inf, -math.inf):
+        return ("'inf'" if v > 0 else "'-inf'"), "n"
+    return _cmp_operand_sql(_CmpOperand(_cy_value_kind(v), v, True))
+
+
+def _typed_val_prefilter(val_col: Optional[str], sym: str, e, context) -> Optional[str]:
+    """`val = ?` for an equality of node value column `val_col` with a string or boolean known before the query runs:
+    the row the comparison holds for stores exactly that text ('true', 'false' for a boolean), so an index on the
+    value finds it."""
+    if val_col is None or sym != "=":
+        return None
+    v = _cmp_static_value(e, context)
+    if isinstance(v, bool):
+        v = "true" if v else "false"
+    if not isinstance(v, str) or v == "":
+        return None
+    return f"{val_col} = {context.add_where_param(v)}"
+
+
+def _typed_stored_comparison(op, left_expr, right_expr, context) -> Optional[str]:
+    """Spec 266 US3 (FR-012): on a typed namespace, `left <op> right` where a side is a stored value (node, relationship
+    or a WITH column of one) and the other a stored value or a value known before the query runs, by openCypher's rules
+    through CY_JCMP_T (Graph.KG.Cypher.TypedCmp.Cmp, the native executor's typed comparison); `x IN <list known before
+    the query runs>` as one equality per element. None for any other comparison (it stays as it was)."""
+    if op == ast.BooleanOperator.IN:
+        return _typed_stored_in(left_expr, right_expr, context)
+    sym = _TYPED_CMP_OPS.get(op)
+    if sym is None or right_expr is None:
+        return None
+    ls = _typed_stored_operand(left_expr, context)
+    rs = _typed_stored_operand(right_expr, context)
+    if ls is None and rs is None:
+        return None
+    lo = ls[:2] if ls else _typed_known_operand(left_expr, context)
+    ro = rs[:2] if rs else _typed_known_operand(right_expr, context)
+    if lo is None or ro is None:
+        return None
+    pre = None
+    if (ls is None) != (rs is None):
+        pre = _typed_val_prefilter((ls or rs)[2], sym, right_expr if ls else left_expr, context)
+    return _jcmp_cond(context, lo, ro, sym, fn="CY_JCMP_T", prefilter=pre)
+
+
+def _typed_stored_in(left_expr, right_expr, context) -> Optional[str]:
+    """`stored IN [v1, v2, ...]` (a literal list or a list parameter) on a typed namespace: true where an element
+    equals it, else null when an element is null, else false (openCypher's IN)."""
+    values = _cmp_static_value(right_expr, context)
+    if not isinstance(values, list) and isinstance(right_expr, ast.Literal) and isinstance(right_expr.value, list):
+        # a literal list holding float arithmetic ([0.0 / 0.0, 1]): its elements' values
+        values = [x if x is None or isinstance(x, (bool, int, float, str)) else _typed_float_fold(x)
+                  for x in right_expr.value]
+        if any(v is None for v, x in zip(values, right_expr.value) if x is not None):
+            return None
+    if not isinstance(values, list):
+        return None
+    stored = _typed_stored_operand(left_expr, context)
+    if stored is None:
+        return None
+    conds = []
+    for v in values:
+        if v is None:
+            continue
+        known = _typed_value_operand(v)
+        if known is None:
+            return None
+        conds.append(_jcmp_cond(context, stored[:2], known, "=", fn="CY_JCMP_T"))
+    if not conds:
+        return "NULL" if values else "(1=0)"
+    in_expr = conds[0] if len(conds) == 1 else "(" + " OR ".join(conds) + ")"
+    return _null_in_predicate(in_expr, context) if None in values else in_expr
 
 
 def _nullable_constant(context, left, right, value: int) -> Optional[str]:
@@ -35070,11 +35412,16 @@ def translate_return_clause(ret, context):
         # If there's aggregation in the RETURN clause and this item does not contain
         # any aggregation, add it to GROUP BY (same logic as translate_with_clause)
         if has_agg and not _contains_aggregation(item.expression):
-            context.group_by_items.append(sql)
-            context.group_params.extend(_item_params)  # the GROUP BY item is the SELECT item's SQL again
-            _staged = _typed_stage_value_sql(item.expression, sql, context)
-            if _staged is not None:
-                context.group_by_items.append(_staged[1])  # spec 266: the value's marker is part of the key
+            _gkey = _typed_group_key(item.expression, sql, context)
+            if _gkey is not None:
+                # spec 266 US3: grouped by value, as a typed DISTINCT keeps rows (1 and 1.0 one group, 'true' two)
+                context.group_by_items.append(_gkey)
+            else:
+                context.group_by_items.append(sql)
+                context.group_params.extend(_item_params)  # the GROUP BY item is the SELECT item's SQL again
+                _staged = _typed_stage_value_sql(item.expression, sql, context)
+                if _staged is not None:
+                    context.group_by_items.append(_staged[1])  # spec 266: the value's marker is part of the key
         if isinstance(item.expression, ast.AggregationFunction):
             agg_aliases.add(alias) if alias else None
         # Build null-row value for OPTIONAL MATCH fallback:
@@ -35890,6 +36237,11 @@ def _translate_where_with_alias_expansion(expr, alias_to_expr: dict, context) ->
             def _expanded(e):
                 return alias_to_expr[e.name] if isinstance(e, ast.Variable) and e.name in alias_to_expr else e
 
+            if _typed_cmp_on() and not getattr(context, "_typed_cmp_off", False):
+                # spec 266 US3: as translate_boolean_expression compares a stored value (_typed_stored_comparison)
+                stored_cond = _typed_stored_comparison(op, _expanded(left_expr), _expanded(right_expr), context)
+                if stored_cond is not None:
+                    return stored_cond
             rel_number_cond = _stored_number_comparison(op, _expanded(left_expr), _expanded(right_expr), context)
             if rel_number_cond is not None:
                 return rel_number_cond

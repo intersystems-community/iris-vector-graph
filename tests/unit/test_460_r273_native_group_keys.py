@@ -22,13 +22,18 @@ def _method(name: str) -> str:
 def test_a_long_key_s_group_stores_its_values():
     body = _method("GroupOf")
     long_branch = body.split("Set tKeys = ..Project(.pQ, pGName, .pB)", 1)[1]
-    assert '^||IVG.CypherRun("g", tG) = $Char(1)_tVals' in long_branch
+    # made by NewGroup, which stores the values (spec 266 US3: a typed plan's equal values find one group)
+    assert "..NewGroup(.pQ, tVals)" in long_branch
+    assert '^||IVG.CypherRun("g", tG) = $Char(1)_pVals' in _method("NewGroup")
     assert 'Set ^||IVG.CypherRun("g", tG) = tKeys' not in body
 
 
 def test_a_worker_exports_its_group_s_values_under_the_shared_json():
     body = _method("Export")
-    assert 'Set tStored = tK, tK = ..KeysJSON(.pQ, tK), ^IRIS.Temp.IVG.Cypher(pShare, "k", tK) = tStored' in body
+    # a typed plan's by its values' grouping key instead (spec 266 US3: two workers' 1 and 1.0 are one group)
+    assert ('Set tStored = tK, tK = $Select($Get(pQ("typed")) && ($Extract(tK) = $Char(1)): "d"_..GroupKey(.pQ, '
+            '$Extract(tK, 2, *)), 1: ..KeysJSON(.pQ, tK))') in body
+    assert 'Set ^IRIS.Temp.IVG.Cypher(pShare, "k", tK) = tStored' in body
 
 
 def test_the_merge_keeps_the_exported_values():

@@ -35,7 +35,16 @@ def _sql(cypher, typed=True):
 def _read(col):
     k = f"{col.rsplit('.', 1)[0]}.__k_{col.rsplit('.', 1)[1]}"
     return (f"CASE WHEN {k} = 'S' AND {col} = '' THEN CHAR(1) || 'J' || '\"\\u0000\"' "
-            f"WHEN {k} = 'S' THEN CHAR(1) || 'S' || {col} ELSE Graph_KG.CY_TYPED({col}) END")
+            f"WHEN {k} = 'S' THEN CHAR(1) || 'S' || {col} WHEN {k} = 'F' THEN CHAR(1) || 'D' || {col} "
+            f"WHEN {k} IN ('B', 'L', 'M') THEN CHAR(1) || 'J' || {col} "
+            f"ELSE Graph_KG.CY_TYPED({col}) END")
+
+
+def test_a_list_or_map_marked_l_or_m_reads_as_its_json():
+    """A node list holding NaN is marked L: its text is no JSON, so CY_TYPED alone answers the string; marked "J",
+    decode_typed_text reads it as the list holding the float, as TypedT marks it."""
+    assert "WHEN Stage1.__k_x IN ('B', 'L', 'M') THEN CHAR(1) || 'J' || Stage1.x " in _sql(
+        "MATCH (n:L) WITH n.p AS x RETURN x")
 
 
 def test_a_marked_nul_string_reads_as_its_json():
@@ -44,6 +53,16 @@ def test_a_marked_nul_string_reads_as_its_json():
     from iris_vector_graph.prop_values import read_prop_value
 
     assert read_prop_value("\x01J" + '"\\u0000"') == "\x00"
+
+
+def test_a_float_marked_f_reads_as_the_float():
+    """A ledger float, and a Python NaN or infinity (marker F, FloatText), reads as the float its text spells: CY_TYPED
+    read 'nan', 'inf' and '0.95' as strings (round10, SC-002 distinct_with cells). Marked "D", as CY_TYPED marks a
+    $DOUBLE, it decodes as the float."""
+    from iris_vector_graph.prop_values import read_prop_value
+
+    assert [read_prop_value("\x01D" + t) for t in ("0.95", "inf", "-inf")] == [0.95, float("inf"), float("-inf")]
+    assert read_prop_value("\x01Dnan") != read_prop_value("\x01Dnan")
 
 
 @pytest.fixture(autouse=True)
@@ -64,15 +83,21 @@ def test_a_later_with_carries_the_marker_on():
 
 
 def test_a_grouping_key_and_a_distinct_stage_include_the_marker():
+    """The value and its marker are one key, the value marked as the reader marks it, under the DISTINCT key
+    (test_266_typed_distinct_sql): 1 and 1.0 one group, the string 'true' and true two."""
+    k = KIND.format(p="p2")
+    key = f"GROUP BY %EXACT(Graph_KG.CY_SORT_T(CASE WHEN {k} IS NULL THEN p2.val WHEN {k} = 'S' AND p2.val = ''"
     sql = _sql("MATCH (n:L) WITH n.p AS x, count(*) AS c RETURN x, c")
-    assert "GROUP BY p2.val, " + KIND.format(p="p2") in sql
+    assert key in sql and "GROUP BY p2.val" not in sql
     sql = _sql("MATCH (n:L) WITH DISTINCT n.p AS x RETURN x")
-    assert "SELECT DISTINCT p2.val AS x, " + KIND.format(p="p2") + " AS __k_x" in sql
+    assert "SELECT p2.val AS x, " + k + " AS __k_x" in sql
+    assert key in sql
 
 
 def test_a_return_that_groups_by_the_column_groups_by_its_marker_too():
     sql = _sql("MATCH (n:L) WITH n.p AS x RETURN x, count(*) AS c")
-    assert "GROUP BY Stage1.x, Stage1.__k_x" in sql
+    assert "GROUP BY %EXACT(Graph_KG.CY_SORT_T(CASE WHEN Stage1.__k_x IS NULL THEN Stage1.x " in sql
+    assert "ELSE CHAR(1) || Stage1.__k_x || Stage1.x END, 'd'))" in sql
 
 
 def test_a_relationship_value_and_an_untyped_namespace_get_no_companion():

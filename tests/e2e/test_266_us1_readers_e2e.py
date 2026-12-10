@@ -152,11 +152,9 @@ _NOT_STRINGS = ("str_nul", "bool_true", "bool_false", "list_12", "list_empty", "
 KNOWN = {
     **{("list_element", c): "`[n.p][0]` reads its element through JSON_TABLE's VARCHAR column: a boolean as 1 / 0, a "
        "list or map as null (outside spec 266: the findings file)" for c in _NOT_STRINGS},
-    **{(r, "str_nul"): "a list or map's \"\\u0000\" reads as '' (_decode_empty_json_strings, 4.6.0 R274), and on a typed "
-       "namespace it is the marked string NUL: open design question for the lead" for r in ("collect", "properties",
-                                                                                            "map_element")},
-    **{("store_get_nodes", c): "IRISGraphStore.get_nodes reads CY_TYPED(val), not the row's typed read (asked of "
-       "t266-store, T025)" for c in ("str_true", "str_false", "str_list", "str_map", "str_nul", "str_40_list")},
+    **{(r, "str_nul"): "IRIS's JSON functions spell SQL's '' ($Char(0)) as \"\\u0000\", so the engine reads \"\\u0000\" "
+       "inside a list or map as '' (_decode_empty_json_strings, 4.6.0 R274) and the string NUL there cannot be told "
+       "from '' (KNOWN_ISSUES entry, spec 266 T077)" for r in ("collect", "properties", "map_element")},
 }
 
 

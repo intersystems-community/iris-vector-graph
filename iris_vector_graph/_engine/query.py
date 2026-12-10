@@ -2263,11 +2263,10 @@ class QueryMixin:
         plan = native_plan.plan_query(parsed, parameters)
         if plan is None or native_plan.native_gate(self) is not None or self._names_mapped_label(parsed):
             return None
-        if self._typed_storage and native_plan.reads_stored_values(plan):
-            # spec 266 T029 (c): the executor reads stored bytes with no marker; the SQL path reads them typed
-            self._typed_rerouted_sql = getattr(self, "_typed_rerouted_sql", 0) + 1
-            logger.debug("typed namespace: a native plan that reads stored values runs on the SQL path")
-            return None
+        if self._typed_storage:
+            # spec 266: the executor reads each value by its marker and compares through Graph.KG.Cypher.TypedCmp, as
+            # the SQL twin CY_JCMP_T does; a plan without the key (a 4.8.0 engine's) compares stored text as 4.8.0 did
+            plan = dict(plan, typed=1)
         sql_query = None
         if "columns" not in plan:
             # A planned query is translated anyway, not run: its SELECT aliases and decoders are the SQL path's, so

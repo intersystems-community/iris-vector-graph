@@ -67,3 +67,20 @@ def test_every_cell_has_a_statement_and_a_unique_id():
     for c in cells:
         q, params = fm.statement(c, "t266x")
         assert params["t"].startswith("t266xf") and ("$v" in q) == ("v" in params)
+
+
+def test_the_native_planner_takes_exactly_the_native_planned_cells():
+    """On the native surface a cell the planner takes runs natively (test_cell asserts it ran there); this holds the
+    planner to fm.Cell.native_planned offline, so a decline shows here rather than as a SQL answer."""
+    from iris_vector_graph.cypher import native_plan
+    from iris_vector_graph.cypher.parser import parse_query
+
+    wrong = []
+    for c in fm.cells():
+        if c.surface != "native":
+            continue
+        q, params = fm.statement(c, "t266x")
+        planned = native_plan.plan_query(parse_query(q), params) is not None
+        if planned != c.native_planned:
+            wrong.append((c.id, planned))
+    assert not wrong, wrong[:10]

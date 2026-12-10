@@ -565,7 +565,9 @@ ClassMethod Export(ByRef pQ, pShare As %Integer) [ Private ]
 		Quit:tG=""
 		// keyed by the keys' JSON, which the workers share; the value is the group as stored (its values), so the merged
 		// group writes its row as one process would: the JSON alone wrote a whole $DOUBLE 5.0 as 5 (4.6.0 R273)
-		Set tStored = tK, tK = ..KeysJSON(.pQ, tK), ^IRIS.Temp.IVG.Cypher(pShare, "k", tK) = tStored
+		// a typed plan's by its values' grouping key (GroupKey), so two workers' 1 and 1.0 merge as one process's do
+		Set tStored = tK, tK = $Select($Get(pQ("typed")) && ($Extract(tK) = $Char(1)): "d"_..GroupKey(.pQ, $Extract(tK, 2, *)), 1: ..KeysJSON(.pQ, tK))
+		Set ^IRIS.Temp.IVG.Cypher(pShare, "k", tK) = tStored
 		For tJ = 1:1:$ListLength(tAggs) {
 			Set tA = $List(tAggs, tJ)
 			// count(DISTINCT) of any node but the split one: two workers may hold the same member
@@ -613,6 +615,9 @@ ClassMethod CrossFilters(pPlan As %DynamicObject, ByRef pQ, pAnchor As %Integer)
 ClassMethod Compile(pPlan As %DynamicObject, Output pQ) [ Private ]
 {
 	Kill pQ
+	// spec 266: a typed namespace's engine sends "typed": 1, and the node checks compare by kind (TypedOK); a plan
+	// without it (a 4.8.0 engine's) compares stored text as 4.8.0 did
+	Set pQ("typed") = (pPlan.%Get("typed") = 1)
 	Set tIter = pPlan.%Get("nodes").%GetIterator()
 	While tIter.%GetNext(.tI, .tNode) {
 		Set pQ("n", tI, "labels") = ..ToList(tNode.%Get("labels"))
@@ -915,6 +920,7 @@ ClassMethod NodeOK(ByRef pQ, pI As %Integer, pKey, pGName As %String, pS As %Str
 		Continue:$List(tL, tJ)=pScanned
 		Return:'$Data(^KG("label", pKey, $List(tL, tJ), pS)) 0
 	}
+	Return:$Get(pQ("typed")) ..TypedOK(.pQ, pI, pGName, pS, .pB)
 	Set tP = pQ("n", pI, "props")
 	For tJ = 1:1:$ListLength(tP) {
 		Set tPair = $List(tP, tJ)
@@ -960,6 +966,51 @@ ClassMethod NodeOK(ByRef pQ, pI As %Integer, pKey, pGName As %String, pS As %Str
 		}
 		Return:'tOK 0
 	}
+	Quit 1
+}
+
+/// NodeOK's property checks for a typed plan ("typed": 1): node pS's inline map, comparisons and cross filters, each
+/// value read by its marker (TypedVal) and compared by Graph.KG.Cypher.TypedCmp.Cmp, the comparison the SQL twin
+/// Graph_KG.CY_JCMP_T makes (spec 266 US3). A plan's arguments are strings (native_plan._value); a missing property,
+/// or a comparison openCypher answers null, filters the row out.
+ClassMethod TypedOK(ByRef pQ, pI As %Integer, pGName As %String, pS As %String, ByRef pB) As %Boolean [ Private ]
+{
+	Set tP = pQ("n", pI, "props")
+	For tJ = 1:1:$ListLength(tP) {
+		Set tPair = $List(tP, tJ)
+		Return:'..TypedVal(pGName, pS, $List(tPair, 1), .tVal) 0
+		Return:'##class(Graph.KG.Cypher.TypedCmp).Cmp(tVal, "v", $Char(1)_"S"_$List(tPair, 2), "v", "=") 0
+	}
+	Set tX = pQ("n", pI, "cmp")
+	For tJ = 1:1:$ListLength(tX) {
+		Set tC = $List(tX, tJ), tProp = $List(tC, 1)
+		Return:'..TypedVal(pGName, pS, tProp, .tVal, .tRaw) 0
+		// the value as Props.Get answers it, for a grouping key on the same property (KeyValues)
+		Set pQ("pv", pI, tProp) = $ListBuild(pGName, pS, tRaw)
+		Return:'##class(Graph.KG.Cypher.TypedCmp).Cmp(tVal, "v", $Char(1)_"S"_$List(tC, 3), "v", $List(tC, 2)) 0
+	}
+	Set tX = $Get(pQ("n", pI, "x"))
+	For tJ = 1:1:$ListLength(tX) {
+		Set tC = $List(tX, tJ)
+		Return:'..TypedVal(pGName, pS, $List(tC, 1), .tVal) 0
+		Return:'..TypedVal(pGName, pB($List(tC, 3)), $List(tC, 4), .tArg) 0
+		Return:'##class(Graph.KG.Cypher.TypedCmp).Cmp(tVal, "v", tArg, "v", $List(tC, 2)) 0
+	}
+	Quit 1
+}
+
+/// Whether node pS has property pKey, with, in pVal, its value as TypedCmp reads an operand: Typed's marked form for
+/// text the row readers' guard admits, a stored '' as $Char(0), anything else as it is stored. pRaw: Props.Get's
+/// answer. A value marked Z (null) is no value.
+ClassMethod TypedVal(pGName As %String, pS As %String, pKey As %String, Output pVal As %String, Output pRaw As %String) As %Boolean [ Private ]
+{
+	Set (tVal, pRaw) = ##class(Graph.KG.Cypher.Props).Get(pGName, pS, pKey, .tFound)
+	Quit:'tFound 0
+	If $Case($Extract(tVal), "": 1, "[": 1, "{": 1, $Char(1): 1, $Char(0): (tVal = $Char(0)), "t": (tVal = "true"), "f": (tVal = "false"), "n": (tVal = "nan"), "i": (tVal = "inf"), "-": (((tVal = "-inf") || (($Find("0123456789", $Extract(tVal, 2)) > 1) && ($Find(tVal, ".") + $Find(tVal, "e")))) && ($ASCII($ListBuild(tVal), 2) < 3)), : (($Find("0123456789", $Extract(tVal)) > 1) && ($Find(tVal, ".") + $Find(tVal, "e")) && ($ASCII($ListBuild(tVal), 2) < 3))) {
+		Set tVal = ..Typed(pGName, pS, pKey, tVal, .tFound)
+		Quit:'tFound 0
+	}
+	Set pVal = $Select(tVal = "": $Char(0), 1: tVal)
 	Quit 1
 }
 
@@ -1287,14 +1338,39 @@ ClassMethod Emit(ByRef pQ, pGName As %String, ByRef pB, pW As %Integer = 1) [ Pr
 	Do ..Out(.pQ, tJSON)
 }
 
-/// Under DISTINCT, whether row pJSON was already written (and, if not, remember it); otherwise 0.
+/// Under DISTINCT, whether row pJSON was already written (and, if not, remember it); otherwise 0. A typed plan's row
+/// is keyed by its values (DistinctKey), an untyped one's by its text.
 ClassMethod Seen(ByRef pQ, pJSON As %String) As %Boolean [ Private ]
 {
 	Quit:'pQ("distinct") 0
-	Set tHash = $ZCRC(pJSON, 7)
-	Quit:$Data(^||IVG.CypherRun("seen", tHash, pJSON)) 1
-	Set ^||IVG.CypherRun("seen", tHash, pJSON) = ""
+	Set tKey = $Select($Get(pQ("typed")): ..DistinctKey(pJSON), 1: pJSON)
+	Set tHash = $ZCRC(tKey, 7)
+	Quit:$Data(^||IVG.CypherRun("seen", tHash, tKey)) 1
+	Set ^||IVG.CypherRun("seen", tHash, tKey) = ""
 	Quit 0
+}
+
+/// The DISTINCT key of a typed plan's row pJSON (spec 266 US3): each value's TypedCmp DISTINCT key (SortKey kind "d",
+/// the key SQL's typed DISTINCT groups by), one key for values openCypher's DISTINCT keeps as one (1, 1.0 and a ledger
+/// float's 1.0; -0.0 and 0.0; NaN), with a time's spelling kept. A string or number
+/// is read as Project pushed it (marked text, or a node row's bytes); '' is the empty string; a node, relationship,
+/// list or map value Project wrote whole keeps its JSON text.
+ClassMethod DistinctKey(pJSON As %String) As %String [ Private ]
+{
+	Set tKey = "", tIt = ##class(%Library.DynamicArray).%FromJSON(pJSON).%GetIterator()
+	While tIt.%GetNext(.tI, .tE, .tT) {
+		If (tT = "string") || (tT = "number") {
+			// %GetNext hands a JSON number back as text, which SortKey would key as the string: +tE is the number
+			Set tKey = tKey _ $ListBuild($Select(tE = "": "l", tT = "number": ##class(Graph.KG.Cypher.TypedCmp).SortKey(+tE, "d"), 1: ##class(Graph.KG.Cypher.TypedCmp).SortKey(tE, "d")))
+		} ElseIf tT = "null" {
+			Set tKey = tKey _ $ListBuild("z")
+		} ElseIf tT = "boolean" {
+			Set tKey = tKey _ $ListBuild("m" _ tE)
+		} Else {
+			Set tKey = tKey _ $ListBuild("x" _ tE.%ToJSON())
+		}
+	}
+	Quit tKey
 }
 
 /// Add one match to its group: ^||IVG.CypherRun("g", group) = $Char(1) and the keys' values (KeysJSON), or "[]" for
@@ -1375,8 +1451,7 @@ ClassMethod GroupOf(ByRef pQ, pGName As %String, ByRef pB) As %Integer [ Private
 				// it (KeysJSON): BI04's 34,054 forum titles, of which LIMIT 10 keeps 10
 				Set tG = $Get(^||IVG.CypherRun("grpv", tVals))
 				If tG = "" {
-					Set tG = $Increment(^||IVG.CypherRun("g")), ^||IVG.CypherRun("g", tG) = $Char(1)_tVals
-					Set ^||IVG.CypherRun("grpv", tVals) = tG
+					Set tG = ..NewGroup(.pQ, tVals), ^||IVG.CypherRun("grpv", tVals) = tG
 				}
 			} Else {
 				// found by its JSON, but stored as its values, as a short key is (4.6.0 R273): the JSON writes a whole
@@ -1384,14 +1459,53 @@ ClassMethod GroupOf(ByRef pQ, pGName As %String, ByRef pB) As %Integer [ Private
 				Set tKeys = ..Project(.pQ, pGName, .pB), tHash = $ZCRC(tKeys, 7)
 				Set tG = $Get(^||IVG.CypherRun("grp", tHash, tKeys))
 				If tG = "" {
-					Set tG = $Increment(^||IVG.CypherRun("g")), ^||IVG.CypherRun("g", tG) = $Char(1)_tVals
-					Set ^||IVG.CypherRun("grp", tHash, tKeys) = tG
+					Set tG = ..NewGroup(.pQ, tVals), ^||IVG.CypherRun("grp", tHash, tKeys) = tG
 				}
 			}
 			Set:pQ("hops")>0 ^||IVG.CypherRun("gc", tSig) = tG
 		}
 	}
 	Quit tG
+}
+
+/// The group of key values pVals (KeyValues' $List) met for the first time: on a typed plan (spec 266 US3) the group of
+/// equal values met before, found by GroupKey, as SQL's typed GROUP BY keys a value (CY_SORT_T(x, 'd')): 1 and 1.0
+/// one group, the string 'true' and true two; else a new group storing pVals. The caller records pVals for it.
+ClassMethod NewGroup(ByRef pQ, pVals As %List) As %Integer [ Private ]
+{
+	Set tTyped = $Get(pQ("typed")), tDK = "", tH = ""
+	If tTyped {
+		Set tDK = ..GroupKey(.pQ, pVals), tH = $ZCRC(tDK, 7), tN = ""
+		For {
+			Set tN = $Order(^||IVG.CypherRun("grpd", tH, tN), 1, tE)
+			Quit:tN=""
+			Return:$List(tE, 1)=tDK $List(tE, 2)
+		}
+	}
+	Set tG = $Increment(^||IVG.CypherRun("g")), ^||IVG.CypherRun("g", tG) = $Char(1)_pVals
+	Set:tTyped ^||IVG.CypherRun("grpd", tH, $Increment(^||IVG.CypherRun("grpd", tH))) = $ListBuild(tDK, tG)
+	Quit tG
+}
+
+/// A typed plan's grouping key of key values pVals: one $ListBuild item a key, a value's TypedCmp DISTINCT key
+/// (SortKey kind "d", as DistinctKey keys a row), a node, an id or a substring by its own spelling, a missing value
+/// null's "z" and a found '' the empty string's "l".
+ClassMethod GroupKey(ByRef pQ, pVals As %List) As %String [ Private ]
+{
+	Set tK = "", tRet = pQ("ret")
+	For tJ = 1:1:$ListLength(pVals) {
+		If '$ListData(pVals, tJ) {
+			Set tK = tK_$ListBuild("z")
+			Continue
+		}
+		Set tV = $List(pVals, tJ), tItem = $ListGet(tRet, tJ)
+		If ($ListGet(tItem, 2) = "__node") || ($ListGet(tItem, 2) = "__id") || ($ListGet(tItem, 3) '= "") {
+			Set tK = tK_$ListBuild("x"_tV)
+		} Else {
+			Set tK = tK_$ListBuild($Select(tV = "": "l", 1: ##class(Graph.KG.Cypher.TypedCmp).SortKey(tV, "d")))
+		}
+	}
+	Quit tK
 }
 
 /// A label scan with no hop whose matches are only counted, grouped by the scanned node's properties (BI01's shape),
@@ -1427,7 +1541,10 @@ ClassMethod ScanGroups(ByRef pQ, pI As %Integer, pKey, pGName As %String, pLabel
 				Set tVal = $ListGet($Get(@tData@(tId)), tSlot)
 				Set:tVal=$Char(0) tVal = ""  // a stored '' (Props.Get)
 				Set tV(tProp) = tVal
-				If '$Case(tOp, "=": tVal = tArg, "<>": tVal '= tArg, "<": tArg ]] tVal, ">": tVal ]] tArg, "<=": '(tVal ]] tArg), : '(tArg ]] tVal)) { Set tOK = 0 Quit }
+				If pQ("typed") {
+					// by kind (TypedOK's comparison)
+					If ('..TypedVal(pGName, tS, tProp, .tTV)) || ('##class(Graph.KG.Cypher.TypedCmp).Cmp(tTV, "v", $Char(1)_"S"_tArg, "v", tOp)) { Set tOK = 0 Quit }
+				} ElseIf '$Case(tOp, "=": tVal = tArg, "<>": tVal '= tArg, "<": tArg ]] tVal, ">": tVal ]] tArg, "<=": '(tVal ]] tArg), : '(tArg ]] tVal)) { Set tOK = 0 Quit }
 			}
 			Continue:'tOK
 			Set tVals = ""
@@ -1450,6 +1567,13 @@ ClassMethod ScanGroups(ByRef pQ, pI As %Integer, pKey, pGName As %String, pLabel
 					}
 					Set tVal = $ListGet($Get(@tData@(tId)), tSlot)
 					Set:tVal=$Char(0) tVal = ""  // a stored '' (Props.Get)
+				}
+				If ($ListGet(tItem, 3) = "") && ($Case($Extract(tVal), "": 1, "[": 1, "{": 1, $Char(1): 1, $Char(0): (tVal = $Char(0)), "t": (tVal = "true"), "f": (tVal = "false"), "n": (tVal = "nan"), "i": (tVal = "inf"), "-": (((tVal = "-inf") || (($Find("0123456789", $Extract(tVal, 2)) > 1) && ($Find(tVal, ".") + $Find(tVal, "e")))) && ($ASCII($ListBuild(tVal), 2) < 3)), : (($Find("0123456789", $Extract(tVal)) > 1) && ($Find(tVal, ".") + $Find(tVal, "e")) && ($ASCII($ListBuild(tVal), 2) < 3)))) {
+					Set tF = 1, tVal = ..Typed(pGName, tS, tProp, tVal, .tF)
+					If 'tF {
+						Set tVals = tVals_$ListBuild()
+						Continue
+					}
 				}
 				Set:$ListGet(tItem,3)'="" tVal = "s"_..Substring(tVal, $List(tItem, 3))
 				Set tVals = tVals_$ListBuild(tVal)
@@ -1599,7 +1723,11 @@ ClassMethod EmitGroups(ByRef pQ) [ Private ]
 				Set tSub(tJ) = +$Get(^||IVG.CypherRun("g", tG, tI + 1))
 				Continue
 			}
-			Set tSub(tJ) = ##class(Graph.KG.Cypher.SortKey).Key(..KeyValue(.pQ, tKeyJSON, tI, .tKeys), "x")
+			Set tKV = ..KeyFound(.pQ, tKeyJSON, tI, .tKeys, .tF)
+			// a typed plan's found '' is the empty string, keyed "l"; "" alone is a missing key, null's "z"
+			Set:$Get(pQ("typed"))&&tF&&(tKV="") tKV = $Char(0)
+			// a typed plan's unmarked key by its bytes, as the SQL path's CY_SORT_T(CY_TYPED_ID(...), 'v')
+			Set tSub(tJ) = $Select($Extract(tKV) = $Char(1): ..TKey(tKV), $Get(pQ("typed")): $Select(tKV = "": "z", $Extract(tKV) = "[": ##class(Graph.KG.Cypher.TypedCmp).SortKey(tKV, "v"), ($ASCII($ListBuild(tKV), 2) < 3) && ($IsValidNum(tKV) || (tKV = "NaN")): "l" _ tKV, 1: ##class(Graph.KG.Cypher.SortKey).Key(tKV, "x")), 1: ##class(Graph.KG.Cypher.SortKey).Key(tKV, "x"))
 		}
 		Set tSeq = $Increment(pQ("seq")), tEntry = $ListBuild("g", tG)
 		If tN = 1 {
@@ -1627,17 +1755,32 @@ ClassMethod EmitGroups(ByRef pQ) [ Private ]
 /// (BI04's 11,802 groups: half its time), else from the parsed row, kept in pKeys for the group's other keys.
 ClassMethod KeyValue(ByRef pQ, pStored As %String, pI As %Integer, ByRef pKeys) As %String [ Private ]
 {
+	Quit ..KeyFound(.pQ, pStored, pI, .pKeys)
+}
+
+/// Key pI of a group's stored keys pStored, as KeyValue answers it; pFound is 0 for a missing (null) key, which
+/// answers "" as a found '' does.
+ClassMethod KeyFound(ByRef pQ, pStored As %String, pI As %Integer, ByRef pKeys, Output pFound As %Boolean) As %String [ Private ]
+{
+	Set pFound = 1
 	// only Group stores the $List form, with pQ("ret") its keys (a second stage's groups are JSON: Stage2)
 	Set tItem = $Select($Extract(pStored) = $Char(1): $List(pQ("ret"), pI + 1), 1: "")
 	If (tItem '= "") && ($List(tItem, 2) '= "__node") {
 		Set tVals = $Extract(pStored, 2, *)
-		Quit:'$ListData(tVals,pI+1) ""
+		If '$ListData(tVals, pI + 1) {
+			Set pFound = 0
+			Quit ""
+		}
 		// a substring key and an id are stored marked as a string ("s" and its value)
 		Quit:($ListGet(tItem,3)'="")||($List(tItem,2)="__id") $Extract($List(tVals, pI + 1), 2, *)
 		Quit $List(tVals, pI + 1)
 	}
 	Set:'$IsObject($Get(pKeys)) pKeys = ##class(%Library.DynamicArray).%FromJSON(..KeysJSON(.pQ, pStored))
-	Quit $Select(pKeys.%GetTypeOf(pI) = "null": "", 1: pKeys.%Get(pI))
+	If pKeys.%GetTypeOf(pI) = "null" {
+		Set pFound = 0
+		Quit ""
+	}
+	Quit pKeys.%Get(pI)
 }
 
 ClassMethod KeysJSON(ByRef pQ, pStored As %String, pOut As %Boolean = 0) As %String [ Private ]
@@ -1653,7 +1796,7 @@ ClassMethod KeysJSON(ByRef pQ, pStored As %String, pOut As %Boolean = 0) As %Str
 			Do tRow.%Push(##class(%Library.DynamicArray).%New().%Push($List(tNode, 1)).%Push($List(tNode, 2)))
 		} ElseIf ($ListGet(tItem, 3) '= "") || ($List(tItem, 2) = "__id") {
 			Do tRow.%Push($Extract($List(tVals, tJ), 2, *), "string")
-		} ElseIf pOut {
+		} ElseIf pOut || ($Extract($List(tVals, tJ)) = $Char(1)) {
 			Do ..PushOut(tRow, $List(tVals, tJ))
 		} Else {
 			Do tRow.%Push($List(tVals, tJ))
@@ -1698,7 +1841,18 @@ ClassMethod OrderKey(ByRef pQ, pGName As %String, ByRef pB, pJ As %Integer) As %
 	// the id sorts as the SQL path's CY_SORT_KEY(node_id, 'x') does: a number-like id as the number
 	Quit:$List(tItem,2)="__id" ##class(Graph.KG.Cypher.SortKey).Key(pB($List(tItem, 1)), "x")
 	Set tVal = ##class(Graph.KG.Cypher.Props).Get(pGName, pB($List(tItem, 1)), $List(tItem, 2), .tFound)
-	Quit ##class(Graph.KG.Cypher.SortKey).Key($Select(tFound: tVal, 1: ""), "x")
+	If tFound && ($Case($Extract(tVal), "": 1, "[": 1, "{": 1, $Char(1): 1, $Char(0): (tVal = $Char(0)), "t": (tVal = "true"), "f": (tVal = "false"), "n": (tVal = "nan"), "i": (tVal = "inf"), "-": (((tVal = "-inf") || (($Find("0123456789", $Extract(tVal, 2)) > 1) && ($Find(tVal, ".") + $Find(tVal, "e")))) && ($ASCII($ListBuild(tVal), 2) < 3)), : (($Find("0123456789", $Extract(tVal)) > 1) && ($Find(tVal, ".") + $Find(tVal, "e")) && ($ASCII($ListBuild(tVal), 2) < 3)))) {
+		Set tVal = ..Typed(pGName, pB($List(tItem, 1)), $List(tItem, 2), tVal, .tFound)
+		Return:tFound&&($Extract(tVal)=$Char(1)) ..TKey(tVal)
+	}
+	Quit:'tFound "z"
+	// a typed plan reads an unmarked value by its bytes, as CY_SORT_ID does; a stored '' (Props.Get's "") is ''
+	If $Get(pQ("typed")) {
+		Set:tVal="" tVal = $Char(0)
+		// TypedCmp.SortKey(tVal, "v") in one call (tests/unit/test_266_native_guard.py holds the two to one rule)
+		Quit $Select(tVal = "": "z", $Extract(tVal) = "[": ##class(Graph.KG.Cypher.TypedCmp).SortKey(tVal, "v"), ($ASCII($ListBuild(tVal), 2) < 3) && ($IsValidNum(tVal) || (tVal = "NaN")): "l" _ tVal, 1: ##class(Graph.KG.Cypher.SortKey).Key(tVal, "x"))
+	}
+	Quit ##class(Graph.KG.Cypher.SortKey).Key(tVal, "x")
 }
 
 /// Cut the sort tree back to its first pQ("limit") rows in the order EmitSorted writes them. A later match only files
@@ -1765,6 +1919,9 @@ ClassMethod KeyValues(ByRef pQ, pGName As %String, ByRef pB) As %List [ Private 
 		} Else {
 			Set tVal = ##class(Graph.KG.Cypher.Props).Get(pGName, tS, tProp, .tFound)
 		}
+		If tFound && ($ListGet(tItem, 3) = "") && ($Case($Extract(tVal), "": 1, "[": 1, "{": 1, $Char(1): 1, $Char(0): (tVal = $Char(0)), "t": (tVal = "true"), "f": (tVal = "false"), "n": (tVal = "nan"), "i": (tVal = "inf"), "-": (((tVal = "-inf") || (($Find("0123456789", $Extract(tVal, 2)) > 1) && ($Find(tVal, ".") + $Find(tVal, "e")))) && ($ASCII($ListBuild(tVal), 2) < 3)), : (($Find("0123456789", $Extract(tVal)) > 1) && ($Find(tVal, ".") + $Find(tVal, "e")) && ($ASCII($ListBuild(tVal), 2) < 3)))) {
+			Set tVal = ..Typed(pGName, tS, tProp, tVal, .tFound)
+		}
 		If 'tFound {
 			Set tVals = tVals_$ListBuild()
 			Continue
@@ -1774,6 +1931,35 @@ ClassMethod KeyValues(ByRef pQ, pGName As %String, ByRef pB) As %List [ Private 
 		Set tVals = tVals_$ListBuild(tVal)
 	}
 	Quit tVals
+}
+
+/// Stored value pVal of node value (pGName, pS, pKey), as Props.Get answers it (or with a stored '' as $Char(0)), in
+/// the form the executor carries a typed value in (spec 266; FR-026 exempts this class, spec Clarifications
+/// 2026-12-09): pVal itself when its bytes read as it is, else $Char(1), its marker's letter (S B I F L M) and its
+/// stored text. Callers look the marker up only behind the row readers' guard (typed_kinds.node_guard: '', 'true',
+/// 'false', text starting [ { or $Char(1), and string text of a ledger float's FloatText shape, typed_kinds.
+/// node_float_guard_os: nan, inf, -inf, or a digit after an optional - with a . or an e in the text). Unmarked text
+/// starting $Char(1) is a string, as CY_TYPED_T reads it. A marker Z (null) sets pFound to 0. PushOut writes the form as CY_TYPED_T marks it; TKey sorts it as CY_SORT_T does.
+ClassMethod Typed(pGName As %String, pS As %String, pKey As %String, pVal As %String, ByRef pFound As %Boolean) As %String [ Private ]
+{
+	Quit:(pS="")||(pKey="") pVal
+	Set tM = $Get(^IVG.PropType($Select(pGName = "": $Char(0), 1: pGName), pS, pKey))
+	If tM = "" {
+		Quit:$Extract(pVal)'=$Char(1) pVal
+		Set tM = "S"
+	} ElseIf tM = "Z" {
+		Set pFound = 0
+		Quit ""
+	}
+	// a stored $Char(0) marked S is the one-character string (TypedProps.GetT)
+	Quit $Char(1)_tM_$Select((pVal = "") && (tM = "S"): $Char(0), 1: pVal)
+}
+
+/// The sort key of a typed value pV (Typed's form, or the form PushOut writes, which a second stage's keys hold):
+/// TypedCmp.SortKey's, the key Graph_KG.CY_SORT_T writes.
+ClassMethod TKey(pV As %String) As %String [ Private ]
+{
+	Quit ##class(Graph.KG.Cypher.TypedCmp).SortKey(pV, "")
 }
 
 /// A key's function pFn, $ListBuild("substring", start, length or -1), of value pVal: the SQL path's
@@ -1788,13 +1974,14 @@ ClassMethod Substring(pVal As %String, pFn As %List) As %String [ Private ]
 /// Push stored value pVal onto result row pRow (4.6.0 R263). JSON writes a $DOUBLE that is whole as an integer (5.0 as
 /// 5, 1E20 as 100000000000000000000), so the native path answered RETURN n.g of a stored 5.0 as 5 where the SQL path
 /// (CY_TYPED) answers 5.0: a $DOUBLE goes as CY_TYPED marks it, $Char(1) "D" and its text, and a string that begins
-/// with $Char(1) as $Char(1) "S" and itself; the engine decodes both (prop_values.decode_typed_text, the columns the
-/// SQL path reads through CY_TYPED). Anything else is pushed untyped, as before. A value of 40 characters or more is a
-/// string (CY_TYPED's $ListBuild guard). Only rows written out use it: group keys and the second stage's rows compare
+/// with $Char(1) as $Char(1) "S" and itself (Typed reads it so); the engine decodes both (prop_values.decode_typed_text,
+/// the columns the SQL path reads through CY_TYPED). A value Typed read with its marker is pushed as CY_TYPED_T marks it
+/// (spec 266). Anything else is pushed untyped, as before. A value of 400 characters or more is a
+/// string (CY_TYPED's $ListBuild guard: a $DOUBLE's text runs to 310). Only rows written out use it: group keys and the second stage's rows compare
 /// the values themselves.
 ClassMethod PushOut(pRow As %Library.DynamicArray, pVal As %String) [ Private ]
 {
-	If $Length(pVal) < 40 {
+	If $Length(pVal) < 400 {
 		Set tT = $ASCII($ListBuild(pVal), 2)
 		If (tT = 8) || (tT = 9) {
 			Do pRow.%Push($Char(1)_"D"_pVal, "string")
@@ -1802,7 +1989,9 @@ ClassMethod PushOut(pRow As %Library.DynamicArray, pVal As %String) [ Private ]
 		}
 	}
 	If $Extract(pVal) = $Char(1) {
-		Do pRow.%Push($Char(1)_"S"_pVal, "string")
+		// a value Typed read: $Char(1), its marker's letter as CY_TYPED_T spells it (S a string, J a boolean, list or
+		// map's JSON, N an integer, D a float), and its text
+		Do pRow.%Push($Char(1)_$Case($Extract(pVal, 2), "B": "J", "L": "J", "M": "J", "I": "N", "F": "D", : $Extract(pVal, 2))_$Extract(pVal, 3, *), "string")
 		Quit
 	}
 	Do pRow.%Push(pVal)
@@ -1826,11 +2015,14 @@ ClassMethod Project(ByRef pQ, pGName As %String, ByRef pB, pOut As %Boolean = 0)
 			Continue
 		}
 		Set tVal = ##class(Graph.KG.Cypher.Props).Get(pGName, pB($List(tItem, 1)), $List(tItem, 2), .tFound)
+		If tFound && ($ListGet(tItem, 3) = "") && ($Case($Extract(tVal), "": 1, "[": 1, "{": 1, $Char(1): 1, $Char(0): (tVal = $Char(0)), "t": (tVal = "true"), "f": (tVal = "false"), "n": (tVal = "nan"), "i": (tVal = "inf"), "-": (((tVal = "-inf") || (($Find("0123456789", $Extract(tVal, 2)) > 1) && ($Find(tVal, ".") + $Find(tVal, "e")))) && ($ASCII($ListBuild(tVal), 2) < 3)), : (($Find("0123456789", $Extract(tVal)) > 1) && ($Find(tVal, ".") + $Find(tVal, "e")) && ($ASCII($ListBuild(tVal), 2) < 3)))) {
+			Set tVal = ..Typed(pGName, pB($List(tItem, 1)), $List(tItem, 2), tVal, .tFound)
+		}
 		If 'tFound {
 			Do tRow.%Push("", "null")
 		} ElseIf $ListGet(tItem, 3) '= "" {
 			Do tRow.%Push(..Substring(tVal, $List(tItem, 3)), "string")
-		} ElseIf pOut {
+		} ElseIf pOut || ($Extract(tVal) = $Char(1)) {
 			Do ..PushOut(tRow, tVal)
 		} Else {
 			Do tRow.%Push(tVal)  // untyped: a stored number stays a number, a string a string, as the driver reports them

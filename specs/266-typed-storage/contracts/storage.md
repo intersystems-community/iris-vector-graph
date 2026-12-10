@@ -96,8 +96,11 @@ read with SQL (`SELECT graph_id, s, "key", val ... WHERE %ID = ?`). A table rebu
 process that has already read it keeps the old slots until that process ends. `TypedPropWrite.SetValT` finds the
 row's natural key the same way.
 
-**Old names.** `CY_TYPED`, `CY_SORT_KEY` and every other existing function keep their 4.8.0 bodies (FR-026). A 4.8.0
-translator calling them answers as 4.8.0 does, and a 4.8.0 redeploy leaves the `_ID` and `_T` functions in place.
+**Old names.** `CY_SORT_KEY` and the other existing functions keep their 4.8.0 bodies (FR-026), with the exceptions
+`tests/unit/test_266_old_names_unchanged.py` lists in `CHANGED_IN_PLACE`, each with its reason (spec 31486f20: an
+older IVG on an upgraded namespace is unsupported). `CY_TYPED` is one: its `$DOUBLE` type test reads text up to 400
+characters, as `CY_TYPED_ID`, `CY_TYPED_T`, `CY_TYPED_AT` and the native `PushOut` do, because a `$DOUBLE` such as
+`1e300` spells about 310 digits. A 4.8.0 redeploy leaves the `_ID` and `_T` functions in place.
 
 ## Every reader has a twin or an exemption
 
@@ -113,7 +116,7 @@ function in the "twin" column is applied to a stored property or qualifier leaf.
 | `CY_RETYPE_MAP`                                                             | `CY_RPROPS_MAP_T`                                                                             |
 | `CY_VLP_PATHS`, `CY_VLP_CHAIN` (each reads `CY_RETYPE_MAP`)                 | `CY_VLP_PATHS_T`, `CY_VLP_CHAIN_T`                                                            |
 | `CY_SORT_KEY`                                                               | `CY_SORT_ID` over a row, `CY_SORT_T` otherwise                                                |
-| `CY_JCMP`, `CY_CMP`, `number_spellings` filters                             | `CY_JCMP_T`, `CY_CMP_T`                                                                       |
+| `CY_JCMP`, `CY_CMP`, `number_spellings` filters                             | `CY_JCMP_T` for both (`Graph.KG.Cypher.TypedCmp.Cmp`, which typed native plans also call)     |
 | `CY_VALUE_TYPE`                                                             | `CY_VALUE_TYPE_T`                                                                             |
 | `CY_LIST_ELEM`, `CY_JSON_LISTMAP` over a stored value                       | `CY_LIST_ELEM_T`, `CY_JSON_LISTMAP_T` (a stored string that spells a list is no list)         |
 | `CY_TOSTRING`, `CY_REL_TOSTRING`, `CY_STR_SIZE`, `CY_ARITH`                 | `_T` twins of each                                                                            |
