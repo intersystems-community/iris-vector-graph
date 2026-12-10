@@ -20,72 +20,72 @@ namespaces, under `nice`, 8 cores, one heavy run at a time. Ports come from `tes
 - [x] T001 Rebase `266-typed-storage` onto release-4.9.0 after item 11's bulk and trigger branch merges, and confirm
       the `rdf_edges` BEFORE trigger and the `%NOTRIGGER` loader insert are in `iris_vector_graph/bulk_loader.py` and
       `iris_src/src/Graph/KG/Adjacency.cls`
-- [ ] T002 [P] Add the value-kind fixture (every kind in the spec's Edge Cases: `'true'`, `'false'`, `'[1, 2]'`,
+- [x] T002 [P] Add the value-kind fixture (every kind in the spec's Edge Cases: `'true'`, `'false'`, `'[1, 2]'`,
       `'{"a": 1}'`, `"\u0000"`, `''`, `'0.95'`, `'.95'`, `'inf'`, `'P1D'`, `'1'`, `'True'`, a string starting
       `$Char(1)`, a 40-character string, `1.0`, `1e20`, `-0.0`, NaN, both infinities, `[]`, `{}`, nested lists and
       maps, `True`, `None`) in `tests/fixtures/typed_values.py`, with openCypher's answer for each recorded from Neo4j or
       the TCK in `tests/fixtures/typed_values_oracle.json`
-- [ ] T003 [P] Add a legacy-namespace builder that installs the released 4.8.0 wheel into its own venv (never `/tmp`;
+- [x] T003 [P] Add a legacy-namespace builder that installs the released 4.8.0 wheel into its own venv (never `/tmp`;
       under `~/.cache/ivg-bench/spec-266/venv480`) and writes the T002 fixture through 4.8.0's writers, in
       `tests/e2e/helpers/legacy_480.py`
-- [ ] T004 [P] Add a helper that reads `^IVG.PropType`, `^IVG.QualType` and `^IVG.EdgePropType` for a row through
+- [x] T004 [P] Add a helper that reads `^IVG.PropType`, `^IVG.QualType` and `^IVG.EdgePropType` for a row through
       the Native API, in `tests/e2e/helpers/typed_markers.py`
 
 ## Phase 2: Foundation (blocks every user story)
 
 ### Tests first
 
-- [ ] T005 [P] Unit tests for the marker rule of data-model.md ("a marker only when the kind differs from 4.8.0's
+- [x] T005 [P] Unit tests for the marker rule of data-model.md ("a marker only when the kind differs from 4.8.0's
       reading of the bytes"), one case per fixture value, node and relationship; and that the generated read guard is true for every marked
       case and false for every other, in
       `tests/unit/test_266_marker_rule.py`
-- [ ] T006 [P] E2E tests for `Graph.KG.TypedStore` set/get/kill by natural key, default and named graph, in
+- [x] T006 [P] E2E tests for `Graph.KG.TypedStore` set/get/kill by natural key, default and named graph, in
       `tests/e2e/test_266_typedstore_e2e.py`
-- [ ] T007 [P] E2E trigger tests on `rdf_props` and `rdf_edges`: the marker is killed by every older-style UPDATE
+- [x] T007 [P] E2E trigger tests on `rdf_props` and `rdf_edges`: the marker is killed by every older-style UPDATE
       (identical text, same text other kind, `%NOCHECK`, `%NOINDEX`, `%NOLOCK`, `%NOJOURN`, object save), by DELETE,
       and kept by `%NOTRIGGER`; rows of the default graph (NULL or `''` `graph_id`) and with a NULL `ekey` (no
       `<SUBSCRIPT>`, and a 4.8.0 write still succeeds); on `rdf_edges` with the spec 252 functional index declared and not, beside item 11's
       BEFORE trigger, in `tests/e2e/test_266_triggers_e2e.py`
-- [ ] T008 [P] E2E test that a staged marker of a typed UPDATE lands after the statement and is gone after a failed or
+- [x] T008 [P] E2E test that a staged marker of a typed UPDATE lands after the statement and is gone after a failed or
       rolled-back statement, in `tests/e2e/test_266_staging_e2e.py`
-- [ ] T009 [P] E2E test of the fingerprint check: after the 4.8.0 wheel's `initialize_schema()` (T003), a 4.9.0 typed
+- [x] T009 [P] E2E test of the fingerprint check: after the 4.8.0 wheel's `initialize_schema()` (T003), a 4.9.0 typed
       write raises `ivg_typed_classes_not_deployed`, and 4.9.0's `initialize_schema()` redeploys, in
       `tests/e2e/test_266_fingerprint_e2e.py`
-- [ ] T010 [P] Write the SC-001 matrix (every N/E/i writer x every 1c reader x every T002 kind, default and named
+- [x] T010 [P] Write the SC-001 matrix (every N/E/i writer x every 1c reader x every T002 kind, default and named
       graph) as strict xfails in `tests/e2e/test_266_matrix_e2e.py`, and the SC-002 filter matrix (`=`, `<>`, `IN`,
       `<`, `<=`, `>`, `>=`, inline map, `$param`, `WITH` column, `ORDER BY`, `DISTINCT`) in
       `tests/e2e/test_266_filter_matrix_e2e.py`
-- [ ] T011 [P] Integration tests at the SQL layer for each new function in contracts/storage.md (`CY_TYPED_T`,
+- [x] T011 [P] Integration tests at the SQL layer for each new function in contracts/storage.md (`CY_TYPED_T`,
       `CY_PROPS_MAP_T`, `CY_RPROP_T`, `CY_RPROPS_MAP_T`, `CY_SORT_T`, `CY_JCMP_T`, `CY_QSET_T`), called from SQL and
       from ObjectScript, in `tests/integration/test_266_typed_udfs.py`
-- [ ] T012 [P] Unit test that every pre-existing `CY_*` function and `Graph.KG.*` method name keeps its 4.8.0 body
+- [x] T012 [P] Unit test that every pre-existing `CY_*` function and `Graph.KG.*` method name keeps its 4.8.0 body
       (FR-026; compare against the 4.8.0 source tree) in `tests/unit/test_266_old_names_unchanged.py`
 
 ### Implementation
 
-- [ ] T012b [P] Static test (contracts/storage.md "Every reader has a twin or an exemption"): translate the TCK
+- [x] T012b [P] Static test (contracts/storage.md "Every reader has a twin or an exemption"): translate the TCK
       scenarios and the T010 matrix for a typed namespace and assert no old-name reader is applied to a stored property
       or qualifier leaf; and that no IVG delete statement uses `%NOTRIGGER`; in `tests/unit/test_266_no_old_readers.py`
-- [ ] T012c [P] E2E tests: the `val_key` backfill (N22) keeps every marker; a `TRUNCATE`, a graph drop and a test
+- [x] T012c [P] E2E tests: the `val_key` backfill (N22) keeps every marker; a `TRUNCATE`, a graph drop and a test
       reset kill the markers in scope; a `BulkLoader` insert at a key holding a stale marker leaves it unmarked; the
       engine raises `ivg_typed_classes_not_deployed` at connect after a 4.8.0 redeploy, before any read; in
       `tests/e2e/test_266_marker_hygiene_e2e.py`
-- [ ] T013 Create `iris_src/src/Graph/KG/TypedStore.cls`, `TypedPropWrite.cls`, `Cypher/TypedProps.cls` and
+- [x] T013 Create `iris_src/src/Graph/KG/TypedStore.cls`, `TypedPropWrite.cls`, `Cypher/TypedProps.cls` and
       `TypedLedgerApply.cls` (new classes, contracts/storage.md); `TypedStore` holds (`SetProp`, `GetProp`, `KillProp`, `SetQual`, `GetQual`,
       `KillQual`, `Stage`, `Flush`, `CheckDeployed`), pure ObjectScript (AGENTS.md hard rule 2); run the
       objectscript-guardrails and objectscript-review checklists first
-- [ ] T014 Add the four triggers of contracts/storage.md to the table setup in `iris_vector_graph/schema.py` and the
+- [x] T014 Add the four triggers of contracts/storage.md to the table setup in `iris_vector_graph/schema.py` and the
       idempotent install step to `initialize_schema()` in `iris_vector_graph/_engine/schema.py`, with `^IVG.Typed("on")`
       and the fingerprint
-- [ ] T015 Add the new UDFs (`CY_TYPED_T`, `CY_PROPS_MAP_T`, `CY_RPROP_T`, `CY_RPROPS_MAP_T`, `CY_SORT_T`,
+- [x] T015 Add the new UDFs (`CY_TYPED_T`, `CY_PROPS_MAP_T`, `CY_RPROP_T`, `CY_RPROPS_MAP_T`, `CY_SORT_T`,
       `CY_JCMP_T`, `CY_QSET_T`) to `iris_vector_graph/schema.py`; add `Prop_SetT`/`SetValT` to
       `iris_src/src/Graph/KG/TypedPropWrite.cls` and `GetT` to `iris_src/src/Graph/KG/Cypher/TypedProps.cls`
-- [ ] T016 Live checks from plan Phase 2 step 3 (does IRIS keep `1.0` and `1e+20` in `%Set(..., "number")`; float
+- [x] T016 Live checks from plan Phase 2 step 3 (does IRIS keep `1.0` and `1e+20` in `%Set(..., "number")`; float
       text inside a list; any 4.8.0 direct global write to `rdf_edges`), recorded with numbers in research.md R4
-- [ ] T017 Typed reads in `iris_vector_graph/cypher/translator.py`: `RETURN x.p` and `ORDER BY x.p` through the row
+- [x] T017 Typed reads in `iris_vector_graph/cypher/translator.py`: `RETURN x.p` and `ORDER BY x.p` through the row
       readers `CY_TYPED_ID` / `CY_SORT_ID`, `properties(x)` through `CY_PROPS_MAP_T`, `RETURN r.p` through `CY_RPROP_T`
       behind the leaf guard, behind a module flag so the reads can be measured on and off
-- [ ] T018 **Gate SC-005.** Benchmark script `scripts/bench/typed_read_spike.py`: 100,000 nodes, shapes `RETURN n.a,
+- [ ] T018 **Gate SC-005.** Benchmark script `scripts/bench/typed_read_spike.py`: 100,000 nodes, shapes `RETURN n.a, **Deferred to the next release (Tom, 2026-12-10).**
 n.b, n.c`, `properties(n)`, `ORDER BY n.p`, a filter, a relationship `RETURN r.p`; at least 10 interleaved A/B
       runs each on the Studio, medians and spread. Every shape within 5% of typed reads off. If any shape is over, stop
       and report to the lead. No user story starts before this
@@ -99,37 +99,37 @@ n.b, n.c`, `properties(n)`, `ORDER BY n.p`, a filter, a relationship `RETURN r.p
 
 ### Tests first
 
-- [ ] T020 [P] [US1] Unit tests for `prop_values.decode_typed_text` with the new "S" meaning and the marker kinds in
+- [x] T020 [P] [US1] Unit tests for `prop_values.decode_typed_text` with the new "S" meaning and the marker kinds in
       `tests/unit/test_266_decode.py`
-- [ ] T021 [P] [US1] E2E tests, one per node writer `N1`-`N24` (N25 is read-only: assert it writes nothing), that the
+- [x] T021 [P] [US1] E2E tests, one per node writer `N1`-`N24` (N25 is read-only: assert it writes nothing), that the
       string kinds of T002 are stored with the expected marker and unchanged bytes, and that a write of the same text
       as another kind (30 over `'30'`, `true` over `'true'`) writes (FR-003), in
       `tests/e2e/test_266_us1_node_writers_e2e.py`
-- [ ] T022 [P] [US1] E2E tests, one per reader in inventory 1c, that a stored `'true'`, `'[1, 2]'`, `'{"a": 1}'`,
+- [x] T022 [P] [US1] E2E tests, one per reader in inventory 1c, that a stored `'true'`, `'[1, 2]'`, `'{"a": 1}'`,
       `"\u0000"` reads back as the string, and the boolean, list, map and `''` as themselves, including REST, Bolt
       (packed type) and GraphQL, in `tests/e2e/test_266_us1_readers_e2e.py`
-- [ ] T023 [P] [US1] E2E test of spec US1 scenario 1 and quickstart "A string stays a string" verbatim in
+- [x] T023 [P] [US1] E2E test of spec US1 scenario 1 and quickstart "A string stays a string" verbatim in
       `tests/e2e/test_266_us1_quickstart_e2e.py`
 
 ### Implementation
 
-- [ ] T024 [US1] Python node writers set markers: `create_node`, `store_node`, `bulk_create_nodes` (both paths),
+- [x] T024 [US1] Python node writers set markers: `create_node`, `store_node`, `bulk_create_nodes` (both paths),
       endpoint `id` rows, `reify_edge`, `load_networkx`, `import_rdf` in `iris_vector_graph/_engine/nodes_edges.py`,
       `iris_vector_graph/_engine/schema.py`, `iris_vector_graph/_engine/snapshot.py`
-- [ ] T025 [US1] `BulkLoader.load_nodes` sets markers for ambiguous strings after its insert in
+- [x] T025 [US1] `BulkLoader.load_nodes` sets markers for ambiguous strings after its insert in
       `iris_vector_graph/bulk_loader.py`; `IRISSqlStore` bulk nodes in `iris_vector_graph/stores/iris_sql_store.py`
-- [ ] T026 [US1] ObjectScript writers: `Graph.KG.EdgeScan` (`BulkIngestNodesSQL`, `RegisterDefaultNode`),
+- [x] T026 [US1] ObjectScript writers: `Graph.KG.EdgeScan` (`BulkIngestNodesSQL`, `RegisterDefaultNode`),
       `Graph.KG.FHIRGraph` property writes, through `TypedStore` in `iris_src/src/Graph/KG/EdgeScan.cls` and
       `iris_src/src/Graph/KG/FHIRGraph.cls`
-- [ ] T027 [US1] Cypher node writes (`CREATE`, `SET`, `+=`, `= map`, `MERGE ON CREATE/ON MATCH`, `FOREACH ... SET`)
+- [x] T027 [US1] Cypher node writes (`CREATE`, `SET`, `+=`, `= map`, `MERGE ON CREATE/ON MATCH`, `FOREACH ... SET`)
       call the typed names and stage markers in `iris_vector_graph/cypher/translator.py`
-- [ ] T028 [US1] Readers: `RETURN x.p`, `properties(x)`, whole node, `collect(n)`, `WITH` columns, list and map
+- [x] T028 [US1] Readers: `RETURN x.p`, `properties(x)`, whole node, `collect(n)`, `WITH` columns, list and map
       elements, path elements, `CALL` yields read through `CY_TYPED_T` / `CY_PROPS_MAP_T` in
       `iris_vector_graph/cypher/translator.py`; `get_node`/`get_nodes` and property scans in
       `iris_vector_graph/_engine/nodes_edges.py` and `iris_vector_graph/_engine/query.py`; `IRISSqlStore` reads
-- [ ] T029 [US1] `Graph.KG.Cypher.TypedProps.GetT` used by the native plans (`Graph/KG/Cypher/Gen.cls`, `Exec.cls`) so
+- [x] T029 [US1] `Graph.KG.Cypher.TypedProps.GetT` used by the native plans (`Graph/KG/Cypher/Gen.cls`, `Exec.cls`) so
       native and SQL routes agree
-- [ ] T030 [US1] Direction-symmetry e2e for every translator change (constitution VII) in
+- [x] T030 [US1] Direction-symmetry e2e for every translator change (constitution VII) in
       `tests/integration/test_266_direction_symmetry.py`
 - [ ] T031 [US1] Phase gate: T020-T023 and T030 pass; the US1 rows of T010 flip from xfail to pass; full TCK
       (`scripts/tck/run_sharded.sh`) on drivers 5.4.0 and 5.4.1 with 0 regressions against `results.tsv`
@@ -141,29 +141,29 @@ n.b, n.c`, `properties(n)`, `ORDER BY n.p`, a filter, a relationship `RETURN r.p
 
 ### Tests first
 
-- [ ] T032 [P] [US2] E2E tests, one per relationship writer `E1`-`E24` and `i1`-`i5`, of the stored qualifiers bytes
+- [x] T032 [P] [US2] E2E tests, one per relationship writer `E1`-`E24` and `i1`-`i5`, of the stored qualifiers bytes
       (native leaves) and the row marker, and the same-text-other-kind write (FR-003); a 4.9.0 single-leaf `SET r.k`, `REMOVE r.k` and ledger `set_qual` on
       a row whose other leaves carry markers keep those markers, in `tests/e2e/test_266_us2_edge_writers_e2e.py`
-- [ ] T033 [P] [US2] E2E tests of spec US2 scenarios 1-4 and quickstart "A relationship number survives a Cypher
+- [x] T033 [P] [US2] E2E tests of spec US2 scenarios 1-4 and quickstart "A relationship number survives a Cypher
       write" in `tests/e2e/test_266_us2_e2e.py`
-- [ ] T034 [P] [US2] E2E test that an older write to one leaf unmarks the whole row and the others read by 4.8.0's
+- [x] T034 [P] [US2] E2E test that an older write to one leaf unmarks the whole row and the others read by 4.8.0's
       rule (documented granularity, research R4) in `tests/e2e/test_266_us2_row_granularity_e2e.py`
 
 ### Implementation
 
-- [ ] T035 [US2] Native JSON leaves in Cypher `CREATE`/`MERGE` (`_rel_literal_props`, keyed multigraph creates,
+- [x] T035 [US2] Native JSON leaves in Cypher `CREATE`/`MERGE` (`_rel_literal_props`, keyed multigraph creates,
       `_dyn_json_leaf`) and `SET r.k` (`CY_QSET_T` replacing `IVGJSONSET` on the 4.9.0 path; floats keep their point)
       in `iris_vector_graph/cypher/translator.py`
-- [ ] T036 [US2] `create_edge(weight=)` writes a JSON number; `set_edge_weight`, `bulk_create_edges`, `store_edge`,
+- [x] T036 [US2] `create_edge(weight=)` writes a JSON number; `set_edge_weight`, `bulk_create_edges`, `store_edge`,
       `BulkLoader.load_edges`, temporal adoption rows set row markers, in `iris_vector_graph/_engine/nodes_edges.py`
       and `iris_vector_graph/bulk_loader.py`
-- [ ] T037 [US2] Typed temporal edge attributes (FR-002; Tom, 2026-12-09, in place): `Graph.KG.TemporalIndex`
+- [x] T037 [US2] Typed temporal edge attributes (FR-002; Tom, 2026-12-09, in place): `Graph.KG.TemporalIndex`
       writes and reads `^KG("edgeprop")` values with their kinds, starting from the draft diff in the 4.9.0 bench
       notes; the i5 cells flip from strict xfail to pass
-- [ ] T038 [US2] Relationship readers (`CY_REL_PROP` sites, `CY_RETYPE_MAP`, `RETURN r`, `properties(r)`) through
+- [x] T038 [US2] Relationship readers (`CY_REL_PROP` sites, `CY_RETYPE_MAP`, `RETURN r`, `properties(r)`) through
       `CY_RPROP_T` / `CY_RPROPS_MAP_T`; remove `parse_rel_prop_text`'s Python guess (AGENTS.md hard rule 1) in
       `iris_vector_graph/cypher/translator.py`, `iris_vector_graph/prop_values.py`, `iris_vector_graph/_engine/query.py`
-- [ ] T038b [US2] Direction-symmetry e2e for the relationship translator changes in
+- [x] T038b [US2] Direction-symmetry e2e for the relationship translator changes in
       `tests/integration/test_266_us2_direction_symmetry.py`
 - [ ] T039 [US2] Phase gate: T032-T034 pass; the US2 rows of T010 pass; direction-symmetry; full TCK on both drivers
 
@@ -179,19 +179,19 @@ n.b, n.c`, `properties(n)`, `ORDER BY n.p`, a filter, a relationship `RETURN r.p
 - [ ] T041 [P] [US3] E2E tests that `= true` matches only a boolean and that stored `'inf'`, `'Infinity'` never match a
       number filter, for every equality shape listed in KNOWN_ISSUES "A boolean in an equality also matches", in
       `tests/e2e/test_266_us3_legacy_match_e2e.py`
-- [ ] T042 [P] [US3] Unit tests that `number_spellings` and the boolean-spelling expansion are no longer emitted for
+- [x] T042 [P] [US3] Unit tests that `number_spellings` and the boolean-spelling expansion are no longer emitted for
       typed namespaces in `tests/unit/test_266_filter_sql.py`
 
 ### Implementation
 
-- [ ] T043 [US3] Typed comparisons (`CY_JCMP_T`, equality, `IN`, ordering comparisons, inline maps, `$param`, `WITH`
+- [x] T043 [US3] Typed comparisons (`CY_JCMP_T`, equality, `IN`, ordering comparisons, inline maps, `$param`, `WITH`
       columns) and `ORDER BY` through `CY_SORT_T` in `iris_vector_graph/cypher/translator.py`
-- [ ] T044 [US3] `+`, `size()`, `toString()`, `toInteger()`, `toFloat()`, `toBoolean()`, list predicates over stored
+- [x] T044 [US3] `+`, `size()`, `toString()`, `toInteger()`, `toFloat()`, `toBoolean()`, list predicates over stored
       values read the kind in `iris_vector_graph/schema.py` (`CY_ARITH`, `CY_STR_SIZE`, `CY_TOSTRING` typed twins) and
       the translator
-- [ ] T045 [US3] Remove the boolean legacy-spelling match and the `'inf'` text rule from typed namespaces in
+- [x] T045 [US3] Remove the boolean legacy-spelling match and the `'inf'` text rule from typed namespaces in
       `iris_vector_graph/prop_values.py` and `iris_vector_graph/cypher/translator.py`
-- [ ] T045b [US3] Direction-symmetry e2e for the filter and sort changes in
+- [x] T045b [US3] Direction-symmetry e2e for the filter and sort changes in
       `tests/integration/test_266_us3_direction_symmetry.py`
 - [ ] T046 [US3] Phase gate: T040-T042 pass; the T010 filter matrix passes; direction-symmetry; full TCK on both
       drivers
@@ -203,37 +203,37 @@ n.b, n.c`, `properties(n)`, `ORDER BY n.p`, a filter, a relationship `RETURN r.p
 
 ### Tests first
 
-- [ ] T047 [P] [US4] Run the pinned-bytes tests of research R5 before any ledger change and keep them unchanged:
+- [x] T047 [P] [US4] Run the pinned-bytes tests of research R5 before any ledger change and keep them unchanged:
       `tests/unit/test_480_state_root_oracle.py`, `tests/unit/test_480_ledger_chain.py`,
       `tests/unit/test_480_ledger_chain_source.py`, `tests/unit/test_480_unreadable_export.py`,
       `tests/unit/test_263_ledger_export_stable.py`, and the e2e files listed in R5; record the run
-- [ ] T048 [P] [US4] Unit tests for the wire op `type`, canonical value text and the fingerprint rule (a string spelling another kind
+- [x] T048 [P] [US4] Unit tests for the wire op `type`, canonical value text and the fingerprint rule (a string spelling another kind
       keeps `type` in the fingerprint)
       (contracts/ledger-format.md); change `tests/unit/test_ledger_changeset.py::test_values_are_strings` on purpose to
       the typed contract in `tests/unit/test_266_changeset_types.py`
-- [ ] T049 [P] [US4] Unit tests for record flags `pt=`, `nt=`, `rv=2` order and the version 1 canonical bytes in
+- [x] T049 [P] [US4] Unit tests for record flags `pt=`, `nt=`, `rv=2` order and the version 1 canonical bytes in
       `tests/unit/test_266_record_flags.py`
-- [ ] T050 [P] [US4] E2E tests of spec US4 scenarios 1-5 and quickstart "The ledger keeps types", the (kind, value) no-op skip (FR-021), and chains
+- [x] T050 [P] [US4] E2E tests of spec US4 scenarios 1-5 and quickstart "The ledger keeps types", the (kind, value) no-op skip (FR-021), and chains
       committed by the 4.8.0 and 4.7.2 wheels (T003) then by 4.9.0, verified by both versions, in `tests/e2e/test_266_us4_e2e.py`
-- [ ] T051 [P] [US4] E2E test that `post_commit_properties` stores `True` as a boolean (route N14) and the as-of
+- [x] T051 [P] [US4] E2E test that `post_commit_properties` stores `True` as a boolean (route N14) and the as-of
       scratch namespace (N15, E24) keeps kinds, in `tests/e2e/test_266_us4_routes_e2e.py`
-- [ ] T052 [P] [US4] E2E tests for spec 265 diff, diff report and its inverse (the revert), reconstruct and as-of
+- [x] T052 [P] [US4] E2E tests for spec 265 diff, diff report and its inverse (the revert), reconstruct and as-of
       carrying kinds (FR-022), including a type-only change (30 over `'30'`), which diff, merge and revert treat as a
       change though the state root is unchanged, in
       `tests/e2e/test_266_us4_version_control_e2e.py`
 
 ### Implementation
 
-- [ ] T053 [US4] Typed values in `Changeset` (`set_property`, `create_node`, `upsert_node`, qualifier ops) and
+- [x] T053 [US4] Typed values in `Changeset` (`set_property`, `create_node`, `upsert_node`, qualifier ops) and
       `RevisionRecord.new_kind`/`prior_kind` in `iris_vector_graph/ledger/changeset.py` and
       `iris_vector_graph/ledger/client.py` (fix `post_commit_properties`)
-- [ ] T054 [US4] Typed apply in `iris_src/src/Graph/KG/TypedLedgerApply.cls`, a new class (`SetProp`, `MergeQuals`, `PersistQuals`,
+- [x] T054 [US4] Typed apply in `iris_src/src/Graph/KG/TypedLedgerApply.cls`, a new class (`SetProp`, `MergeQuals`, `PersistQuals`,
       `OpCreateRel`, `OpQual` typed twins; native qualifier leaves; (kind, value) skip) and record flags in
       `iris_src/src/Graph/KG/Ledger.cls`
-- [ ] T055 [US4] Typed replay, diff and export version 3 in `iris_vector_graph/ledger/replay.py`,
+- [x] T055 [US4] Typed replay, diff and export version 3 in `iris_vector_graph/ledger/replay.py`,
       `iris_vector_graph/ledger/diff_report.py`, `iris_vector_graph/ledger/export.py`,
       `iris_vector_graph/ledger/asof_scratch.py`; state root unchanged in `iris_vector_graph/ledger/state_root.py`
-- [ ] T055b [US4] Typed genesis (FR-019; found 2026-12-09): `ledger.enable()` on a namespace holding typed values
+- [x] T055b [US4] Typed genesis (FR-019; found 2026-12-09): `ledger.enable()` on a namespace holding typed values
       records each value's kind in the genesis revision, and adoption keeps it. New class
       `iris_src/src/Graph/KG/TypedLedgerGenesis.cls` (typed `Capture` and `Adopt`) and a `TypedLedger.Enable` that
       calls it; `import_graph_ndjson` reads ledger export version 3 (a typed `{type, value}` goes through the typed
@@ -287,12 +287,13 @@ n.b, n.c`, `properties(n)`, `ORDER BY n.p`, a filter, a relationship `RETURN r.p
 
 **Goal**: `IVG.CypherEngine.Execute` and `Graph.KG.*` answer the same kinds as Python.
 **Independent test**: the T010 matrix run from ObjectScript agrees with the Python run.
+**Status**: deferred to the next release (Tom, 2026-12-10). The T070 tests are written, unmerged.
 
 - [ ] T070 [P] [US6] E2E test that runs the T010 matrix through `##class(IVG.CypherEngine).Execute(...)` and compares
-      each value and kind with the Python answer (SC-008) in `tests/e2e/test_266_us6_objectscript_e2e.py`
+      each value and kind with the Python answer (SC-008) in `tests/e2e/test_266_us6_objectscript_e2e.py` **Deferred to the next release (Tom, 2026-12-10).**
 - [ ] T071 [US6] Document and implement the rule an ObjectScript caller uses to tell kinds apart in a result (the
-      marked text of `prop_values.py` clause 1) in `iris_src/src/IVG/CypherEngine.cls` and `docs/USER_GUIDE.md`
-- [ ] T072 [US6] Phase gate: T070 passes
+      marked text of `prop_values.py` clause 1) in `iris_src/src/IVG/CypherEngine.cls` and `docs/USER_GUIDE.md` **Deferred to the next release (Tom, 2026-12-10).**
+- [ ] T072 [US6] Phase gate: T070 passes **Deferred to the next release (Tom, 2026-12-10).**
 
 ## Phase 9: Polish
 
@@ -303,7 +304,7 @@ n.b, n.c`, `properties(n)`, `ORDER BY n.p`, a filter, a relationship `RETURN r.p
       at least 10 interleaved A/B runs against release-4.9.0 without the feature, within 5%; the
       `BulkIngestEdgesSQL` floor holds (`tests/e2e/test_stress_ingest.py`)
 - [ ] T075 SC-005 rerun on the final branch with `scripts/bench/typed_read_spike.py` (spike on and off replaced by
-      release-4.9.0 against this branch)
+      release-4.9.0 against this branch) **Deferred to the next release (Tom, 2026-12-10).**
 - [ ] T076 SC-006: upgrade of a 10-million-value namespace under 1 minute, timed on the Studio
 - [ ] T077 [P] Docs: remove or narrow the KNOWN_ISSUES entries in the spec's Background table and every typed-storage
       "planned for 4.8.0" sentence in `docs/KNOWN_ISSUES.md`; USER_GUIDE typed values and the ObjectScript rule;
@@ -314,7 +315,7 @@ n.b, n.c`, `properties(n)`, `ORDER BY n.p`, a filter, a relationship `RETURN r.p
       one-character string NUL inside a list or map a query builds (`collect(n.p)`, `{v: n.p}`, `properties(n)`,
       `[n.p][0]`) reads as `''`, because IRIS's JSON functions spell SQL's `''` as `"\u0000"` (4.6.0 R274); a property
       holding NUL reads as NUL (strict xfails in `tests/e2e/test_266_us1_readers_e2e.py`)
-- [ ] T078 Full TCK on drivers 5.4.0 and 5.4.1, 0 regressions, 0 scenarios missing
+- [x] T078 Full TCK on drivers 5.4.0 and 5.4.1, 0 regressions, 0 scenarios missing
 - [ ] T079 Installed-wheel test and a fresh-namespace deploy (AGENTS.md testing rules)
 - [ ] T080 `scripts/ci-parity.sh` and the parallel e2e gate (`env -u IVG_NAMESPACE IVG_GATE=1`)
 - [ ] T081 Coverage of the changed lines in the background at low priority against the committed baseline (never

@@ -67,21 +67,22 @@ has the steps and every change below with what to do about it.
   `export_temporal_edges_ndjson` answer each attribute of `create_edge_temporal`, `bulk_create_edges_temporal`, an
   NDJSON `temporal_edge` line and a changeset's `create_temporal_edge` with its type (T037).
 - **Reads check the caller's SELECT privilege.** Each typed read checks SELECT on the table the value belongs to
-  (`rdf_props` or `rdf_edges`), caching a pass for at most 1 second per process. The read benchmark ran TODO(T075)%
-  slower for a caller holding `%All` and TODO(T075)% for one holding only SELECT on the tables, against 4.9.0
-  without typed storage.
+  (`rdf_props` or `rdf_edges`), caching a pass for at most 1 second per process. Against 4.8.0, a grouping ran about 11–12%
+  slower, an `ORDER BY ... LIMIT` about 8% and a relationship `RETURN r.p` about 4%.
 - **An older IVG on an upgraded namespace is unsupported.** Values IVG 4.8.0 writes there carry no marker, and its
   `initialize_schema()` puts 4.8.0's classes back; 4.9.0 then refuses typed writes with
   `ivg_typed_classes_not_deployed: run initialize_schema()` until its own `initialize_schema()` runs.
 - **Known issues.** Closed: "A Cypher-written relationship number is stored as JSON text", "A value written through
   the ledger is stored as its text" and "A boolean in an equality also matches a stored `'1'` or `'True'`". Narrowed
   to values written before 4.9.0: "A relationship string written before 4.9.0 reads as the number it spells" and "A
-  string written before 4.9.0 that spells a boolean, a list or a map reads as one". Changed: "A node NaN or infinity
-  the Python API writes is stored as text, and a number filter does not match it" (4.8.0's filters read the text as
-  the infinity). The `+` entry keeps its relationship `*`, `-`, `/` and `size()` parts. Closed: "`SET n.p = null`
+  string written before 4.9.0 that spells a boolean, a list or a map reads as one". Narrowed: "A node NaN or infinity
+  the Python API writes reads as its text inside a list, a map or a whole node" (`RETURN n.p`, the filters and
+  `ORDER BY` read the float). The `+` entry keeps its relationship `*`, `-`, `/` and `size()` parts. Closed: "`SET n.p = null`
   leaves `p` in `keys(n)`, and `properties(n)` answers `''` for it". New: "A float computed as minus zero is stored as
-  `0.0`" (IRIS arithmetic has no negative zero) and "A relationship property read from a path by position answers
-  null" (4.8.0 too). The relationship entry gains the NDJSON import of a plain string.
+  `0.0`" (IRIS arithmetic has no negative zero), "A relationship property read from a path by position answers
+  null in some path shapes" (4.8.0 too) and, for the next release, entries for the one-character string NUL inside a
+  list or map, a list holding NaN, the sort of a list's string elements, `WITH r.p AS x RETURN DISTINCT x`, a
+  missing property compared without typed storage, ObjectScript results and the speed of typed reads. The relationship entry gains the NDJSON import of a plain string.
 
 **Added**
 
@@ -169,6 +170,19 @@ has the steps and every change below with what to do about it.
 
 **Fixed**
 
+- **`MERGE ... ON CREATE SET` and `ON MATCH SET` store a list or map parameter.** `MERGE (n:T {id: $id}) ON CREATE SET
+n.p = $v`, `ON MATCH SET n.p = $v` and `ON CREATE SET n += {p: $v}` with `$v` a list or a map raised
+  `<ARGUMENT ERROR>`: the parameter was bound as the Python list or dict itself. 4.9.0 binds its JSON text, as
+  `SET n.p = $v` does, and the value reads back as the list or map. A list or map holding NaN or an infinity is
+  refused before anything is written, with `GraphWriteError` ("a node property holds NaN or an infinity inside a list
+  or map, which JSON cannot store: nothing written"), as a relationship write refuses one; `SET n.p = $v` of such a
+  value is unchanged in this release.
+- **`relationships(p)[i].k` reads the relationship's property.** On a fixed-length path,
+  `MATCH p = (a)-[:R]->(b) RETURN relationships(p)[0].w` answered null for every relationship, because the element was
+  read as the relationship's type name and the property looked up as a node's. 4.9.0 reads `relationships(p)[i].k`
+  with an integer index as the hop's `r.k`, so it answers what `r.k` answers in `RETURN`, `WITH`, `WHERE`, `ORDER BY`
+  and expressions, typed and untyped. A negative index counts from the end. A variable-length path, a non-literal
+  index, a path carried through `WITH`, and `last(relationships(p)).k` are unchanged and stay in Known issues.
 - **`SET n.p = null` removes the property.** A `SET` of a node property to a null literal or a null parameter
   (`SET n.p = null`, `SET n.p = $v` with `v = None`, the same inside a `FOREACH`) bound the null into the write and
   left a row holding SQL NULL: `keys(n)` still listed `p`, `properties(n)` answered `p: ''` and the

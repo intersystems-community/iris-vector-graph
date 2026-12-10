@@ -284,15 +284,19 @@ coalesce(n.c, 0) + 1`, `CASE`, `size(n.id)`), or the merged relationship's own p
 - **Check:** read the value in Python: `math.copysign(1.0, engine.execute_cypher("MATCH ()-[r]->() RETURN r.f")["rows"][0][0])`
   is `-1.0` only for a minus zero.
 
-### A relationship property read from a path by position answers null
+### A relationship property read from a path by position answers null in some path shapes
 
-- **Symptom:** `MATCH p = (a)-[r:R]->(b) RETURN relationships(p)[0].w` answers null for every relationship, whatever
-  `w` holds. `RETURN relationships(p)` and `RETURN r.w` answer the relationship and its property.
-- **Cause:** the SQL for an element of `relationships(p)` read by position takes the relationship's type name as the
-  element and looks the property up as a node's, which finds no row.
-- **Versions:** 4.8.0 and 4.9.0; earlier releases were not checked.
-- **Workaround:** name the relationship in the pattern and read `r.w`.
-- **Check:** `MATCH p = ()-[r]->() RETURN relationships(p)[0].w, r.w LIMIT 1` answers null and the value.
+- **Symptom:** `relationships(p)[i].w` answers null on a variable-length path
+  (`MATCH p = (a)-[:R*1..2]->(b) RETURN relationships(p)[0].w`), with an index that is not a literal
+  (`relationships(p)[$i].w`), and after `WITH p`; `last(relationships(p)).w` fails. On a fixed-length path, a literal
+  index answers the property: `MATCH p = (a)-[r:R]->(b) RETURN relationships(p)[0].w` answers what `r.w` answers.
+- **Cause:** in these shapes the SQL still reads the element of `relationships(p)` as 4.8.0 did: it takes the
+  relationship's type name as the element and looks the property up as a node's, which finds no row.
+- **Versions:** 4.9.0 for the shapes above; 4.8.0 for every `relationships(p)[i].w`. Earlier releases were not checked.
+- **Workaround:** name the relationship in the pattern and read `r.w`; on a variable-length path, read the list
+  `[x IN relationships(p) | x.w]` and index it (`[x IN relationships(p) | x.w][0]`).
+- **Check:** `MATCH p = ()-[:R*1..1]->() RETURN relationships(p)[0].w LIMIT 1` answers null for a relationship that
+  holds `w`.
 
 ### A whole-number result of `SET` arithmetic reads back as an integer
 
@@ -372,23 +376,24 @@ matches, until it is written again, and `q2`'s `'.95'` no longer matches.
 
 <a id="a-string-inf-is-an-infinity-to-a-number-filter"></a>
 
-<!-- TODO(T073): integration still stores a Python-API node NaN or infinity as text (matrix cells node-N1-*-float_inf
-fail). If the node writers store a typed float by the release, delete this entry. -->
+### A node NaN or infinity the Python API writes reads as its text inside a list, a map or a whole node
 
-### A node NaN or infinity the Python API writes is stored as text, and a number filter does not match it
-
-- **Symptom:** `create_node`, `bulk_create_nodes`, `store_node` and the other Python writers store a node float NaN or
-  infinity as the text `'nan'`, `'inf'` or `'-inf'`, and `RETURN n.p` reads it as that string. From 4.9.0 every filter
-  reads it the same way: with `create_node("m", properties={"p": float("inf")})`, `MATCH (n) WHERE n.p >= $v` with
-  `v = float('inf')` does not match it, and neither does `n.p > -1e308`. 4.8.0 matched both. A string `'inf'`,
-  `'Infinity'` or `'-Infinity'` is a string to every filter, as openCypher has it, whoever wrote it. A Cypher-bound
-  infinity (`SET n.p = $v`) is stored as a number, reads as the float and matches.
-- **Versions:** 4.9.0. From 4.6.5 to 4.8.0 the filters read the text `'inf'`, `'-inf'`, `'Infinity'` and
-  `'-Infinity'` as the infinity, so a string written as such matched a number filter too.
+- **Symptom:** after `create_node("m", properties={"p": float("inf"), "q": float("nan")})`, `RETURN n.p, n.q`,
+  `get_node()`, `properties(n)`, a filter (`n.p >= $v` with `v = float('inf')`, `n.p > -1e308`) and `ORDER BY n.p`
+  read the floats. Inside a list or map the query builds they read as the text `'inf'`, `'-inf'` or `'nan'`:
+  `collect(n.p)`, `{k: n.p}`, `RETURN n` and `[x IN nodes(p) | x.p]`. `toFloat(n.q)` answers null and `n.q + 1`
+  answers `'nan1'`. The REST API answers null for every node or relationship NaN and infinity, whoever wrote it, since
+  JSON has no spelling for them. The same writes through Cypher (`SET n.p = $v`) read as the floats in a list, a map
+  and a whole node.
+- **Cause:** `create_node`, `store_node`, `bulk_create_nodes`, `BulkLoader.load_nodes`, `reify_edge`, `load_networkx`,
+  `import_graph_ndjson` and `IRISGraphStore.write_nodes` store a node NaN or infinity as its text with a float marker.
+  `RETURN n.p`, the filters and the sort read the marker; the readers that build a list or map read the text.
+- **Versions:** 4.9.0. From 4.6.5 to 4.8.0 every reader answered the text, and the filters read the text `'inf'`,
+  `'-inf'`, `'Infinity'` and `'-Infinity'` as the infinity, so a string written as such matched a number filter too.
+  From 4.9.0 such a string is a string to every filter.
 - **Workaround:** write a node NaN or infinity with a Cypher parameter, `MATCH (n {id: $id}) SET n.p = $v`, which
-  stores the number; that also retypes one an earlier write stored as text.
-- **Check:** `MATCH (n) WHERE n.p IN ['nan', 'inf', '-inf', 'Infinity', '-Infinity'] RETURN n.id, n.p` lists the
-  nodes holding such text.
+  stores the number; that also retypes one the Python API stored. Or read the value on its own (`RETURN n.p`).
+- **Check:** `MATCH (n {id: $id}) RETURN collect(n.p)` answers `['inf']` for a node `create_node` gave `p: inf`.
 
 ### By default the SHACL class hierarchy is read from every graph
 
@@ -459,6 +464,94 @@ engine.execute_cypher("MATCH (n:Note {id: 'note1'}) RETURN n.text, n.tags")["row
 
 On 4.8.0 the same calls answer `[[[1, 2], ['a', 'b']]]`, and so does a `note1` 4.8.0 wrote after the upgrade, until
 it is written again.
+
+### The one-character string NUL reads as `''` inside a list, a map or `properties()`
+
+- **Symptom:** a property holding the string `"\u0000"` reads back as `"\u0000"` from `RETURN x.p` and `get_node()`,
+  but as `''` inside a list or map the query builds: `collect(x.p)`, `[x.p]`, `{v: x.p}`, `properties(x)`, and on a
+  relationship also `RETURN r` and a path's relationships. `size(x.p)` answers `0`. openCypher answers `"\u0000"`, and
+  a size of `1`. Every writer, on nodes and relationships.
+- **Cause:** IRIS SQL keeps the empty string as `$Char(0)`, and its JSON functions spell an SQL `''` as `"\u0000"`, so
+  inside JSON the one-character string NUL and the empty string are the same text. IVG reads `"\u0000"` in a list or
+  map as `''`.
+- **Versions:** 4.9.0. In 4.8.0 a stored NUL read as `''` through every reader.
+- **Workaround:** read the property on its own (`RETURN x.p`), not inside a list or map.
+- **Check:** `MATCH (n {id: $id}) RETURN n.z, collect(n.z)` answers `'\x00'` and `['']` for a node whose `z` is
+  `"\u0000"`.
+
+### A list holding NaN or an infinity is refused or stored as text, and a nested list is refused by `SET n += $m`
+
+- **Symptom:** these writes raise and store nothing:
+  - every relationship writer, for a list or map holding NaN or an infinity:
+    `create_edge("a", "R", "b", qualifiers={"l": [1.0, float("nan")]})` raises `ValueError` ("NaN and infinities are
+    refused inside a list or map"), and a Cypher write of such a list to a relationship raises `GraphWriteError`;
+  - `MERGE ... ON CREATE SET n.p = $l` and `ON MATCH SET n.p = $l` with such a list: `GraphWriteError` ("a node
+    property holds NaN or an infinity inside a list or map, which JSON cannot store: nothing written");
+  - a node `SET` that reads such a list from another node or relationship (`SET m.p = n.l`): SQLCODE -149;
+  - `SET n += $m` and `SET n = $m`, on a node or a relationship, when a value of `m` is a nested list
+    (`{k: [[1], [2]]}`): `TypeError` (`InvalidPropertyType`: "must be a scalar or a list of scalars, not a map or a
+    nested collection"). `SET n.p = [[1], [2]]` and `create_node(properties={"p": [[1], [2]]})` store it.
+
+  A node list holding NaN or an infinity that `create_node` or `SET n.p = $l` stores is kept as its text
+  `'[1.0, NaN]'`: `RETURN n.p` answers the list, `properties(n)` answers the text, and `size(n.p)` and `n.p[0]` fail
+  with SQLCODE -149.
+
+- **Cause:** IRIS's JSON has no NaN or infinity, so neither a relationship's JSON column nor IRIS's list functions can
+  hold such a list. IVG refuses a value it cannot store as the value rather than store it changed, and keeps a node's
+  as text that only `RETURN n.p` decodes.
+- **Versions:** 4.6.0 and later.
+- **Workaround:** keep NaN and the infinities out of lists (store such a value as a property of its own); write a nested
+  list property with `SET n.p = $l`, not inside `SET n += $m`.
+- **Check:** the write raises, so there is no wrong answer to miss; for a stored node list, `RETURN properties(n)`
+  shows the text.
+
+### `ORDER BY` of a list property sorts a string element that spells a number as the number
+
+- **Symptom:** over nodes whose `p` is `['123']`, `['a']` and `[9]`, `MATCH (n:L) RETURN n.id ORDER BY n.p` puts `['a']`
+  before `['123']`. openCypher compares the elements as strings, so `['123']` comes first. A string element that spells
+  a boolean or a time sorts as that value too. `ORDER BY n.p[0]` sorts the same way.
+- **Cause:** the sort key of a list reads each string element as the kind its text spells.
+- **Versions:** 4.9.0; 4.8.0 sorts the same way.
+- **Workaround:** store the sort key as a string property of its own and sort by it, or sort in the application.
+- **Check:** the Symptom's query answers `['a']` before `['123']`.
+
+### `WITH r.p AS x RETURN DISTINCT x` keeps 1 and 1.0 as two rows
+
+- **Symptom:** over two relationships holding `p: 1` and `p: 1.0`, `MATCH ()-[r:R]->() WITH r.p AS x RETURN DISTINCT x`
+  answers two rows, `1` and `1.0`. openCypher answers one, as `MATCH ()-[r:R]->() RETURN DISTINCT r.p` does. A node
+  property answers one row in both forms.
+- **Cause:** after a `WITH`, the `DISTINCT` compares the relationship value's typed text, in which `1` and `1.0` differ,
+  where `RETURN DISTINCT r.p` compares the values.
+- **Versions:** 4.9.0. 4.8.0 keeps `1` and `1.0` apart in both forms, and also answers a relationship string that
+  spells a number or a boolean (`'1'`, `'true'`) as one row with that number or boolean.
+- **Workaround:** `RETURN DISTINCT r.p` without the `WITH`, or `WITH toFloat(r.p) AS x` when every value is a number.
+- **Check:** the Symptom's query answers two rows.
+
+### On a namespace without typed storage, a number comparison with a missing property answers false
+
+- **Symptom:** on a namespace where typed storage is off (4.9.0 before `initialize_schema()` turns it on, and 4.8.0), over a node with no `p`, `RETURN n.p = 1`, `n.p <> 1` and `n.p = $v` with a number `v` answer
+  `false`, also inside a map (`{k: n.p = 1}`) or a `WITH`. openCypher answers null. `n.p IN [1]` answers null, and a
+  namespace with typed storage on answers null for every form.
+- **Cause:** the comparison's SQL tests that the stored value is a number before it compares, and for a missing value
+  that test is false, not null.
+- **Versions:** 4.8.0, and 4.9.0 until `initialize_schema()` has run.
+- **Workaround:** run `engine.initialize_schema()` once (the 4.9.0 upgrade step), or test for the property first:
+  `CASE WHEN n.p IS NULL THEN null ELSE n.p = 1 END`.
+- **Check:** `engine.status().typed_storage["on"]` is `False`, and `MATCH (n) WHERE n.p IS NULL RETURN n.p = 1 LIMIT 1`
+  answers `false`.
+
+### From ObjectScript, `IVG.CypherEngine` answers a list or a map as a string
+
+- **Symptom:** `Set e = ##class(IVG.CypherEngine).Local()` then `e.QueryJson("MATCH (n {id: 'x'}) RETURN n.tags")`
+  answers a list property `[1, 2]` as the JSON string `"[1, 2]"`, and a map as the string of its text; `e.Query(...)`
+  holds the same strings. A list of strings is Python's text of it (`"['a', 'b']"`), which is not JSON. From Python,
+  `execute_cypher` answers the list and the map.
+- **Cause:** the ObjectScript entry points write each list or map cell of a result as its text. Typed ObjectScript
+  reads are planned for the next release.
+- **Versions:** all 4.x.
+- **Workaround:** return the elements you need as separate columns (`RETURN n.tags[0], size(n.tags)`), or run the
+  query from Python.
+- **Check:** `{}.%FromJSON(e.QueryJson("RETURN [1, 2] AS l")).rows.%Get(0).%GetTypeOf(0)` answers `"string"`.
 
 <a id="an-element-of-a-collected-boolean-expression-read-by-position-answers-1-or-0"></a>
 
@@ -555,13 +648,10 @@ RETURN CASE WHEN input.fixed THEN input.list ELSE null END AS l
   (`Parsing error`). So does an `UNWIND` of such a list (`WITH collect(n.p) AS c UNWIND c AS e RETURN e`).
 - **Cause:** the predicates and the `UNWIND` read the list's elements through IRIS's `JSON_TABLE`, whose JSON has no
   NaN or infinity.
-- **Versions:** all 4.x. The Python API (`create_node`, `bulk_create_nodes` and the other Python writers) stores NaN
-  and the infinities as their text (`'nan'`), so a value it wrote is not affected. It reads back as that string, not
-  as a number: for a NaN written by `create_node`, `RETURN n.v, n.v + 1, n.v = n.v, toFloat(n.v)` answers
-  `['nan', 'nan1', True, None]`, where a NaN written by Cypher (`SET n.v = 0.0 / 0`) answers `[nan, nan, False, nan]`.
-  To get the float back, call `float(value)` in Python on what the query or `get_node()` returned (`float('nan')`);
-  Cypher's `toFloat` answers null for the text. To make the stored value a number, write it with Cypher (`SET n.v =
-0.0 / 0`).
+- **Versions:** all 4.x. A NaN or infinity the Python API (`create_node`, `bulk_create_nodes` and the other Python
+  writers) stored is not affected: `any(e IN [n.p] WHERE e > 0)` over its infinity answers `true`. A Cypher-written NaN or infinity also fails in a
+  path's node list: `MATCH p = (a)-[:R]->(n) RETURN [x IN nodes(p) | x.p]` fails with SQLCODE -400 (`ILLEGAL VALUE`
+  in `JSON_ARRAYAGG`).
 - **Workaround:** filter such values out first (`WHERE n.p = n.p`, which NaN fails, or `toString(n.p) <> 'NaN'`).
 - **Check:** the error names `Parsing error`.
 
@@ -776,6 +866,17 @@ tables`), as such a write fails anyway (the entry below).
   is not enough: k = 6 took 44 to 50 s the first time and k = 7 took 78 s.
 - **Check:** time the first run of the query in a new process; minutes, against milliseconds for the second run,
   is this issue.
+
+### Reads on a typed namespace are slower than in 4.8.0
+
+- **Symptom:** over the same data on the enterprise test container, 4.9.0 with typed storage on ran a grouping
+  (`RETURN n.p, count(*)`) about 11–12% slower than 4.8.0, an `ORDER BY ... LIMIT` about 8% slower, and a relationship
+  `RETURN r.p` about 4% slower.
+- **Cause:** each typed read checks every row's type marker, so a query that reads, sorts or groups many values pays
+  that check once per row.
+- **Versions:** 4.9.0.
+- **Workaround:** none; the answers are correct. The next release works on the per-row cost.
+- **Check:** time the query on 4.8.0 and on 4.9.0 over the same data.
 
 ### The first call of a query with undirected hops compiles slowly
 

@@ -382,14 +382,14 @@ value and its kind with the Python answer.
   `BulkIngestEdgesSQL` floor holds.
 - **SC-005**: Read latency of the read benchmark queries (the property-read and filter set the 4.6.x and 4.7.x speed
   gates use) stays within 5% for a caller holding %All and within 15% for a caller without %All who holds SELECT on
-  the tables, each against 4.9.0 without this feature for the same caller.
+  the tables, each against 4.9.0 without this feature for the same caller. Deferred to the next release (Tom, 2026-12-10).
 - **SC-006**: The upgrade of a namespace holding 10 million property values finishes in under 1 minute on the
   enterprise container (it writes no marker for existing values; a marker pass, if one is ever needed, ran at 86
   million values a minute by natural key in research), and its dry run is proven read-only by a whole-namespace snapshot.
 - **SC-007**: 100% of existing ledger chains in the test fixtures (4.8.0-committed, 4.7.x-committed, mixed) verify
   after the upgrade, and two exports of each are byte-identical.
 - **SC-008**: An ObjectScript run of the SC-001 matrix through `IVG.CypherEngine.Execute` agrees with the Python run
-  in every cell.
+  in every cell. Deferred to the next release (Tom, 2026-12-10).
 
 ## Assumptions
 

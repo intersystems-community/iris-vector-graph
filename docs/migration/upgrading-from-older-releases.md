@@ -95,9 +95,10 @@ transaction.
   property keys as booleans, in one graph per call (`graph=`, the default graph when omitted), and commits. It
   refuses inside an open transaction. Only text is retyped; an integer `1` stays an integer.
 - **A string `'inf'` is no infinity.** A node string `'inf'`, `'-inf'`, `'Infinity'` or `'-Infinity'` is a string to
-  every filter, so `n.p >= $v` with `v = float('inf')` no longer matches it. That includes a NaN or an infinity the
-  Python API stored, which is its text: write those with a Cypher parameter (`SET n.p = $v`) to store the number
-  (Known issues, "A node NaN or infinity the Python API writes is stored as text").
+  every filter, so `n.p >= $v` with `v = float('inf')` no longer matches it. A NaN or an infinity the Python API
+  stores is a float to `RETURN n.p`, the filters and `ORDER BY`, but its text inside `collect()`, a map or a whole node
+  (Known issues, "A node NaN or infinity the Python API writes reads as its text inside a list, a map or a whole
+  node").
 - **A relationship float keeps its type and sign.** A Cypher `CREATE`, `SET` or `MERGE` stores a relationship number
   as a JSON number, so `1.0`, `1e+20` and `1e-07` read back as floats, and NaN and the infinities as NaN and the
   infinities, not as strings. `-0.0` reads back as `-0.0` from `RETURN r.w` and `properties(r)`; 4.8.0's `RETURN r.w`
@@ -107,11 +108,12 @@ transaction.
   `get_edge_attrs`, `iter_edges_in_window`, `get_latest_edges` and `export_temporal_edges_ndjson`: a string `'0.95'`
   as the string. An attribute written before the upgrade reads as 4.8.0 read it: an ObjectScript number as a number,
   anything else as its text.
-- **Reads are slower for a caller without `%All`.** Each typed read checks that the caller holds SELECT on the table
+- **Reads are slower.** Each typed read checks every row's type marker, and checks that the caller holds SELECT on the table
   the value belongs to (`rdf_props` for a node value, `rdf_edges` for a relationship's), as 4.6.0's functions do. A
   passing check is cached for the process for at most 1 second, so a REVOKE takes effect on a live connection within
-  1 second; a refusal is never cached. The read benchmark ran TODO(T075)% slower than 4.9.0 without typed storage for
-  a caller holding `%All` and TODO(T075)% for one holding only SELECT on the tables (budgets: 5% and 15%).
+  1 second; a refusal is never cached. Against 4.8.0 on the enterprise test container, a grouping ran about 11–12% slower,
+  an `ORDER BY ... LIMIT` about 8% and a relationship `RETURN r.p` about 4% (Known issues, "Reads on a typed namespace
+  are slower than in 4.8.0").
 - **The ledger records types.** A changeset writes each value with its Python type (`int`, `float`, `bool`, `str`,
   `list`, `dict`, `None`), and each revision record carries it: `RevisionRecord.new_kind` and `.prior_kind`, `None`
   for a record 4.8.0 wrote. Setting `30` over a stored string `'30'` is a change, recorded and written. Every chain
