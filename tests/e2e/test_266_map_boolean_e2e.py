@@ -10,7 +10,7 @@ nodes as 4.8.0 does; the typed surface is the namespace's own engine.
 
 On the untyped surface a number comparison with a missing property (`n.p = 1`, `n.p <> 1`, over the node with no p)
 answers false where openCypher answers null, in a map and as a bare column alike, as 4.8.0 does (spec 266 census item
-23). Those shapes check the nodes with a p as every other shape does, and the node without one as a known gap that
+24). Those shapes check the nodes with a p as every other shape does, and the node without one as a known gap that
 fails this file when it closes (`UNTYPED_NULL_GAP`).
 
     IVG_NS_IVG470TUS=IVG470U3 pytest tests/e2e/test_266_map_boolean_e2e.py
@@ -52,7 +52,7 @@ SHAPES = {
     "projection": ("n {k: n.p = 1}", {}, {n: {"k": v} for n, v in CMP.items()}),
     "is_null": ("{k: n.p IS NULL}", {}, {"one": {"k": False}, "two": {"k": False}, "none": {"k": True}}),
 }
-#: shapes whose node without p answers false, not null, on the untyped surface (census item 23)
+#: shapes whose node without p answers false, not null, on the untyped surface (census item 24)
 UNTYPED_NULL_GAP = {"eq", "eq_param", "ne", "nested", "projection", "with_bool_var"}
 #: shapes read through a WITH-held boolean (a bool_var): shape id -> (query tail after MATCH, node -> map)
 WITH_SHAPES = {
@@ -74,8 +74,8 @@ def _judge(surface, shape, got, want):
     assert not bad, bad
     none_bad = not _same(got["none"], want["none"])
     if surface == "untyped" and shape in UNTYPED_NULL_GAP:
-        assert none_bad, f"census item 23 closed for {shape}: take it out of UNTYPED_NULL_GAP"
-        pytest.xfail(f"census item 23: a missing property compares false, not null, untyped: {got['none']}")
+        assert none_bad, f"census item 24 closed for {shape}: take it out of UNTYPED_NULL_GAP"
+        pytest.xfail(f"census item 24: a missing property compares false, not null, untyped: {got['none']}")
     assert not none_bad, {"none": (got["none"], want["none"])}
 
 
