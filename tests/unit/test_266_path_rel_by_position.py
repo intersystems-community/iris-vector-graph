@@ -66,10 +66,42 @@ def test_a_relationship_property_read_by_position_is_the_hops_property(shape, ty
     assert _translated(by_position, typed) == _translated(by_hop, typed)
 
 
+def _columns(sql):
+    """The column names of the statement's outermost SELECT: each top-level `AS name` of its select list (commas inside
+    parentheses or a string literal belong to an item)."""
+    head = sql[sql.rindex("\nSELECT ") + 1 if "\nSELECT " in sql else 0:]
+    depth, quoted, start, cols, i = 0, False, len("SELECT "), [], len("SELECT ")
+    while i < len(head):
+        ch = head[i]
+        quoted ^= ch == "'"
+        depth += 0 if quoted else (ch == "(") - (ch == ")")
+        if depth == 0 and not quoted and (ch == "," or head.startswith("\nFROM", i)):
+            cols.append(head[start:i].rsplit(" AS ", 1)[-1].strip())
+            if ch != ",":
+                break
+            start = i + 1
+        i += 1
+    return cols
+
+
+#: (a star query reading a hop's property, the same query with a constant in its place): one column list
+STARS = {
+    "return_star": ("MATCH p = (a)-[:R]->(b) RETURN *, relationships(p)[0].w AS w",
+                    "MATCH p = (a)-[:R]->(b) RETURN *, 1 AS w"),
+    "with_star": ("MATCH p = (a)-[:R]->(b) WITH *, relationships(p)[0].w AS w RETURN *",
+                  "MATCH p = (a)-[:R]->(b) WITH *, 1 AS w RETURN *"),
+    "with_star_then_read": ("MATCH p = (a)-[:R]->(b) WITH * RETURN *, relationships(p)[0].w AS w",
+                            "MATCH p = (a)-[:R]->(b) WITH * RETURN *, 1 AS w"),
+}
+
+
 @pytest.mark.parametrize("typed", [False, True], ids=["plain", "typed"])
-def test_an_anonymous_hops_name_is_no_column(typed):
-    sql, _ = _translated("MATCH p = (a)-[:R]->(b) RETURN *, relationships(p)[0].w AS w", typed)
-    assert "__hop" not in sql, sql
+@pytest.mark.parametrize("shape", sorted(STARS))
+def test_an_anonymous_hops_name_is_no_column(shape, typed):
+    read, constant = (_translated(q, typed)[0] for q in STARS[shape])
+    assert "__hop" not in read, read
+    assert _columns(read) == _columns(constant), (_columns(read), _columns(constant))
+    assert "w" in _columns(read)
 
 
 #: path reads the fix leaves as they were: their SQL is the base's (the guard's third check reads it before and after)
