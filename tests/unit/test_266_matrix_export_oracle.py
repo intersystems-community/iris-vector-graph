@@ -75,10 +75,11 @@ def test_an_unmarked_map_answered_as_a_wrapper_fails():
         _judge("node", "map_a1", {"$ivg_type": "map", "value": {"a": 1}})
 
 
-# --------------------------------------------------------------------------- E23n: a file without the 4.9.0 header
+# --------------------------------------------------------------------------- E23n: a plain string in a "kind"-line file
 
 #: research.md R4, live check 4 (measured on v4.8.0): how 4.8.0 reads a relationship leaf that is a JSON string. A
-#: file without the version 3 header is 4.8.0's format, so import_graph_ndjson reads its strings the same way.
+#: "kind"-line file (export_graph_ndjson's format, which has no header) reads a plain qualifier string the same way;
+#: only the $ivg_type wrapper a 4.9.0 export writes keeps a string a string.
 R4_STRINGS = {
     "str_0_95": ("float", 0.95), "str_1": ("integer", 1), "str_true": ("boolean", True),
     "str_false": ("boolean", False), "str_list": ("list", [1, 2]), "str_map": ("map", {"a": 1}),
@@ -87,7 +88,7 @@ R4_STRINGS = {
 
 
 @pytest.mark.parametrize("case", sorted(c for c in CASE_BY_ID if c.startswith("str_")))
-def test_a_headerless_import_expects_4_8_0s_reading_of_a_string(case):
+def test_a_kind_line_import_expects_4_8_0s_reading_of_a_plain_string(case):
     got = mx.oracle_for(mx.WRITER_BY_ID["E23n"], case)
     if case == "str_40_list":
         assert (got.kind, got.value) == ("list", __import__("json").loads(CASE_BY_ID[case].value))
@@ -99,7 +100,7 @@ def test_a_headerless_import_expects_4_8_0s_reading_of_a_string(case):
 
 
 @pytest.mark.parametrize("case", ["int_1", "float_1_0", "bool_true", "list_12", "map_a1", "null", "float_nan"])
-def test_a_headerless_import_of_a_json_value_expects_openCypher(case):
+def test_a_kind_line_import_of_a_json_value_expects_openCypher(case):
     assert mx.oracle_for(mx.WRITER_BY_ID["E23n"], case) == ORACLE[case]
 
 
@@ -108,7 +109,7 @@ def test_other_writers_expect_openCypher(writer):
     assert all(mx.oracle_for(mx.WRITER_BY_ID[writer], c) == ORACLE[c] for c in CASE_BY_ID)
 
 
-def test_a_headerless_import_reads_1_as_the_integer_and_exports_it_bare():
+def test_a_kind_line_import_reads_1_as_the_integer_and_exports_it_bare():
     o = mx.oracle_for(mx.WRITER_BY_ID["E23n"], "str_1")
     mx.judge(1, o, _reader("edge"), "E23n str_1")
     with pytest.raises(TypeMismatch):

@@ -438,7 +438,7 @@ WRITERS: Tuple[Writer, ...] = (
     Writer("E17a", "edge", "Cypher MERGE ON CREATE SET r.p", e17a),
     Writer("E17b", "edge", "Cypher MERGE ON MATCH SET r.p", e17b),
     Writer("E18", "edge", "Cypher MERGE ON MATCH SET r += map", e18),
-    Writer("E23n", "edge", "import_graph_ndjson edge line", e23n, reading=lambda o: headerless_reading(o)),
+    Writer("E23n", "edge", "import_graph_ndjson edge line", e23n, reading=lambda o: plain_qualifier_reading(o)),
     Writer("E23x", "edge", "load_networkx edge attribute", e23x, graphs=DEFAULT_ONLY),
 )
 WRITER_BY_ID = {w.id: w for w in WRITERS}
@@ -931,9 +931,10 @@ def _holds_nonfinite(v: Any) -> bool:
     return any(_holds_nonfinite(x) for x in items)
 
 
-def headerless_reading(o: Oracle) -> Oracle:
-    """What a qualifier string in an NDJSON file without the 4.9.0 header reads as: the file is 4.8.0's format, so its
-    strings read as 4.8.0 read a relationship leaf that is a JSON string (research.md R4, live check 4, measured on
+def plain_qualifier_reading(o: Oracle) -> Oracle:
+    """What a plain qualifier string in a "kind"-line NDJSON file reads as: import_graph_ndjson reads the file as a 4.8.0
+    export (the format has no header; only a $ivg_type wrapper keeps a string a string), so its plain strings read as
+    4.8.0 read a relationship leaf that is a JSON string (research.md R4, live check 4, measured on
     v4.8.0): one that spells a number (``0.95``, ``1``; not ``.95`` or ``1e20``) as the number, ``true``/``false`` as
     the boolean, text that parses as a JSON list or map as it, ``$Char(0)`` and ``''`` as ``''``, any other as the
     string. A value that is no string reads as itself."""
