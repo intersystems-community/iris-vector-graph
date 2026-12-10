@@ -21715,7 +21715,12 @@ def _boolean_expr_logical(op, expr, context):
         # Both are non-NULL expressions: simple XOR. Each operand's SQL is written twice, in the order a, b, a, b;
         # the parameters its markers bind are bound twice, in that order.
         _bind_in_text_order(context, [_m0, _m1, _m2], [0, 1, 0, 1], to_select=False)
-        return f"(({sa} AND NOT ({sb})) OR (NOT ({sa}) AND {sb}))"
+        not_a = _negation_of(sa, context) or f"NOT ({sa})"
+        not_b = _negation_of(sb, context) or f"NOT ({sb})"
+        xor = f"(({sa} AND {not_b}) OR ({not_a} AND {sb}))"
+        if _negation_of(sa, context) or _negation_of(sb, context):
+            _register_negation(context, xor, f"(({sa} AND {sb}) OR ({not_a} AND {not_b}))")
+        return xor
     if op == ast.BooleanOperator.NOT:
         # Type validation: NOT requires boolean operand
         bad_operand = _get_non_boolean_operand(expr)
