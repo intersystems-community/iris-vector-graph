@@ -75,6 +75,44 @@ def test_the_return_reads_the_captured_relationship(q):
     assert final.count("?") == len(params), (final, params)
 
 
+class _TypedEngine:
+    """A typed namespace's engine, as far as the translator asks (spec 266: `_typed_storage`)."""
+
+    _typed_storage = True
+
+    def get_table_mapping(self, label):
+        return None
+
+    def get_rel_mapping(self, *_args):
+        return None
+
+
+@pytest.mark.parametrize(
+    "q",
+    [
+        "MATCH (x)-[r:T {w: 1}]->(y) SET r.w = 5 RETURN x.name, r.w, y.name",
+        "MATCH ()-[r:T {w: 1}]->() SET r.w = 2 RETURN count(*)",
+        "MATCH (x)-[r:T]->() WHERE r.w = 1 SET r.w = 3 RETURN x.name",
+        "MATCH (x)-[r:T {w: $v}]->() SET r.w = 3 RETURN x.name",
+        "MATCH (x)-[r:T]->() WHERE r.w > 0 SET r += {w: 3} RETURN x.name",
+    ],
+)
+def test_on_a_typed_namespace_the_return_reads_the_captured_relationship(q):
+    """Spec 266 reads a relationship leaf in a filter as `CY_RPROP_T(e.qualifiers, ..., 'w')`, the key bare, not the
+    JSON path `'$.w'`: the RETURN kept that test on the old value and answered no row (gate, 2026-12-10)."""
+    r = translate_to_sql(parse_query(q), {"v": 1}, engine=_TypedEngine())
+    sql = r.sql if isinstance(r.sql, list) else [r.sql]
+    stmts = [(_SCHEMA_QUALIFIED.sub(r"\1", s), p) for s, p in zip(sql, r.parameters)]
+    caps = _captures(stmts)
+    assert len(caps) == 1, stmts
+    final, params = stmts[-1]
+    m = re.search(rf"\b(e\d+)\.edge_id IN \(__IDSALL_{caps[0]}__\)", final)
+    assert m, final
+    where = final.split("\nWHERE ", 1)[1]
+    assert "CY_JCMP_T" not in where and f"{m.group(1)}.qualifiers" not in where, final
+    assert final.count("?") == len(params), (final, params)
+
+
 def test_a_variable_the_set_does_not_write_is_captured_too():
     """`MATCH (a {name: 'A'}), (b) SET b.name = 'Z'`: a's test on `name` goes (when b is a, a's name changed), so a's
     ids are captured ahead of the writes and the RETURN keeps a through them; b is tested on nothing written."""

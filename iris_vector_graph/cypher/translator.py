@@ -16834,7 +16834,17 @@ def _return_reads_captured_nodes(context) -> None:
 
         def _stale(cond) -> bool:
             if col == "edge_id":
-                return f"{alias}.qualifiers" in cond and (_ANY in keys or any(f"'$.{_jsonpath_key(k)}'" in cond for k in keys))
+                # a 4.8.0 read names the leaf by its path ('$.w'), a typed one (spec 266) by its bare key, last in
+                # CY_RPROP_T(e.qualifiers, e.graph_id, e.s, e.p, e.o_id, e.ekey, 'w')
+                if f"{alias}.qualifiers" not in cond:
+                    return False
+                if _ANY in keys:
+                    return True
+                return any(
+                    f"'$.{leaf}'" in cond
+                    or re.search(rf"CY_RP(?:ROP|JSON)_T\({alias}\.qualifiers,[^()']*, '{re.escape(leaf)}'\)", cond)
+                    for leaf in map(_jsonpath_key, keys)
+                )
             m = exists_re.match(cond)
             if m:
                 return _ANY in keys or m.group(2) in keys
