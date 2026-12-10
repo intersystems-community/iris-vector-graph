@@ -16852,9 +16852,11 @@ def _return_reads_captured_nodes(context) -> None:
                 if _ANY in keys:
                     return True
                 return any(
-                    f"'$.{leaf}'" in cond
-                    or re.search(rf"CY_RP(?:ROP|JSON)_T\({alias}\.qualifiers,[^()']*, '{re.escape(leaf)}'\)", cond)
-                    for leaf in map(_jsonpath_key, keys)
+                    f"'$.{_jsonpath_key(k)}'" in cond
+                    or re.search(
+                        rf"CY_RP(?:ROP|JSON)_T\({alias}\.qualifiers,[^()']*, '{re.escape(_jsonpath_key(k))}'\)", cond
+                    )
+                    for k in keys
                 )
             m = exists_re.match(cond)
             if m:
