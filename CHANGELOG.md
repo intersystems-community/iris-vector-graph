@@ -90,6 +90,10 @@
 
 **Fixed**
 
+- **ORDER BY on a grouped hop sorts a stored empty string first among the strings in both plans.** In the native
+  executor's interpreted plan, `MATCH (a)-[:R]->(m) RETURN m.p AS p, count(*) AS c ORDER BY p` sorted a stored `''`
+  with the nulls; it now sorts it first among the strings, as the compiled plan did (spec 266 US3, FR-017's named
+  exception).
 - **A temporal edge attribute reads back as the kind it was written as.** `get_edge_attrs`, `iter_edges_in_window`,
   `get_latest_edges` and `export_temporal_edges_ndjson` answered a float with an integral value (`1.0`, `1e20`) as
   an integer, a boolean as the text `'1'` or `'0'`, and a list or map as the text of an object reference

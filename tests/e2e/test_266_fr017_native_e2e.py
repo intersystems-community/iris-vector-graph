@@ -38,6 +38,9 @@ from tests.fixtures import cypher_compare as cc
 NS = os.environ.get("IVG_NS_IVG470TNX", "")
 REL = "NXR"
 MODES = ("off", "sync")
+#: The 4.8.0 plan whose ORDER BY of a grouped hop sorted a stored '' first among the strings, openCypher's order, which
+#: 4.9.0's interpreted and compiled plans both answer (4.8.0's interpreted plan sorted it with the nulls)
+EMPTY_FIRST_MODE = "sync"
 
 pytestmark = [pytest.mark.e2e, ns262.requires_container, scratch_vars.requires("IVG_NS_IVG470TNX")]
 
@@ -326,6 +329,10 @@ def test_values_written_before_the_upgrade_answer_as_before(world, name, mode):
         assert {tok(r) for r in now} <= {tok(r) for r in then}, key
         return
     if name == "hop_group_order":
+        # Named exception to "as before": 4.8.0's interpreted plan sorted a stored '' with the nulls, its compiled plan
+        # first among the strings (openCypher's order). 4.9.0 sorts it first among the strings in both plans, so both
+        # answer as 4.8.0's compiled plan did (CHANGELOG 4.9.0, Fixed).
+        then = _before(world, f"{EMPTY_FIRST_MODE}/{name}")
         assert [tok(r) for r in now] == [tok(r) for r in then]
     else:
         assert Counter(tok(r) for r in now) == Counter(tok(r) for r in then)
@@ -377,7 +384,10 @@ def test_marked_values_answer_by_their_kind_and_unmarked_as_4_8_0(world, name, m
         want = Counter((t, 1) for t, _c in u) + Counter((t, 1) for _k, t in marked)
         assert Counter((tok(r[0]), r[1]) for r in rows) == want, key
         if name == "hop_group_order":
-            rank = _empty_rank(world, mode, name)
+            # '' first among the strings in both plans, as 4.8.0's compiled plan sorted it (the named exception above)
+            u = _u_groups(world, EMPTY_FIRST_MODE, name)
+            rank = _empty_rank(world, EMPTY_FIRST_MODE, name)
+            assert rank == (2, ""), rank
             keys = sorted(_order_key(k, False, rank) for k in UNMARKED)
             order = sorted(list(zip(keys, (t for t, _c in u))) + marked)
             assert [tok(r[0]) for r in rows] == [t for _k, t in order], key
