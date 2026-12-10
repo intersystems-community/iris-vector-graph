@@ -6,8 +6,8 @@ Found by fixes50 on the release head (6f9e732f, ivg-iris-enterprise IVG460FX50A,
 the parse tree's text, and `r.l` answered that string. So did the MERGE of a whole pattern.
 
 By hand: each relationship below holds l [1, 2], s ['a', 'b'] and w 7; `r.l` is [1, 2], `properties(r)` {l: [1, 2],
-s: ['a', 'b'], w: 7}, and the stored qualifiers are the JSON {"l": [1, 2], "s": ["a", "b"], "w": "7"}: the list a JSON
-list, the number its text as a Cypher write stores every number (unchanged; the reader types it).
+s: ['a', 'b'], w: 7}, and the stored qualifiers are the JSON {"l": [1, 2], "s": ["a", "b"], "w": 7}: the list a JSON
+list, the number a JSON number (spec 266 FR-004: a Cypher write stores a relationship number as a number).
 
 The namespace is `IVG_NAMESPACE` (an IVG460*/IVG262* scratch namespace with IVG set up); this file's label is removed
 before and after.
@@ -73,4 +73,5 @@ def test_the_stored_qualifiers_are_json_lists(engine):
     )
     stored = [json.loads(row[0]) for row in cur.fetchall()]
     cur.close()
-    assert stored == [{"l": [1, 2], "s": ["a", "b"], "w": "7"}] * 3, stored
+    # spec 266 FR-004: a Cypher-written relationship number is stored as a JSON number (4.8.0 stored its text)
+    assert stored == [{"l": [1, 2], "s": ["a", "b"], "w": 7}] * 3, stored

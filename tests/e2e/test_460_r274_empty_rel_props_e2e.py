@@ -1,8 +1,8 @@
 """4.6.0 R274 (the empty-string relationship property), live: a relationship property that is the empty string reads
 as the empty string from every reader.
 
-A relationship's properties are one JSON text (`rdf_edges.qualifiers`). `SET r.u = ''` stores "\\u0000" there (R269
-keeps it: IVG's JSON_VALUE reads that back as SQL's ''), a CREATE or create_edge stores "". Found by fixes38 on the
+A relationship's properties are one JSON text (`rdf_edges.qualifiers`). `SET r.u = ''` stores "" there, as a CREATE
+or create_edge does (spec 266 FR-004; 4.6.0 to 4.8.0 stored "\\u0000", R269). Found by fixes38 on the
 release head, and with it:
 * properties(r), RETURN r, [r.u] and collect(r.u) answered "\\u0000" ("\\x00" once parsed): the JSON texts carry the
   stored text, and IRIS's JSON functions spell SQL's '' that way too (collect() of '' did, as did [n.e] and
@@ -10,7 +10,7 @@ release head, and with it:
 * r.s of a CREATE's {s: ''} answered null, and `WHERE r.s = ''` matched nothing: the readers took the JSON "" for
   null.
 
-The stored forms do not change. Worked by hand, graph r274e: (a:E {name: 'a'})-[:R {s: '', t: 'x'}]->(b:E
+Worked by hand, graph r274e: (a:E {name: 'a'})-[:R {s: '', t: 'x'}]->(b:E
 {name: 'b'}), then SET r.u = '' and SET a.e = '', and an edge c-[:Q]->d by create_edge with qualifiers {q: ''}:
 * r.s, r.u, r.t are '', '', 'x'; size(r.s) 0, toString(r.u) '';
 * properties(r) is {s: '', t: 'x', u: ''}; RETURN r's properties the same; [r.s, r.u] ['', ''], collect(r.u) [''];
@@ -97,7 +97,9 @@ def test_an_empty_string_reads_as_one(engines, path, name, query, want):
 
 
 def test_the_stored_forms_are_unchanged(engines):
-    """Readers decode; what is on disk stays: the CREATE's "" and the SET's "\\u0000"."""
+    """Readers decode; on disk the CREATE's "" and the SET's "" (spec 266 FR-004: a Cypher SET stores a relationship
+    value as create_edge does; 4.6.0 to 4.8.0 stored the SET's '' as "\\u0000")."""
     cur = engines["sql"].conn.cursor()
     cur.execute("SELECT qualifiers FROM Graph_KG.rdf_edges WHERE graph_id = ? AND p = 'R'", [G])
-    assert json.loads(cur.fetchone()[0]) == {"s": "", "t": "x", "u": "\x00"}
+    # spec 266 FR-004: SET r.u = '' stores the JSON "" as CREATE and create_edge do (4.8.0 stored "\u0000")
+    assert json.loads(cur.fetchone()[0]) == {"s": "", "t": "x", "u": ""}

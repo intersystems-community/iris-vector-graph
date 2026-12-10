@@ -139,7 +139,8 @@ def graph(request, tag):
 def test_create_edge_default_leaves_the_edge_and_merge_and_replace_update_it(engine, conn, tag, graph):
     a, b = tag + "a", tag + "b"
     assert engine.create_edge(a, R, b, weight=1.0, qualifiers={"since": 2019, "note": "x"}, graph=graph) is True
-    first = {0: {"since": 2019, "note": "x", "weight": "1.0"}}
+    # spec 266 FR-002, FR-004: IVG stores a float weight as a JSON number (4.8.0 wrote its text)
+    first = {0: {"since": 2019, "note": "x", "weight": 1.0}}
     assert _rows(conn, a, b, graph) == first
 
     # the default: the edge stays as it is
@@ -149,7 +150,8 @@ def test_create_edge_default_leaves_the_edge_and_merge_and_replace_update_it(eng
 
     # merge: Cypher's SET r += {since: 2024, weight: 2.5}
     assert engine.create_edge(a, R, b, weight=2.5, qualifiers={"since": 2024}, graph=graph, on_exists="merge") is False
-    assert _rows(conn, a, b, graph) == {0: {"since": 2024, "note": "x", "weight": "2.5"}}
+    # spec 266 FR-002, FR-004: IVG stores a float weight as a JSON number (4.8.0 wrote its text)
+    assert _rows(conn, a, b, graph) == {0: {"since": 2024, "note": "x", "weight": 2.5}}
     assert _weights(conn, a, b, graph) == (2.5, 2.5)
     assert _cypher_props(engine, a, b, graph) == [[2024, "x", 2.5]]
 
@@ -166,8 +168,10 @@ def test_the_update_stays_in_its_graph(engine, conn, tag):
     engine.create_edge(a, R, b, weight=1.0, qualifiers={"note": "default"})
     engine.create_edge(a, R, b, weight=1.0, qualifiers={"note": "named"}, graph=g)
     engine.create_edge(a, R, b, weight=9.0, graph=g, on_exists="merge")
-    assert _rows(conn, a, b, None) == {0: {"note": "default", "weight": "1.0"}}
-    assert _rows(conn, a, b, g) == {0: {"note": "named", "weight": "9.0"}}
+    # spec 266 FR-002, FR-004: IVG stores a float weight as a JSON number (4.8.0 wrote its text)
+    assert _rows(conn, a, b, None) == {0: {"note": "default", "weight": 1.0}}
+    # spec 266 FR-002, FR-004: IVG stores a float weight as a JSON number (4.8.0 wrote its text)
+    assert _rows(conn, a, b, g) == {0: {"note": "named", "weight": 9.0}}
     assert _weights(conn, a, b, None) == (1.0, 1.0)
     assert _weights(conn, a, b, g) == (9.0, 9.0)
 
@@ -201,8 +205,9 @@ def test_in_a_multigraph_the_update_is_the_edge_at_key_0_and_a_parallel_edge_kee
     assert _kg(conn, "out", g, a, R, b, 1) == 3.0  # two edges: the triple's ^KG node has one child per ekey
 
     assert engine.create_edge(a, R, b, weight=7.0, qualifiers={"note": "x"}, graph=graph, on_exists="merge") is False
+    # spec 266 FR-002, FR-004: IVG stores a float weight as a JSON number (4.8.0 wrote its text)
     assert _rows(conn, a, b, graph) == {
-        0: {"since": "2019", "note": "x", "weight": "7.0"},
+        0: {"since": "2019", "note": "x", "weight": 7.0},
         1: {"since": "2021", "weight": "3.0"},
     }
     assert _kg(conn, "out", g, a, R, b, 0) == 7.0
@@ -222,7 +227,8 @@ def test_in_a_multigraph_with_no_edge_at_key_0_the_call_creates_it(engine, conn,
     _parallel(conn, a, b, graph, "2021", "3.0")
     _sql(conn, "DELETE FROM Graph_KG.rdf_edges WHERE s = ? AND p = ? AND ekey = 0", [a, R])
     assert engine.create_edge(a, R, b, weight=2.0, graph=graph, on_exists="merge") is True
-    assert _rows(conn, a, b, graph) == {0: {"weight": "2.0"}, 1: {"since": "2021", "weight": "3.0"}}
+    # spec 266 FR-002, FR-004: IVG stores a float weight as a JSON number (4.8.0 wrote its text)
+    assert _rows(conn, a, b, graph) == {0: {"weight": 2.0}, 1: {"since": "2021", "weight": "3.0"}}
 
 
 def test_without_the_adjacency_index_create_edge_writes_the_new_weight_to_kg(engine, conn, tag):
@@ -236,7 +242,8 @@ def test_without_the_adjacency_index_create_edge_writes_the_new_weight_to_kg(eng
         eng = type(engine)(conn, embedding_dimension=rr.DIM, namespace=NS)  # a fresh engine probes the index again
         assert eng._adjacency_indexed is False
         eng.create_edge(a, R, b, weight=6.0, on_exists="merge")
-        assert _rows(conn, a, b, None) == {0: {"weight": "6.0"}}
+        # spec 266 FR-002, FR-004: IVG stores a float weight as a JSON number (4.8.0 wrote its text)
+        assert _rows(conn, a, b, None) == {0: {"weight": 6.0}}
         assert _weights(conn, a, b, None) == (6.0, 6.0)
     finally:
         cur = conn.cursor()
@@ -255,25 +262,31 @@ def test_bulk_stores_the_qualifiers_and_weight_and_merge_updates_the_edges_there
     a, b, c, d = (tag + x for x in "abcd")
     engine.create_edge(a, R, d, weight=1.0, qualifiers={"since": 2019, "note": "old"}, graph=graph)
     batch = [
+        # spec 266 FR-002, FR-004: IVG stores a float weight as a JSON number (4.8.0 wrote its text)
         {"source_id": a, "predicate": R, "target_id": b, "qualifiers": {"since": 2020}, "weight": 2.0},
         {"source_id": a, "predicate": R, "target_id": c, "qualifiers": {"note": "c"}},
+        # spec 266 FR-002, FR-004: IVG stores a float weight as a JSON number (4.8.0 wrote its text)
         {"source_id": a, "predicate": R, "target_id": d, "qualifiers": {"since": 2024}, "weight": 4.0},
     ]
     # the default leaves the edge that is there
     assert engine.bulk_create_edges(batch, graph=graph, auto_sync=False) == 3
-    assert _rows(conn, a, b, graph) == {0: {"since": 2020, "weight": "2.0"}}
+    # spec 266 FR-002, FR-004: IVG stores a float weight as a JSON number (4.8.0 wrote its text)
+    assert _rows(conn, a, b, graph) == {0: {"since": 2020, "weight": 2.0}}
     assert _rows(conn, a, c, graph) == {0: {"note": "c"}}
-    assert _rows(conn, a, d, graph) == {0: {"since": 2019, "note": "old", "weight": "1.0"}}
+    # spec 266 FR-002, FR-004: IVG stores a float weight as a JSON number (4.8.0 wrote its text)
+    assert _rows(conn, a, d, graph) == {0: {"since": 2019, "note": "old", "weight": 1.0}}
     assert _weights(conn, a, b, graph) == (2.0, 2.0)
     assert _weights(conn, a, c, graph) == (1.0, 1.0)
     assert _cypher_props(engine, a, b, graph) == [[2020, None, 2.0]]
 
     assert engine.bulk_create_edges(batch, graph=graph, auto_sync=False, on_exists="merge") == 3
-    assert _rows(conn, a, d, graph) == {0: {"since": 2024, "note": "old", "weight": "4.0"}}
+    # spec 266 FR-002, FR-004: IVG stores a float weight as a JSON number (4.8.0 wrote its text)
+    assert _rows(conn, a, d, graph) == {0: {"since": 2024, "note": "old", "weight": 4.0}}
     assert _weights(conn, a, d, graph) == (4.0, 4.0)
 
     assert engine.bulk_create_edges(batch[2:], graph=graph, auto_sync=False, on_exists="replace") == 1
-    assert _rows(conn, a, d, graph) == {0: {"since": 2024, "weight": "4.0"}}
+    # spec 266 FR-002, FR-004: IVG stores a float weight as a JSON number (4.8.0 wrote its text)
+    assert _rows(conn, a, d, graph) == {0: {"since": 2024, "weight": 4.0}}
 
 
 def test_bulk_each_edges_own_graph_key_wins(engine, conn, tag):
@@ -295,10 +308,12 @@ def test_bulk_merge_in_a_multigraph_updates_key_0_only(engine, conn, tag, multig
     engine.create_edge(a, R, b, weight=1.0, graph=graph)
     _parallel(conn, a, b, graph, "2021", "3.0")
     engine.bulk_create_edges(
+        # spec 266 FR-002, FR-004: IVG stores a float weight as a JSON number (4.8.0 wrote its text)
         [{"source_id": a, "predicate": R, "target_id": b, "weight": 8.0}], graph=graph, auto_sync=False,
         on_exists="merge",
     )
-    assert _rows(conn, a, b, graph) == {0: {"weight": "8.0"}, 1: {"since": "2021", "weight": "3.0"}}
+    # spec 266 FR-002, FR-004: IVG stores a float weight as a JSON number (4.8.0 wrote its text)
+    assert _rows(conn, a, b, graph) == {0: {"weight": 8.0}, 1: {"since": "2021", "weight": "3.0"}}
     g = _key(graph)
     assert (_kg(conn, "out", g, a, R, b, 0), _kg(conn, "out", g, a, R, b, 1)) == (8.0, 3.0)
 
@@ -326,8 +341,10 @@ def test_bulk_a_failure_part_way_leaves_nothing_of_the_batch(engine, conn, tag, 
         with pytest.raises(Exception) as raised:  # bulk_create_edges re-raises IRIS's own error after its rollback
             engine.bulk_create_edges(
                 [
+                    # spec 266 FR-002, FR-004: IVG stores a float weight as a JSON number (4.8.0 wrote its text)
                     {"source_id": a, "predicate": R, "target_id": b, "weight": 2.0},
                     {"source_id": c, "predicate": R, "target_id": b, "qualifiers": {"note": "new"}},
+                    # spec 266 FR-002, FR-004: IVG stores a float weight as a JSON number (4.8.0 wrote its text)
                     {"source_id": a, "predicate": R, "target_id": d, "weight": 9.0},
                 ],
                 graph=graph,
@@ -345,5 +362,6 @@ def test_bulk_a_failure_part_way_leaves_nothing_of_the_batch(engine, conn, tag, 
         "kg": _weights(conn, a, d, graph),
     }
     assert after == before
-    assert _rows(conn, a, d, graph) == {0: {"note": "old", "weight": "1.0"}}
+    # spec 266 FR-002, FR-004: IVG stores a float weight as a JSON number (4.8.0 wrote its text)
+    assert _rows(conn, a, d, graph) == {0: {"note": "old", "weight": 1.0}}
     assert _weights(conn, a, b, graph) == (None, None)
