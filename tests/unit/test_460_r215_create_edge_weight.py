@@ -3,8 +3,8 @@
 
 Walkthrough 2 (W2): ``create_edge(weight=1.0)`` read back ``r.weight = None`` because a weight equal to the default
 was not stored, and ``weight=2.0`` read back as the integer 2. Spec 266: the leaf is a JSON number with its point
-(``2.0``), which every reader reads as the float, and a NaN or an infinity is the string ``"NAN"``/``"INF"`` with the
-row's type marker F. An omitted weight stores nothing, as before, and the temporal writer's marked row keeps its 4.5.x
+(``2.0``), which every reader reads as the float, and a NaN or an infinity raises ValueError (R9, as 4.8.0). An
+omitted weight stores nothing, as before, and the temporal writer's marked row keeps its 4.5.x
 form.
 """
 
@@ -84,13 +84,13 @@ def test_weight_joins_the_other_qualifiers():
     assert (_token(text, "since"), _token(text)) == (("int", "2020"), ("float", "2.0"))
 
 
-@pytest.mark.parametrize("weight, word", [(float("nan"), "NAN"), (float("inf"), "INF"), (float("-inf"), "-INF")])
-def test_a_non_finite_weight_is_its_word_marked_as_a_float(weight, word):
+@pytest.mark.parametrize("weight", [float("nan"), float("inf"), float("-inf")])
+def test_a_non_finite_weight_is_refused(weight):
+    """As in 4.6.0 to 4.8.0 (R9): JSON cannot spell it; ``set_edge_weight`` stores one as ``"NAN"``."""
     eng, cur, _ = _engine()
-    eng.create_edge("a", "R", "b", weight=weight)
-    assert _stored_qualifiers(cur) == {"weight": word}
-    calls = _marker_calls(cur)
-    assert len(calls) == 1 and calls[0][:4] == ["", "a", "R", "b"] and json.loads(calls[0][5]) == {"weight": "F"}
+    with pytest.raises(ValueError, match="is not a finite number"):
+        eng.create_edge("a", "R", "b", weight=weight)
+    assert not any("INSERT" in str(c.args[0]).upper() for c in cur.execute.call_args_list)
 
 
 def test_a_weight_that_is_no_number_is_refused():

@@ -194,6 +194,26 @@ def _edge_properties(writer: str, weight: Any, qualifiers: Any) -> Dict[str, Any
         except (TypeError, ValueError) as exc:
             raise ValueError(f"{writer}: weight {weight!r} is not a number") from exc
     return quals
+
+
+def refuse_non_finite(writer: str, weight: Any, qualifiers: Any) -> None:
+    """ValueError for a NaN or an infinity a caller gives an edge writer, as ``weight`` or a top-level qualifier, with
+    4.8.0's messages (R9). 4.9.0 had stored "NAN", and min/max, toString, ``+ 1``, a variable-length path and a list
+    comprehension then answered the text 'NAN'. A ``weight`` given replaces the qualifiers' ``weight`` key, so that key
+    is not checked."""
+    if weight is not None:
+        value = float(weight)
+        if not math.isfinite(value):
+            raise ValueError(f"{writer}: weight {value!r} is not a finite number")
+    for key, v in (qualifiers or {}).items():
+        if key == "weight" and weight is not None:
+            continue
+        if isinstance(v, float) and not math.isfinite(v):
+            raise ValueError(
+                f"{writer}: qualifier `{key}` holds {v!r}, which JSON cannot store: NaN and infinities are refused"
+            )
+
+
 _CREATE_NODE_KEYS = ("id", "labels", "properties", "graph")
 
 
@@ -1336,9 +1356,10 @@ class NodesEdgesMixin:
             qualifiers: Optional relationship properties; ``weight`` overrides a
                 ``"weight"`` key here. Each is stored with its type (spec 266): a
                 number as a JSON number, a string as a string (with the row's type
-                marker where 4.8.0 would read its text as another type), NaN and the
-                infinities as ``"NAN"``/``"INF"``/``"-INF"`` marked as floats. A None
-                value stores no property. A NaN inside a list or map raises ValueError.
+                marker where 4.8.0 would read its text as another type). A None value
+                stores no property. A NaN or an infinity, here, inside a list or map, or
+                as ``weight``, raises ValueError before anything is written, as in 4.8.0:
+                JSON cannot spell it (``set_edge_weight`` stores one as ``"NAN"``).
             graph: Optional named graph identifier.
             on_exists: What the call does with an edge that is already there (4.9.0).
                 ``"skip"``, the default, leaves it as it is. ``"merge"`` writes
@@ -1375,7 +1396,25 @@ class NodesEdgesMixin:
                 -104 for a predicate wider than its column). Nothing was written. Before
                 4.5.0 this logged the error and returned False, the duplicate's value,
                 after the endpoint rows had already committed.
+            ValueError: for a NaN or an infinity (above), a bad ``on_exists``, qualifiers
+                that are not a dict or a weight that is not a number.
         """
+        _edge_properties("create_edge", weight, qualifiers)  # its ValueError first: a weight that is no number
+        refuse_non_finite("create_edge", weight, qualifiers)
+        return self._create_edge(source_id, predicate, target_id, weight, qualifiers, graph, on_exists)
+
+    def _create_edge(
+        self,
+        source_id: str,
+        predicate: str,
+        target_id: str,
+        weight: Optional[float] = None,
+        qualifiers: Dict[str, Any] = None,
+        graph: Optional[str] = None,
+        on_exists: str = "skip",
+    ) -> bool:
+        """``create_edge`` without its NaN and infinity refusal: the NDJSON import writes a value its export wrapped
+        (``{"$ivg_type": "float", "value": "NaN"}``) as ``"NAN"`` marked F, so a 4.9.0 export round-trips."""
         _ledger_check(self, "create_edge")
         EdgeInput(source_id=source_id, predicate=predicate, target_id=target_id)
         _check_on_exists("create_edge", on_exists)
@@ -2963,8 +3002,10 @@ class NodesEdgesMixin:
         The endpoint rows and the edge row are one transaction; a duplicate edge is not
         an error. Any other failure raises GraphWriteError with nothing written (before
         4.5.0 the endpoints, written through ``store_node``, had committed already).
+        A NaN or an infinity qualifier raises ValueError before anything is written, as in 4.8.0.
         """
         _ledger_check(self, "store_edge")
+        refuse_non_finite("store_edge", None, qualifiers)
         graph_id = graph if graph is not None else ""
         qual_json, marks = _typed_qualifiers(qualifiers, "store_edge")
         cursor = self.conn.cursor()

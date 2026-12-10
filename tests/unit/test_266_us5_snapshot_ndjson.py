@@ -85,6 +85,8 @@ class _Engine(SnapshotMixin):
     def create_edge(self, s, p, o, qualifiers=None, graph=None):
         self.created.append(("edge", s, qualifiers))
 
+    _create_edge = create_edge  # the import's write of a NaN its export wrapped (R9: create_edge refuses one)
+
 
 def test_the_export_wraps_marked_values_and_lookalike_maps(tmp_path):
     e = _Engine()
