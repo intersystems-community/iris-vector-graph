@@ -401,7 +401,6 @@ def test_a_one_leaf_write_keeps_the_other_leaves_markers(world, route, graph):
     u2.assert_row(w.conn, w.native, graph, a, REL, b, {"a": "0.95", key: after, "c": "true"}, where=f"{route} after")
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=u2.WHY["T050"])
 def test_a_ledger_set_qualifier_keeps_the_other_leaves_markers(world):
     from iris_vector_graph.ledger.changeset import Changeset
 
