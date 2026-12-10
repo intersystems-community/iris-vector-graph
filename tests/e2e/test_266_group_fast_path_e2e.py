@@ -232,3 +232,47 @@ def test_a_long_text_is_text_to_tostring_plus_and_a_copy_to_an_edge(world, how, 
     if how == "value_type":
         rows = _run(world, "sql", "off", f"MATCH ()-[r:R{label}]->() RETURN r.c AS v")
         assert rows == [[want]], [(type(r[0]).__name__, len(str(r[0]))) for r in rows]
+
+
+#: ORDER BY of unmarked text (TypedCmp.SortKey kind "v", Exec's typed key): text that spells a number is a string at any
+#: magnitude. $IsValidNum is 0 past IRIS's range, so a 259-digit text read as a local time ("j") and sorted before every
+#: string. Text spelling a time keeps sorting as the time it spells (4.8.0's reading, at any length: a zoned datetime
+#: runs past 40 characters), and short text spelling a number as the string, as today. Expected order, ascending:
+#: the datetime, the time, then the strings by code point.
+LONG_ZONED = "2026-01-01T12:00:00.123456789+01:00[America/Argentina/Buenos_Aires]"
+ORDER_TEXTS = [
+    ("dt_long", LONG_ZONED), ("time", "12:30"), ("neg300", "-" + "3" * 299), ("d40", "1" * 40), ("d41", "1" * 41),
+    ("d259", LONG_259_DIGITS), ("e300", "1" * 296 + "e+10"), ("n123", "123"), ("d260", "2" * 260), ("a", "a"),
+    ("zz", "zz"),
+]
+#: a list whose element is text spelling a number: SortKey.Key keys a list's string element as a computed value
+#: ("x"), so "123" reads as the number 123 and 259 digits as a time; openCypher compares the elements as strings
+ORDER_TEXT_LISTS = [("l_d259", [LONG_259_DIGITS]), ("l_n123", ["123"]), ("l_a", ["a"])]
+LIST_ELEMENT_KIND = pytest.mark.xfail(strict=True, raises=AssertionError,
+                                      reason="SortKey.Key (a 4.8.0 name) keys a list's string element as a computed "
+                                             "value: '123' sorts as 123, a 259-digit text as a time")
+
+
+@pytest.fixture(scope="module")
+def order_texts(world):
+    label = f"G266{world['tag']}otext"
+    for case, value in ORDER_TEXTS + ORDER_TEXT_LISTS:
+        nid = f"{world['tag']}_otext_{case}"
+        lab = label + ("l" if case.startswith("l_") else "")
+        assert world["sql"].create_node(nid, labels=[lab], properties={"k": case, "p": value}), nid
+    return label
+
+
+@pytest.mark.parametrize("direction", ["", " DESC"])
+@pytest.mark.parametrize("surface, mode", [("sql", "off"), ("native", "off"), ("native", "sync")])
+def test_order_by_sorts_text_that_spells_a_number_as_a_string(world, order_texts, surface, mode, direction):
+    rows = _run(world, surface, mode, f"MATCH (n:{order_texts}) RETURN n.k ORDER BY n.p{direction}")
+    want = [c for c, _v in ORDER_TEXTS]
+    assert [r[0] for r in rows] == (want[::-1] if direction else want)
+
+
+@pytest.mark.parametrize("surface, mode", [pytest.param("sql", "off", marks=LIST_ELEMENT_KIND),
+                                           pytest.param("native", "sync", marks=LIST_ELEMENT_KIND)])
+def test_order_by_sorts_a_lists_text_element_as_a_string(world, order_texts, surface, mode):
+    rows = _run(world, surface, mode, f"MATCH (n:{order_texts}l) RETURN n.k ORDER BY n.p")
+    assert [r[0] for r in rows] == ["l_d259", "l_n123", "l_a"]

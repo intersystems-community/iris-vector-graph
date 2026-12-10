@@ -1839,7 +1839,7 @@ ClassMethod EmitGroups(ByRef pQ) [ Private ]
 			// a typed plan's found '' is the empty string, keyed "l"; "" alone is a missing key, null's "z"
 			Set:$Get(pQ("typed"))&&tF&&(tKV="") tKV = $Char(0)
 			// a typed plan's unmarked key by its bytes, as the SQL path's CY_SORT_T(CY_TYPED_ID(...), 'v')
-			Set tSub(tJ) = $Select($Extract(tKV) = $Char(1): ..TKey(tKV), $Get(pQ("typed")): $Select(tKV = "": "z", $Extract(tKV) = "[": ##class(Graph.KG.Cypher.TypedCmp).SortKey(tKV, "v"), ($ListBuild(tKV) = $ListBuild(tKV _ "")) && ($IsValidNum(tKV) || (tKV = "NaN")): "l" _ tKV, 1: ##class(Graph.KG.Cypher.SortKey).Key(tKV, "x")), 1: ##class(Graph.KG.Cypher.SortKey).Key(tKV, "x"))
+			Set tSub(tJ) = $Select($Extract(tKV) = $Char(1): ..TKey(tKV), $Get(pQ("typed")): $Select(tKV = "": "z", $Extract(tKV) = "[": ##class(Graph.KG.Cypher.TypedCmp).SortKey(tKV, "v"), ($ListBuild(tKV) = $ListBuild(tKV _ "")) && ($IsValidNum(tKV) || (tKV = "NaN") || (tKV?.1(1"-",1"+")1(1.N.1(1".".N),1"."1.N).1(1(1"E",1"e").1(1"+",1"-")1.N))): "l" _ tKV, 1: ##class(Graph.KG.Cypher.SortKey).Key(tKV, "x")), 1: ##class(Graph.KG.Cypher.SortKey).Key(tKV, "x"))
 		}
 		Set tSeq = $Increment(pQ("seq")), tEntry = $ListBuild("g", tG)
 		If tN = 1 {
@@ -1965,7 +1965,7 @@ ClassMethod OrderKey(ByRef pQ, pGName As %String, ByRef pB, pJ As %Integer) As %
 	If $Get(pQ("typed")) {
 		Set:tVal="" tVal = $Char(0)
 		// TypedCmp.SortKey(tVal, "v") in one call (tests/unit/test_266_native_guard.py holds the two to one rule)
-		Quit $Select(tVal = "": "z", $Extract(tVal) = "[": ##class(Graph.KG.Cypher.TypedCmp).SortKey(tVal, "v"), ($ListBuild(tVal) = $ListBuild(tVal _ "")) && ($IsValidNum(tVal) || (tVal = "NaN")): "l" _ tVal, 1: ##class(Graph.KG.Cypher.SortKey).Key(tVal, "x"))
+		Quit $Select(tVal = "": "z", $Extract(tVal) = "[": ##class(Graph.KG.Cypher.TypedCmp).SortKey(tVal, "v"), ($ListBuild(tVal) = $ListBuild(tVal _ "")) && ($IsValidNum(tVal) || (tVal = "NaN") || (tVal?.1(1"-",1"+")1(1.N.1(1".".N),1"."1.N).1(1(1"E",1"e").1(1"+",1"-")1.N))): "l" _ tVal, 1: ##class(Graph.KG.Cypher.SortKey).Key(tVal, "x"))
 	}
 	Quit ##class(Graph.KG.Cypher.SortKey).Key(tVal, "x")
 }

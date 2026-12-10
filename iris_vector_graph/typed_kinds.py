@@ -160,6 +160,10 @@ TEXT_OS = '($ListBuild({v}) = $ListBuild({v} _ ""))'
 #: The `$ListBuild` type of `{v}`: 1 for text (TEXT_OS), else a number's type byte (4 and 5 an integer, 6 and 7 a
 #: decimal, 8 and 9 a $DOUBLE), which a number's one-byte header always holds. TypedCmp.LBType is this text.
 LB_TYPE_OS = '$Select($ListBuild({v}) = $ListBuild({v} _ ""): 1, 1: $ASCII($ListBuild({v}), 2))'
+#: Whether text `{v}` spells a number, at any magnitude: an optional sign, digits with an optional fraction (or a fraction
+#: alone) and an optional exponent. `$IsValidNum` answers 0 past IRIS's range (259 digits); a typed sort key reads
+#: such text as the string it is (Graph.KG.Cypher.TypedCmp.SortKey kind "v", Exec's inline copies).
+NUM_TEXT_OS = '({v}?.1(1"-",1"+")1(1.N.1(1".".N),1"."1.N).1(1(1"E",1"e").1(1"+",1"-")1.N))'
 #: Whether `{v}` is plain text: a string other than '' whose typed key is "l" and its text, so that no other value
 #: equals it but its marked-S twin (it starts with none of $Char(1), a digit, - + . space, P, [ or { and is none of
 #: 'true', 'false', 'NaN'). Graph.KG.Cypher.Exec's Plain is this rule over a key list; GroupOf and Gen inline it for a
