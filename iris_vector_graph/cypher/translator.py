@@ -8426,6 +8426,60 @@ def _drop_null_coalesce_params(cypher_query, params):
     return _map_ast(cypher_query, leaf)
 
 
+def _row_value_list(expr) -> bool:
+    """A list literal holding a value a row reads (a property, or an expression over one) and no graph value: a
+    property somewhere inside it and no variable other than a parameter. Its element is read by CY_LIST_ELEM over its
+    typed JSON (`_is_row_list_elem`). A list known before the query runs (constants and parameters only) is not one:
+    it folds (R193, and `_typed_constant` on the write side)."""
+    if not (type(expr) is ast.Literal and isinstance(expr.value, list)):
+        return False
+    nodes = list(_walk_expr_nodes(expr.value))
+    return (any(isinstance(n, ast.PropertyReference) for n in nodes)
+            and not any(isinstance(n, ast.Variable) and not n.is_parameter for n in nodes))
+
+
+def _pick_literal_list_element(cypher_query, params=None):
+    """The query with each element of a list literal holding a row value read by position (spec 266 census item 5).
+    `head(L)` is `L[0]` and `last(L)` is `L[-1]`; an integer parameter index is its value. Then an element at an index
+    inside a list of scalar literals, properties and parameters that is a property is that property: `[n.p][0]` is
+    `n.p`, read by the typed reader `RETURN n.p` reads, where JSON_TABLE's VARCHAR column answered a boolean as 1 / 0
+    and a list or map as null. Any other element of such a list is read by `CY_LIST_ELEM` (`_is_row_list_elem`). A
+    graph value keeps its reading. The tree is cached: it is copied."""
+    params = params or {}
+
+    def plain(e):
+        return (isinstance(e, ast.PropertyReference)
+                or (isinstance(e, ast.Variable) and e.is_parameter)
+                or (isinstance(e, ast.Literal) and not isinstance(e.value, (list, dict))))
+
+    def index_value(i):
+        if type(i) is ast.Literal and type(i.value) is int:
+            return i.value
+        if type(i) is ast.Variable and i.is_parameter and type(params.get(i.name)) is int:
+            return params[i.name]
+        return None
+
+    def leaf(n):
+        if type(n) is ast.FunctionCall:
+            name = n.function_name.lower()
+            if name not in ("head", "last") or len(n.arguments) != 1 or not _row_value_list(n.arguments[0]):
+                return None
+            items, i = n.arguments[0], 0 if name == "head" else -1
+        elif type(n) is ast.SubscriptExpression and _row_value_list(n.expression):
+            items, i = n.expression, index_value(n.index)
+            if i is None:
+                return None
+        else:
+            return None
+        values = items.value
+        in_range = -len(values) <= i < len(values)
+        if in_range and all(plain(e) for e in values) and isinstance(values[i], ast.PropertyReference):
+            return values[i]
+        return ast.SubscriptExpression(expression=_map_ast(items, leaf), index=ast.Literal(i))
+
+    return _map_ast(cypher_query, leaf)
+
+
 def _bind_dynamic_names(cypher_query, params):
     """The query with each dynamic label (`n:$(expr)`, in a pattern, SET or REMOVE) written as the label names its
     expression holds and each `n[expr]` target of a SET or REMOVE as the property `n.<key>` (4.8.0); `cypher_query`
@@ -8853,6 +8907,7 @@ def _translate_to_sql(cypher_query, params, engine, procedures) -> SQLQuery:
     if _had_dynamic_names:
         _refuse_row_labels_in_reads(cypher_query)
     cypher_query = _drop_null_coalesce_params(cypher_query, params)
+    cypher_query = _pick_literal_list_element(cypher_query, params)
     cypher_query = _lower_scoped_calls(cypher_query)
     cypher_query = yield_where_as_with(cypher_query)
     cypher_query = _lower_with_star_items(cypher_query)
@@ -9303,6 +9358,16 @@ def _is_row_list_elem(expr, context) -> bool:
         if len(expr.arguments) != 1:
             return False
         base = expr.arguments[0]
+    elif (
+        isinstance(expr, ast.SubscriptExpression)
+        and _row_value_list(expr.expression)
+        and (
+            not isinstance(expr.index, ast.Literal)
+            or (isinstance(expr.index.value, int) and not isinstance(expr.index.value, bool))
+        )
+    ):
+        # spec 266 census item 5: an element of a list literal holding a row value, at an integer or a row's index
+        return True
     elif (
         isinstance(expr, ast.SubscriptExpression)
         and isinstance(expr.index, ast.Literal)
@@ -25376,11 +25441,29 @@ def _unwound_known_text(expr, sql, context) -> Optional[str]:
     )
 
 
-def _empty_as_iris_empty(json_text: str) -> str:
+def _empty_as_iris_empty(json_text: str, context=None) -> str:
     """A typed element's JSON (CY_RPJSON_T, CY_PJSON_T) with the empty string spelled "\\u0000": JSON_TABLE answers a
     JSON "" element as SQL '', which IRIS returns as NULL, and "\\u0000" as $Char(0), IRIS's own '', which the engine
-    reads as the empty string (4.6.0 R274), as it read 4.8.0's CY_REL_PROP leaf."""
+    reads as the empty string (4.6.0 R274), as it read 4.8.0's CY_REL_PROP leaf. A list an element is read out of by
+    CY_LIST_ELEM (`context._plain_empty_json`) keeps JSON's "": CY_LIST_ELEM reads it as '', and "\\u0000" is the
+    marked one-character NUL string's JSON too (spec 266 census item 5)."""
+    if getattr(context, "_plain_empty_json", False):
+        return json_text
     return f"COALESCE(NULLIF({json_text}, '\"\"'), '\"\\u0000\"')"
+
+
+@contextlib.contextmanager
+def _plain_empty_json(context, on: bool):
+    """When `on`, translate with a list's empty strings spelled as JSON spells them (`_empty_as_iris_empty`)."""
+    if not on:
+        yield
+        return
+    before = getattr(context, "_plain_empty_json", False)
+    context._plain_empty_json = True
+    try:
+        yield
+    finally:
+        context._plain_empty_json = before
 
 
 def _typed_path_leaf_text(expr, context) -> Optional[str]:
@@ -25394,7 +25477,9 @@ def _typed_path_leaf_text(expr, context) -> Optional[str]:
     if not col:
         return None
     leaf = f"{_fn('CY_JLEAF_T')}({_fn('JSON_VALUE')}({col}, '$.props'), '{_sql_literal(expr.property_name)}')"
-    return _empty_as_iris_empty(f"CASE WHEN ({col}) IS NULL OR SUBSTRING({col}, 1, 1) <> '{{' THEN 'null' ELSE {leaf} END")
+    return _empty_as_iris_empty(
+        f"CASE WHEN ({col}) IS NULL OR SUBSTRING({col}, 1, 1) <> '{{' THEN 'null' ELSE {leaf} END", context
+    )
 
 
 def _list_element_text_plain(expr, sql, context=None) -> Optional[str]:
@@ -25408,7 +25493,7 @@ def _list_element_text_plain(expr, sql, context=None) -> Optional[str]:
         sql = _rel_prop_scalar_read(sql)
         # spec 266: on a typed translation the leaf's JSON with its kind (a string a marker says is a string stays one)
         typed = _typed_rel_leaf_sql(sql, context, "CY_RPJSON_T", "'null'")
-        return _empty_as_iris_empty(typed) if typed else _json_leaf_text(sql)
+        return _empty_as_iris_empty(typed, context) if typed else _json_leaf_text(sql)
     if context is not None and _is_property_read(expr) and "?" not in sql and (
         "rdf_props" in sql or re.fullmatch(r"(%EXACT\()?p\d+\.val\)?", sql.strip())
     ):
@@ -25416,7 +25501,7 @@ def _list_element_text_plain(expr, sql, context=None) -> Optional[str]:
         # stored 'true' as the string "true": the number is CY_JSON_NUM's spelling (5.0), the stored boolean text
         # the boolean, anything else JSON_ARRAY's string as before
         text = _node_value_json_text(sql)
-        return _empty_as_iris_empty(text) if text.startswith(f"{_fn('CY_PJSON_T')}(") else text
+        return _empty_as_iris_empty(text, context) if text.startswith(f"{_fn('CY_PJSON_T')}(") else text
     if (
         context is not None
         and "?" not in sql
@@ -27630,7 +27715,8 @@ def _expr_subscript(expr, context, segment):
             f"CASE WHEN {base_sql} IS NULL OR SUBSTRING({base_sql}, 1, 1) <> '[' THEN {value} "
             f"ELSE {_row_error_sql(_LIST_INDEX_MSG, base_sql)} END"
         )
-    base_sql = translate_expression(base, context, segment=segment)
+    with _plain_empty_json(context, getattr(context, "_typed_list_elem", None) is expr):
+        base_sql = translate_expression(base, context, segment=segment)
     if (
         isinstance(idx, ast.Literal)
         and isinstance(idx.value, int)
@@ -27646,6 +27732,11 @@ def _expr_subscript(expr, context, segment):
             f"'$[{i}]' COLUMNS (elem VARCHAR(1000) PATH '$')) __jt)"
         )
     idx_sql = translate_expression(idx, context, segment=segment)
+    if getattr(context, "_typed_list_elem", None) is expr and "?" not in idx_sql:
+        # spec 266 census item 5: a row's index into a list literal holding a row value, typed as a literal index is
+        context._typed_list_elem_done = True
+        context._typed_list_elem_args = (base_sql, idx_sql)
+        return f"{_typed_list_elem_udf(context)}({base_sql}, CAST(({idx_sql}) AS INTEGER))"
     return f"{_fn('JSON_ARRAYGET')}({base_sql}, CAST(({idx_sql}) AS INTEGER))"
 
 
@@ -33852,8 +33943,11 @@ def _expr_function_body(expr, context, segment):
     outer = getattr(context, "_inline_param_segment", None)
     if segment != "inline":
         context._inline_param_segment = segment
+    # the list CY_LIST_ELEM reads the element out of (_empty_as_iris_empty)
+    list_elem_read = fn in ("head", "last") and getattr(context, "_typed_list_elem", None) is expr
     try:
-        args = [_translate_arg(a) for a in expr.arguments]
+        with _plain_empty_json(context, list_elem_read):
+            args = [_translate_arg(a) for a in expr.arguments]
     finally:
         context._inline_param_segment = outer
     if fn == "abs" and len(args) == 1 and "?" not in args[0] and not isinstance(expr.arguments[0], ast.SubscriptExpression):

@@ -60,10 +60,18 @@ def test_each_sc002_entry_is_a_cell_of_the_filter_matrix():
 
 @pytest.mark.parametrize("cell,why", [
     ("edge-E1-path_element-int_1-default", "A relationship in a path element reads its properties as null"),
-    ("node-N1-list_element-bool_true-default", "A list element reads through JSON_TABLE's VARCHAR: true is '1'"),
 ])
 def test_sc001_lists_the_background_defects(cell, why):
     assert _listed(SC001).get(cell) == "mismatch", why
+
+
+def test_sc001_lists_no_list_element_cell_its_return_prop_cell_passes():
+    """`[n.p][0]` reads as `n.p` (spec 266 census item 5): a list element fails only where the property read does,
+    so a stored true no longer reads as '1' through JSON_TABLE's VARCHAR."""
+    listed = _listed(SC001)
+    assert "node-N1-list_element-bool_true-default" not in listed
+    extra = sorted(c for c in listed if "-list_element-" in c and c.replace("-list_element-", "-return_prop-") not in listed)
+    assert extra == []
 
 
 @pytest.mark.parametrize("cell", [

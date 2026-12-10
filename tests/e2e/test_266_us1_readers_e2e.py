@@ -19,7 +19,7 @@ from typing import Any, Dict
 
 import pytest
 
-from iris_vector_graph import typed_kinds
+from iris_vector_graph import typed_export, typed_kinds
 from tests.e2e import ns262, scratch_vars
 from tests.e2e import typed266_matrix as mx
 from tests.fixtures.typed_values import CASE_BY_ID, ORACLE
@@ -147,11 +147,7 @@ def _answer(world: mx.World, reader: mx.Reader, graph, case_id: str):
 
 
 #: Cells that fail for a reason outside this task, each a strict xfail naming it (a cell that starts to pass fails).
-_NOT_STRINGS = ("str_nul", "bool_true", "bool_false", "list_12", "list_empty", "map_a1", "map_empty",
-                "float_1_0", "float_0_95")
 KNOWN = {
-    **{("list_element", c): "`[n.p][0]` reads its element through JSON_TABLE's VARCHAR column: a boolean as 1 / 0, a "
-       "list or map as null (outside spec 266: the findings file)" for c in _NOT_STRINGS},
     **{(r, "str_nul"): "IRIS's JSON functions spell SQL's '' ($Char(0)) as \"\\u0000\", so the engine reads \"\\u0000\" "
        "inside a list or map as '' (_decode_empty_json_strings, 4.6.0 R274) and the string NUL there cannot be told "
        "from '' (KNOWN_ISSUES entry, spec 266 T077)" for r in ("collect", "properties", "map_element")},
@@ -170,7 +166,19 @@ def _cells():
                                    id=f"{reader.id}-{case_id}-{'named' if graph else 'default'}")
 
 
+def _export_form(case_id: str):
+    """What export_graph_ndjson writes for the case's value (spec 266 US5, contracts/python-api.md): a value stored
+    with a marker as `{"$ivg_type": kind, "value": ...}`, any other as itself (4.8.0's bytes). The marker is the one
+    this file's writer sets (`typed_kinds.node_marker`), the value openCypher's (ORACLE), the rule `typed_export`'s."""
+    value = CASE_BY_ID[case_id].value
+    return typed_export.export_value(ORACLE[case_id].value, typed_kinds.node_marker(typed_kinds._kind_of(value), value))
+
+
 @pytest.mark.parametrize("reader, graph, case_id", list(_cells()))
 def test_a_reader_answers_the_value_written(world, reader, graph, case_id):
     got = _answer(world, reader, graph, case_id)
+    wrapped = _export_form(case_id)
+    if reader.id == "export_ndjson" and isinstance(wrapped, dict):
+        assert (type(got), got) == (dict, wrapped), f"export_ndjson, {graph or 'default'}: {got!r}, not {wrapped!r}"
+        return
     mx.judge(got, ORACLE[case_id], reader, f"{reader.id}, {graph or 'default'}")
