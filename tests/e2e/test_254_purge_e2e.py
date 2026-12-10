@@ -184,13 +184,18 @@ def test_a_cypher_write_after_the_temporal_edge_survives(env, clause):
 
 
 def test_a_staged_cypher_create_with_properties_adopts_the_row(env):
-    """The WITH-staged CREATE (a CTE ahead of the INSERT) adopts the row and its literal properties replace the marker."""
+    """The WITH-staged CREATE (a CTE ahead of the INSERT) adopts the row and its literal properties replace the marker.
+
+    A literal integer is stored as a JSON number (spec 266: a typed relationship writer stores native leaves) and reads
+    back as the integer it was written as."""
     engine, native, conn, _ = env
     engine.create_edge("a", "Q", "b")
     engine.create_edge_temporal("a", "P", "b", timestamp=T0)
     r = engine.execute_cypher("MATCH (x)-[:Q]->(y) WHERE x.node_id = 'a' WITH x, y CREATE (x)-[:P {w: 1}]->(y)")
     assert getattr(r, "error", None) is None
-    assert sorted(_rows(conn, "a", "b", None), key=len) == [{}, {"w": "1"}]  # Q's row, then P's adopted one
+    assert sorted(_rows(conn, "a", "b", None), key=len) == [{}, {"w": 1}]  # Q's row, then P's adopted one
+    read = engine.execute_cypher("MATCH (x {node_id: 'a'})-[r:P]->(y {node_id: 'b'}) RETURN r.w", raise_on_error=True)
+    assert [[(type(v), v) for v in row] for row in read["rows"]] == [[(int, 1)]]
     _purge_all(engine, None)
     assert _out(native, None, "a", "P", "b")
 
