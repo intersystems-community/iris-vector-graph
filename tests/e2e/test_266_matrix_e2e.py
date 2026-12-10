@@ -30,7 +30,7 @@ import pytest
 
 from tests.e2e import ns262, scratch_vars
 from tests.e2e import typed266_matrix as mx
-from tests.fixtures.typed_values import CASE_BY_ID, ORACLE, TypeMismatch
+from tests.fixtures.typed_values import CASE_BY_ID, TypeMismatch
 
 NS = os.environ.get("IVG_NS_IVG470TMX", "")
 KNOWN_PATH = Path(__file__).with_name("typed266_known_failures.json")
@@ -236,7 +236,7 @@ def test_cell(matrix, store, writer_id, graph, case_id, reader_id):
     cid = mx.cell_id(store, writer_id, graph, case_id, reader_id)
     try:
         got = matrix.answer(writer, graph, reader, case_id)
-        mx.judge(got, ORACLE[case_id], reader, f"{writer_id} via {reader_id}, {'g266' if graph else 'default'}")
+        mx.judge(got, mx.oracle_for(writer, case_id), reader, f"{writer_id} via {reader_id}, {'g266' if graph else 'default'}")
     except TypeMismatch as ex:
         matrix.outcomes[cid] = ["mismatch", str(ex)[:240]]
         raise

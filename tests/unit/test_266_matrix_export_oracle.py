@@ -73,3 +73,43 @@ def test_a_node_list_holding_nan_exports_its_list_in_the_wrapper():
 def test_an_unmarked_map_answered_as_a_wrapper_fails():
     with pytest.raises(TypeMismatch):
         _judge("node", "map_a1", {"$ivg_type": "map", "value": {"a": 1}})
+
+
+# --------------------------------------------------------------------------- E23n: a file without the 4.9.0 header
+
+#: research.md R4, live check 4 (measured on v4.8.0): how 4.8.0 reads a relationship leaf that is a JSON string. A
+#: file without the version 3 header is 4.8.0's format, so import_graph_ndjson reads its strings the same way.
+R4_STRINGS = {
+    "str_0_95": ("float", 0.95), "str_1": ("integer", 1), "str_true": ("boolean", True),
+    "str_false": ("boolean", False), "str_list": ("list", [1, 2]), "str_map": ("map", {"a": 1}),
+    "str_nul": ("string", ""), "str_empty": ("string", ""),
+}
+
+
+@pytest.mark.parametrize("case", sorted(c for c in CASE_BY_ID if c.startswith("str_")))
+def test_a_headerless_import_expects_4_8_0s_reading_of_a_string(case):
+    got = mx.oracle_for(mx.WRITER_BY_ID["E23n"], case)
+    if case == "str_40_list":
+        assert (got.kind, got.value) == ("list", __import__("json").loads(CASE_BY_ID[case].value))
+    elif case in R4_STRINGS:
+        assert (got.kind, got.value) == R4_STRINGS[case]
+    else:  # ".95", "inf", "P1D", "True", 40 characters, $Char(1): R4 reads them as strings
+        assert (got.kind, got.value) == ("string", CASE_BY_ID[case].value)
+    assert got.present
+
+
+@pytest.mark.parametrize("case", ["int_1", "float_1_0", "bool_true", "list_12", "map_a1", "null", "float_nan"])
+def test_a_headerless_import_of_a_json_value_expects_openCypher(case):
+    assert mx.oracle_for(mx.WRITER_BY_ID["E23n"], case) == ORACLE[case]
+
+
+@pytest.mark.parametrize("writer", ["E1", "E23x", "N10"])
+def test_other_writers_expect_openCypher(writer):
+    assert all(mx.oracle_for(mx.WRITER_BY_ID[writer], c) == ORACLE[c] for c in CASE_BY_ID)
+
+
+def test_a_headerless_import_reads_1_as_the_integer_and_exports_it_bare():
+    o = mx.oracle_for(mx.WRITER_BY_ID["E23n"], "str_1")
+    mx.judge(1, o, _reader("edge"), "E23n str_1")
+    with pytest.raises(TypeMismatch):
+        mx.judge("1", o, _reader("edge"), "E23n str_1")

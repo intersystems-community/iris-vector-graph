@@ -23,7 +23,7 @@ import math
 import os
 import re
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -88,6 +88,8 @@ class Writer:
     #: whether the written node has label LABEL (the native reader matches on it)
     labelled: bool = True
     why_cases: str = ""
+    #: the answer a reader owes when the writer's input format defines it, from openCypher's (oracle_for)
+    reading: Optional[Callable[[Oracle], Oracle]] = None
 
 
 def _nodes(ctx: Ctx, graph, *ids: str) -> None:
@@ -436,7 +438,7 @@ WRITERS: Tuple[Writer, ...] = (
     Writer("E17a", "edge", "Cypher MERGE ON CREATE SET r.p", e17a),
     Writer("E17b", "edge", "Cypher MERGE ON MATCH SET r.p", e17b),
     Writer("E18", "edge", "Cypher MERGE ON MATCH SET r += map", e18),
-    Writer("E23n", "edge", "import_graph_ndjson edge line", e23n),
+    Writer("E23n", "edge", "import_graph_ndjson edge line", e23n, reading=lambda o: headerless_reading(o)),
     Writer("E23x", "edge", "load_networkx edge attribute", e23x, graphs=DEFAULT_ONLY),
 )
 WRITER_BY_ID = {w.id: w for w in WRITERS}
@@ -929,6 +931,35 @@ def _holds_nonfinite(v: Any) -> bool:
     return any(_holds_nonfinite(x) for x in items)
 
 
+def headerless_reading(o: Oracle) -> Oracle:
+    """What a qualifier string in an NDJSON file without the 4.9.0 header reads as: the file is 4.8.0's format, so its
+    strings read as 4.8.0 read a relationship leaf that is a JSON string (research.md R4, live check 4, measured on
+    v4.8.0): one that spells a number (``0.95``, ``1``; not ``.95`` or ``1e20``) as the number, ``true``/``false`` as
+    the boolean, text that parses as a JSON list or map as it, ``$Char(0)`` and ``''`` as ``''``, any other as the
+    string. A value that is no string reads as itself."""
+    v = o.value
+    if not isinstance(v, str):
+        return o
+    if _SPELLS_NUMBER.match(v):
+        kind, got = ("float", float(v)) if "." in v else ("integer", int(v))
+    elif v in ("true", "false"):
+        kind, got = "boolean", v == "true"
+    elif _spells_list_or_map(v):
+        got = json.loads(v)
+        kind = "list" if isinstance(got, list) else "map"
+    elif v == "\x00":
+        kind, got = "string", ""
+    else:
+        return o
+    return replace(o, kind=kind, value=got, source="research.md R4: 4.8.0's reading of a JSON string leaf")
+
+
+def oracle_for(writer: Writer, case_id: str) -> Oracle:
+    """The answer a cell owes: openCypher's, or what the writer's input format defines (Writer.reading)."""
+    o = ORACLE[case_id]
+    return writer.reading(o) if writer.reading else o
+
+
 def export_marked(store: str, value: Any) -> bool:
     """Whether a typed writer stores ``value`` with a type marker, so export_graph_ndjson wraps it: data-model.md's
     marker table, restated from its words. A string 4.8.0 would read as another kind (node and relationship: ``true``,
@@ -1003,4 +1034,5 @@ def run_id() -> str:
 
 
 __all__ = ["ABSENT", "NO_ROW", "CASES", "ORACLE", "WRITERS", "READERS", "World", "Ctx", "cells", "cell_id", "judge",
+           "oracle_for",
            "WriteRefused", "ReadFailed", "EntityMissing", "TypeMismatch"]
