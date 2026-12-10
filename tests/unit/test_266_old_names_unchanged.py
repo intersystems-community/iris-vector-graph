@@ -63,7 +63,10 @@ IN_PLACE_266 = {
     "method:Graph.KG.GraphVerify.VerifyGraph": "US5 (FR-016): verify_graph() reports the type-marker drift kinds",
     "method:Graph.KG.GraphVerify.Checked": "US5 (FR-016): verify_graph() checks the two marker globals",
     "sql:CY_TYPED": "US3: a $DOUBLE's text runs to about 310 characters; the 40-character guard read a direct 1e300 "
-                    "as a string (the type test reads up to 400)",
+                    "as a string (the type test reads any length, typed_kinds.LB_TYPE_OS)",
+    "sql:CY_TOSTRING": "a 255+ byte string read as a number (4.8.0 bug)",
+    "sql:CY_ARITH": "a 255+ byte string read as a number (4.8.0 bug)",
+    "sql:CY_VALUE_TYPE": "a 255+ byte string read as a number (4.8.0 bug)",
 }
 
 

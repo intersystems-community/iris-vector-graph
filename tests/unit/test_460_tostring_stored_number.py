@@ -76,8 +76,11 @@ def test_the_functions_are_installed_with_the_schema():
     for name in ("CY_TOSTRING", "CY_REL_TOSTRING", "CY_FLOAT_TEXT"):
         assert f"CREATE OR REPLACE FUNCTION Graph_KG.{name}(" in ddl, name
     body = ddl.split("FUNCTION Graph_KG.CY_TOSTRING(", 1)[1].split("\n", 1)[0]
-    # the value's own type in the row: a $DOUBLE is $LISTBUILD type 8 or 9 (probed on 2026.3.0AI.113.0)
-    assert "$ASCII($LISTBUILD(v), 2)" in body and "(t = 8) || (t = 9)" in body, body
+    # the value's own type in the row: a $DOUBLE is $LISTBUILD type 8 or 9 (probed on 2026.3.0AI.113.0), read by
+    # typed_kinds.LB_TYPE_OS, which answers 1 for text of any length
+    from iris_vector_graph.typed_kinds import LB_TYPE_OS
+
+    assert "Set t = " + LB_TYPE_OS.format(v="v") in body and "(t = 8) || (t = 9)" in body, body
     # DBAPI DDL tokenizing: no apostrophe, question mark or `:1` in an ObjectScript body (iris_ddl_objectscript)
     for name in ("CY_TOSTRING", "CY_REL_TOSTRING", "CY_FLOAT_TEXT"):
         b = ddl.split(f"FUNCTION Graph_KG.{name}(", 1)[1].split("\n", 1)[0]

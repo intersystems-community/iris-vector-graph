@@ -19,7 +19,7 @@ from tests.fixtures.typed_values import CASE_BY_ID, ORACLE, TypeMismatch
 NODE_MARKED = {"str_true", "str_false", "str_list", "str_map", "str_nul", "str_char1", "str_40_list",
                "float_nan", "float_inf", "float_ninf", "list_nan"}
 EDGE_MARKED = {"str_true", "str_false", "str_list", "str_map", "str_nul", "str_char1", "str_40_list",
-               "str_0_95", "str_1", "float_nan", "float_inf", "float_ninf"}
+               "str_0_95", "str_1", "str_259_digits", "float_nan", "float_inf", "float_ninf"}
 WIRE = {"float_nan": "NaN", "float_inf": "Infinity", "float_ninf": "-Infinity", "list_nan": "[1.0, NaN]"}
 
 
@@ -86,6 +86,8 @@ R4_STRINGS = {
     "str_0_95": ("float", 0.95), "str_1": ("integer", 1), "str_true": ("boolean", True),
     "str_false": ("boolean", False), "str_list": ("list", [1, 2]), "str_map": ("map", {"a": 1}),
     "str_nul": ("string", ""), "str_empty": ("string", ""),
+    # an edge's text that spells a number is marked, and R4 reads it as that number (tests/fixtures/typed_values)
+    "str_259_digits": ("integer", int("1" * 259)),
 }
 
 

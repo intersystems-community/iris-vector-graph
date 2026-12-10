@@ -207,3 +207,28 @@ def test_a_long_text_written_by_cypher_reads_back_as_that_text(world, how, stmt,
     for surface, mode in (("sql", "off"), ("native", "off"), ("native", "sync")):
         rows = _run(world, surface, mode, f"MATCH (n:{label}) RETURN n.p AS v")
         assert rows == [[text]], (surface, mode, [len(str(r[0])) for r in rows])
+
+
+#: 4.8.0's CY_TOSTRING, CY_ARITH and CY_VALUE_TYPE read a value's type from $ListBuild's second byte, which for a string
+#: of 255+ bytes is its length: toString() spelled the text as a float, + added two texts as numbers, and SET r.c = n.p
+#: copied the text to the edge as a JSON number (IN_PLACE_266)
+OLD_READERS = [
+    ("tostring", "MATCH (n:{L}) RETURN toString(n.p) AS v", L263A),
+    ("plus_text", "MATCH (n:{L}) RETURN n.p + n.p AS v", L263A + L263A),
+    ("plus_digits", "MATCH (n:{L}) RETURN n.d + n.d AS v", LONG_259_DIGITS + LONG_259_DIGITS),
+    ("value_type", "MATCH (n:{L})-[r:R{L}]->() SET r.c = n.p RETURN r.c AS v", L263A),
+]
+
+
+@pytest.mark.parametrize("how, q, want", OLD_READERS, ids=[r[0] for r in OLD_READERS])
+def test_a_long_text_is_text_to_tostring_plus_and_a_copy_to_an_edge(world, how, q, want):
+    label, nid = f"G266{world['tag']}o{how}", f"{world['tag']}_o_{how}"
+    eng = world["sql"]
+    assert eng.create_node(nid, labels=[label], properties={"p": L263A, "d": LONG_259_DIGITS}), nid
+    assert eng.create_node(nid + "_m", labels=[f"M{label}"]), nid
+    assert eng.create_edge(nid, f"R{label}", nid + "_m"), nid
+    rows = _run(world, "sql", "off", q.format(L=label))
+    assert rows == [[want]], (how, [(type(r[0]).__name__, len(str(r[0]))) for r in rows])
+    if how == "value_type":
+        rows = _run(world, "sql", "off", f"MATCH ()-[r:R{label}]->() RETURN r.c AS v")
+        assert rows == [[want]], [(type(r[0]).__name__, len(str(r[0]))) for r in rows]

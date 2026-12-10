@@ -34,10 +34,9 @@ GUARD_40 = re.compile(r"\$Length\((?P<v>\w+)\) < 40\)? (?:\{ Set t = |&& \((?:\$
                       re.IGNORECASE)
 
 
-#: 4.8.0 functions whose bodies FR-026 keeps (test_266_old_names_unchanged): CY_JSON_NUM's probe is behind a 39-character
-#: guard; CY_TOSTRING, CY_ARITH and CY_VALUE_TYPE probe unguarded, 4.8.0's reading of a 255+ byte string as a number,
-#: left to a release decision (a body change under a 4.8.0 name goes in IN_PLACE_266)
-FR026_480 = ("CY_TOSTRING", "CY_ARITH", "CY_VALUE_TYPE", "CY_JSON_NUM")
+#: a 4.8.0 function whose body FR-026 keeps (test_266_old_names_unchanged): CY_JSON_NUM's probe is behind a
+#: 39-character guard (CY_TOSTRING, CY_ARITH and CY_VALUE_TYPE read the type by the template, IN_PLACE_266)
+FR026_480 = ("CY_JSON_NUM",)
 
 
 def _function_of(text: str, at: int) -> str:
