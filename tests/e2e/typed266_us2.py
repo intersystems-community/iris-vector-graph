@@ -19,7 +19,19 @@ from typing import Any, Dict, List, Optional, Tuple
 from iris_vector_graph.typed_kinds import _kind_of, rel_marker, rel_stored
 from tests.e2e.helpers import typed_markers as tm
 
-NS = os.environ.get("IVG_NS_IVG470U2", "")
+_NS_VAR = "IVG_NS_IVG470U2"
+
+
+def _ns() -> str:
+    """The group's namespace, read when called: the gate sets the variable only while the group runs, and a file
+    of another group may import this module first."""
+    return os.environ.get(_NS_VAR, "")
+
+
+def __getattr__(name: str):
+    if name == "NS":
+        return _ns()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 PORT = int(os.environ.get("IVG_PORT", "31972"))
 
 #: Each task whose change makes a cell pass, with what it changes.
@@ -36,13 +48,13 @@ WHY = {
 def connect():
     import iris
 
-    return iris.connect("localhost", PORT, NS, "_SYSTEM", "SYS")
+    return iris.connect("localhost", PORT, _ns(), "_SYSTEM", "SYS")
 
 
 def engine(conn):
     from iris_vector_graph import IRISGraphEngine
 
-    return IRISGraphEngine(conn, embedding_dimension=768, namespace=NS)
+    return IRISGraphEngine(conn, embedding_dimension=768, namespace=_ns())
 
 
 def _tokens(text: str) -> Any:

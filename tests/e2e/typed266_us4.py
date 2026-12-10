@@ -24,7 +24,19 @@ from iris_vector_graph.prop_values import decode_typed_text
 from iris_vector_graph.typed_kinds import _kind_of, node_reading_480
 from tests.e2e.helpers import typed_markers as tm
 
-NS = os.environ.get("IVG_NS_IVG470U4", "")
+_NS_VAR = "IVG_NS_IVG470U4"
+
+
+def _ns() -> str:
+    """The group's namespace, read when called: the gate sets the variable only while the group runs, and a file
+    of another group may import this module first."""
+    return os.environ.get(_NS_VAR, "")
+
+
+def __getattr__(name: str):
+    if name == "NS":
+        return _ns()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 PORT = int(os.environ.get("IVG_PORT", "31972"))
 MARK = "\x01"
 
@@ -48,21 +60,22 @@ def mark_known(request, known: dict) -> None:
         request.node.add_marker(pytest.mark.xfail(strict=True, reason=WHY[task]))
 
 
-def connect(ns: str = NS):
+def connect(ns: Optional[str] = None):
     import iris
 
-    return iris.connect("localhost", PORT, ns, os.environ.get("IRIS_USERNAME", "_SYSTEM"),
+    return iris.connect("localhost", PORT, ns or _ns(), os.environ.get("IRIS_USERNAME", "_SYSTEM"),
                         os.environ.get("IRIS_PASSWORD", "SYS"))
 
 
 class World:
     """A connection, its Native API handle and an engine on ``Graph_KG`` of the US4 namespace."""
 
-    def __init__(self, prefix: str, ns: str = NS):
+    def __init__(self, prefix: str, ns: Optional[str] = None):
         import iris
 
         from iris_vector_graph import IRISGraphEngine
 
+        ns = ns or _ns()
         self.prefix = prefix
         self.conn = connect(ns)
         self.native = iris.createIRIS(self.conn)
