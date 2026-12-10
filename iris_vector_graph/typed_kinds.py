@@ -129,8 +129,11 @@ def node_marker(kind: str, value: Any) -> Optional[str]:
     NaN or an infinity is stored as text that is no JSON (`[1.0, NaN]`), which 4.8.0's readers answer as that string:
     it is marked L or M."""
     if kind in ("list", "map"):
+        text = node_stored(kind, value)
+        if "NaN" not in text and "Infinity" not in text:  # the write budget: no parse for a list without either word
+            return None
         try:
-            json.loads(node_stored(kind, value), parse_constant=_no_json_constant)
+            json.loads(text, parse_constant=_no_json_constant)
         except ValueError:
             return KIND_LETTERS[kind]
         return None

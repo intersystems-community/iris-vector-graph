@@ -85,3 +85,23 @@ def test_a_cypher_write_of_a_nan_list_stages_marker_l_for_the_bytes_it_wrote(cyp
 
 def test_a_cypher_write_of_a_json_list_stages_no_marker():
     assert _marks("MATCH (n:T {id: $id}) SET n.p = $v", {"id": "a", "v": [1.0, 2.0]}) == []
+
+
+@pytest.mark.parametrize("value", [[1.0, 2.5], {"a": [1, "x"]}, list(range(1000))], ids=["list", "map", "long"])
+def test_budget_a_list_without_nan_or_an_infinity_is_never_parsed(value, monkeypatch):
+    """Write cost: a list or map value costs one text search of its JSON, no parse, unless the text holds NaN or
+    Infinity."""
+    monkeypatch.setattr(typed_kinds.json, "loads", _no_parse)
+    assert node_mark(value) == ""
+
+
+def test_budget_a_string_holding_the_word_nan_is_parsed_once(monkeypatch):
+    calls = []
+    real = typed_kinds.json.loads
+    monkeypatch.setattr(typed_kinds.json, "loads", lambda *a, **k: calls.append(1) or real(*a, **k))
+    assert node_mark(["NaN", "Infinity"]) == ""
+    assert len(calls) == 1
+
+
+def _no_parse(*_a, **_k):
+    raise AssertionError("a list without NaN or an infinity was parsed")
