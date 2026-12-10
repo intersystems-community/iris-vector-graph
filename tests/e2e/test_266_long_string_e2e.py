@@ -131,7 +131,9 @@ class World:
 
         self.conn = connect()
         self.sql = IRISGraphEngine(self.conn, embedding_dimension=768, namespace=NS, native_cypher=False)
-        self.native = IRISGraphEngine(self.conn, embedding_dimension=768, namespace=NS, native_cypher=True)
+        # native_route_ms=0: no adaptive router, so every read the native executor can answer runs there
+        self.native = IRISGraphEngine(self.conn, embedding_dimension=768, namespace=NS, native_route_ms=0,
+                                      native_cypher=True)
         self.written: Dict[str, str] = {}  # writer id -> the error that stopped it, if one did
 
     def cy(self, query: str, params: dict, eng=None) -> List[list]:
