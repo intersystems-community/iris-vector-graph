@@ -19,7 +19,7 @@ from typing import Any, Dict
 
 import pytest
 
-from iris_vector_graph import typed_kinds
+from iris_vector_graph import typed_export, typed_kinds
 from tests.e2e import ns262, scratch_vars
 from tests.e2e import typed266_matrix as mx
 from tests.fixtures.typed_values import CASE_BY_ID, ORACLE
@@ -166,7 +166,19 @@ def _cells():
                                    id=f"{reader.id}-{case_id}-{'named' if graph else 'default'}")
 
 
+def _export_form(case_id: str):
+    """What export_graph_ndjson writes for the case's value (spec 266 US5, contracts/python-api.md): a value stored
+    with a marker as `{"$ivg_type": kind, "value": ...}`, any other as itself (4.8.0's bytes). The marker is the one
+    this file's writer sets (`typed_kinds.node_marker`), the value openCypher's (ORACLE), the rule `typed_export`'s."""
+    value = CASE_BY_ID[case_id].value
+    return typed_export.export_value(ORACLE[case_id].value, typed_kinds.node_marker(typed_kinds._kind_of(value), value))
+
+
 @pytest.mark.parametrize("reader, graph, case_id", list(_cells()))
 def test_a_reader_answers_the_value_written(world, reader, graph, case_id):
     got = _answer(world, reader, graph, case_id)
+    wrapped = _export_form(case_id)
+    if reader.id == "export_ndjson" and isinstance(wrapped, dict):
+        assert (type(got), got) == (dict, wrapped), f"export_ndjson, {graph or 'default'}: {got!r}, not {wrapped!r}"
+        return
     mx.judge(got, ORACLE[case_id], reader, f"{reader.id}, {graph or 'default'}")
