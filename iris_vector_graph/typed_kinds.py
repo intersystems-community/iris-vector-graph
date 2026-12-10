@@ -8,9 +8,10 @@ tests hold them to the table; the integration tests hold the SQL and the ObjectS
 
 A value gets a marker only when 4.8.0's reading of its stored bytes answers another kind or value than was written.
 Bytes carry the kind where they can (a node float a writer stores directly is a `$DOUBLE`, a relationship float a JSON
-number spelled with a point or an exponent), so a node marker a direct writer sets is only ever a string's: a string
-whose text 4.8.0 reads as a boolean, a list, a map, or the empty string, or that begins with `$Char(1)`. A node float the
-ledger applies is its FloatText (`repr`: `0.5`, `-0.0`, `1e+300`, `nan`, `inf`) with marker "F", the bytes 4.8.0's
+number spelled with a point or an exponent), so a node marker a direct writer sets is a string's (a string whose
+text 4.8.0 reads as a boolean, a list, a map, or the empty string, or that begins with `$Char(1)`), a list's or a
+map's holding NaN or an infinity (`L`, `M`: its text `[1.0, NaN]` is no JSON), or a non-finite float's (`F`,
+typed_writes.node_mark). A node float the ledger applies is its FloatText (`repr`: `0.5`, `-0.0`, `1e+300`, `nan`, `inf`) with marker "F", the bytes 4.8.0's
 ledger writes, so the guard also lets text of that shape through (`node_float_text`). On a relationship, a string with any of those texts or one
 that spells a number (`0.95`, `1`; not `.95` or `1e20`) is marked "S", and a float NaN or infinity, stored as the JSON
 string `"NAN"`, `"INF"` or `"-INF"` (which 4.8.0 reads as that string; t266-store's live check of v4.8.0), is marked
@@ -52,6 +53,11 @@ REL_FLOAT_WORDS = {"NAN": math.nan, "INF": math.inf, "-INF": -math.inf}
 
 #: A key the relationship guard can spell inside JSON text without escaping.
 _PLAIN_KEY = re.compile(r"^[A-Za-z0-9_]+$")
+
+
+def _no_json_constant(name: str):
+    """NaN, Infinity and -Infinity, which Python's json reads and JSON (IRIS's %FromJSON, 4.8.0's readers) does not."""
+    raise ValueError(name)
 
 
 def _json_list_map(text: str) -> Optional[Any]:
@@ -119,7 +125,15 @@ def node_reading_480(stored: Any) -> Tuple[str, Any]:
 
 
 def node_marker(kind: str, value: Any) -> Optional[str]:
-    """The marker letter a node value is stored with, or None when its bytes read back as it is."""
+    """The marker letter a node value is stored with, or None when its bytes read back as it is. A list or map holding
+    NaN or an infinity is stored as text that is no JSON (`[1.0, NaN]`), which 4.8.0's readers answer as that string:
+    it is marked L or M."""
+    if kind in ("list", "map"):
+        try:
+            json.loads(node_stored(kind, value), parse_constant=_no_json_constant)
+        except ValueError:
+            return KIND_LETTERS[kind]
+        return None
     if kind != "string":
         return None
     if value.startswith("\x01"):

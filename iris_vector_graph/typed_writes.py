@@ -10,7 +10,8 @@ the value is bound bare, as in 4.8.0.
 The marker is ``typed_kinds.node_marker``'s: "S" for a string 4.8.0 reads back as another kind or value ('true',
 'false', JSON list or map text, the one-character ``"\\x00"``, text starting ``$Char(1)``); "F" for NaN or an
 infinity, which ``prop_values.prop_value`` stores as its text ('nan', 'inf', '-inf'), the FloatText a float the
-ledger applies is stored as with the same marker (data-model.md); none for every other value, whose bytes say its kind.
+ledger applies is stored as with the same marker (data-model.md); "L" or "M" for a list or map holding NaN or an
+infinity, whose text (`[1.0, NaN]`) is no JSON; none for every other value, whose bytes say its kind.
 """
 
 from __future__ import annotations
@@ -27,9 +28,11 @@ NO_MARK = ""
 
 def node_mark(value: Any) -> str:
     """The marker letter a node value is written with: "S" for a string 4.8.0 reads as another kind, "F" for NaN or an
-    infinity (stored as its text), else ''."""
+    infinity (stored as its text), "L" / "M" for a list or map holding one (its text is no JSON), else ''."""
     if isinstance(value, str):
         return node_marker("string", value) or NO_MARK
+    if isinstance(value, (list, dict)):
+        return node_marker("list" if isinstance(value, list) else "map", value) or NO_MARK
     if (isinstance(value, numbers.Real) and not isinstance(value, (bool, numbers.Integral, numbers.Rational))
             and not math.isfinite(float(value))):
         return "F"

@@ -41,6 +41,11 @@ A writer stores each kind in a form whose bytes already say it, so markers stay 
 - NaN or an infinity a Python writer stores on a node (`prop_values.prop_value`) is its text, `nan`, `inf` or `-inf`
   (a stored `$DOUBLE` NaN fails every read of a list holding it), with the marker `F`, as a ledger-applied float: the
   string `'inf'` has the same bytes and no marker (`typed_writes.node_mark`);
+- a node list or map holding NaN or an infinity is its JSON text as Python's `json` writes it (`[1.0, NaN]`), which is
+  no JSON, so 4.8.0's readers (`decode_json_list_map`, `CY_JSON_LISTMAP`) read it as the string it spells: it gets
+  the marker `L` or `M` (`typed_kinds.node_marker`), and a node reader answers `\x01J` before the text, which
+  `decode_typed_text` reads as the list or map holding the float. The string `'[1.0, NaN]'` has the same bytes and
+  the marker `S`, since Python's `json` reads that text as a list;
 - a node float in an as-of read's scratch rows (`asof_scratch`, spec 265) is stored the same way, its recorded
   FloatText with `vmark` `F`, whoever wrote it: the scratch column hands `CY_TYPED_AT` IRIS's text of a `$DOUBLE`,
   which spells `1e300` as 301 digits and `-0.0` as `0` (measured on driver 5.4.1). An as-of filter then compares the
@@ -53,7 +58,8 @@ A writer stores each kind in a form whose bytes already say it, so markers stay 
   strings, so each gets the marker `F`.
 
 So a marker is left for a **string** that 4.8.0 would read as another kind, for a ledger-applied node float, for a
-node NaN or infinity a Python writer stores, and for a relationship NaN or infinity:
+node NaN or infinity a Python writer stores, for a node list or map holding one (`L`, `M`), and for a relationship NaN
+or infinity:
 
 | Store        | Marker `S` (a string)                                                                                                                                                     | Marker `F` (a float)                                                                                        |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |

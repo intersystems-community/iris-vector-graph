@@ -16102,7 +16102,8 @@ def _set_node_from_rel_dml(context, k, v, var, alias) -> bool:
 
 def _mark_node_value(context, k, v, rows_sql, rows_params, cte="", guard="") -> None:
     """Spec 266 T027: after a write of value `v` to property `k` of the nodes `rows_sql` selects (`s = ?`,
-    `s IN (...)`), a typed namespace marks a string whose bytes 4.8.0 reads as another kind (`typed_kinds.node_marker`).
+    `s IN (...)`), a typed namespace marks a string whose bytes 4.8.0 reads as another kind, and a list or map holding
+    NaN or an infinity (`typed_kinds.node_marker`).
 
     One UPDATE of the rows of `k` holding the bytes written: its SET stages the marker (CY_STAGE_PROP_T) and its AFTER
     UPDATE trigger moves it into place, inside the statement. Only a value known here (a literal, a parameter, a FOREACH
@@ -16114,13 +16115,23 @@ def _mark_node_value(context, k, v, rows_sql, rows_params, cte="", guard="") -> 
     from iris_vector_graph.typed_kinds import node_marker, node_stored
 
     raw = _constant_value(v, context)
-    marker = node_marker("string", raw) if isinstance(raw, str) else None
+    if isinstance(v, ast.Variable) and v.is_parameter:  # a list or map parameter: `_constant_value` folds scalars only
+        raw = context.input_params.get(v.name, raw)
+    if isinstance(raw, str):
+        kind = "string"
+    elif isinstance(raw, list):
+        kind = "list"
+    elif isinstance(raw, dict):
+        kind = "map"
+    else:
+        return
+    marker = node_marker(kind, raw)
     if marker is None:
         return
     context.add_dml(
         f"{cte}UPDATE {_table('rdf_props')} SET val = {_fn('CY_STAGE_PROP_T')}(graph_id, s, \"key\", '{marker}', val) "
         f'WHERE {rows_sql} AND "key" = ?{guard} AND %EXACT(val) = ?',
-        _lead_cte(context, cte, [], rows_params) + [k, node_stored("string", raw)],
+        _lead_cte(context, cte, [], rows_params) + [k, node_stored(kind, raw)],
     )
 
 
