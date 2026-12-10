@@ -70,6 +70,22 @@ def test_store_edge_refuses_a_non_finite_qualifier_and_writes_nothing(bad):
     assert _writes(cur) == []
 
 
+@pytest.mark.parametrize("bad", NON_FINITE, ids=["nan", "inf", "ninf"])
+@pytest.mark.parametrize("field", ["qualifiers", "weight"])
+def test_bulk_create_edges_refuses_a_non_finite_value_before_writing_any_edge(bad, field):
+    """New in 4.9.0, refused as create_edge refuses it: a stored NaN reads back broken (R9)."""
+    eng, cur = _engine()
+    ok = {"source_id": "a", "predicate": "R", "target_id": "b", "qualifiers": {"p": 1}}
+    bad_edge = {"source_id": "c", "predicate": "R", "target_id": "d",
+                **({"qualifiers": {"p": bad}} if field == "qualifiers" else {"weight": bad})}
+    want = (f"edge 1: bulk_create_edges: qualifier `p` holds {bad!r}, which JSON cannot store: NaN and infinities "
+            "are refused" if field == "qualifiers" else f"edge 1: bulk_create_edges: weight {bad!r} is not a finite number")
+    with pytest.raises(ValueError) as exc:
+        eng.bulk_create_edges([ok, bad_edge])
+    assert str(exc.value) == want
+    assert _writes(cur) == []
+
+
 def test_a_non_finite_inside_a_list_is_still_refused():
     eng, cur = _engine()
     with pytest.raises(ValueError, match="cannot store"):

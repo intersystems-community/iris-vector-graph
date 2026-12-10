@@ -284,6 +284,7 @@ def _check_create_edges(edges: List[Any]) -> None:
             _qualifiers_json(
                 _edge_properties("bulk_create_edges", e.get("weight"), e.get("qualifiers")), "bulk_create_edges"
             )
+            refuse_non_finite("bulk_create_edges", e.get("weight"), e.get("qualifiers"))  # R9, as create_edge
         except ValueError as exc:
             raise ValueError(f"edge {i}: {exc}") from None
         # 4.7.0 row 14: a refused row of a batch was skipped without an error (iris_vector_graph/_widths.py)
@@ -2312,8 +2313,9 @@ class NodesEdgesMixin:
         and an edge already present is not duplicated. ``weight`` and ``qualifiers`` are the edge's
         properties, stored as ``create_edge`` stores them (4.9.0). Those six keys are the only ones:
         an edge that is not a dict, lacks one of the three, has another key, qualifiers that are
-        not a dict or a weight that is not a finite number raises ``ValueError`` naming it, before
-        anything is written (4.6.0; it was skipped, or the key dropped).
+        not a dict, a weight that is not a finite number or a NaN or infinity qualifier raises
+        ``ValueError`` naming it, before anything is written (4.6.0; it was skipped, or the key
+        dropped).
 
         ``on_exists`` is ``create_edge``'s, for each edge that is already there: ``"skip"`` (the
         default) leaves it as it is, ``"merge"`` and ``"replace"`` write the edge's ``weight`` and
