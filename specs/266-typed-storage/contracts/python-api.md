@@ -62,7 +62,9 @@ and `prior_kind` (`None` for a version 1 record).
 NDJSON export writes a value whose kind differs from its 4.8.0 reading as `{"$ivg_type": "<kind>", "value": <json>}`;
 every other value as today, so an export of 4.8.0-era data is byte-identical to 4.8.0's. A map value whose keys are
 exactly `$ivg_type` and `value` is always wrapped (`{"$ivg_type": "map", "value": {...}}`), so a user's map is never
-read as a wrapper. NaN and the infinities are `"NaN"`, `"Infinity"` and `"-Infinity"` inside a wrapper. Import
+read as a wrapper. JSON has no NaN, so a value holding one is always wrapped: a NaN or an infinity is `"NaN"`,
+`"Infinity"` or `"-Infinity"` inside a wrapper, and a list or map holding one is its JSON text as a string
+(`{"$ivg_type": "list", "value": "[1.0, NaN]"}`), so every line is JSON (data-model.md, "The NDJSON wire form"). Import
 reads both forms in `{"kind": ...}` lines; a plain relationship string is read as 4.8.0 reads an unmarked leaf
 (`"1"` is the integer 1), so a 4.8.0 file reads after the import as it did where it came from. The ledger's
 reconstruction form (`{"type": ...}` lines) is not unwrapped. A snapshot archive adds the marker globals

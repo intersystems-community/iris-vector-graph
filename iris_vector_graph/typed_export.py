@@ -3,8 +3,9 @@
 ``export_graph_ndjson`` writes a value whose stored form carries a type marker (its kind differs from what 4.8.0 reads
 from its bytes, data-model.md) as ``{"$ivg_type": kind, "value": json}``, and every other value as it is, so an export
 of 4.8.0-era data is 4.8.0's bytes. A map whose keys are exactly ``$ivg_type`` and ``value`` is always wrapped, so a
-user's map is never read as a wrapper. JSON has no NaN or infinity: in a wrapper they are the strings ``"NaN"``,
-``"Infinity"`` and ``"-Infinity"``.
+user's map is never read as a wrapper. JSON has no NaN or infinity, so a value that is or holds one is always
+wrapped: a float as the string ``"NaN"``, ``"Infinity"`` or ``"-Infinity"``, a list or map as its JSON text
+(``"[1.0, NaN]"``), and every line is JSON (data-model.md, "The NDJSON wire form").
 
 ``import_graph_ndjson`` reads both forms. A plain node value is written as it is. A plain relationship string is read
 as 4.8.0 reads an unmarked leaf (``typed_kinds.rel_reading_480``: ``"1"`` is the integer 1), so a 4.8.0 file, whose
@@ -37,13 +38,27 @@ def _wire(v: Any) -> Any:
     return "Infinity" if v > 0 else "-Infinity"
 
 
+def _holds_nonfinite(v: Any) -> bool:
+    if isinstance(v, float):
+        return not math.isfinite(v)
+    if isinstance(v, dict):
+        return any(_holds_nonfinite(x) for x in v.values())
+    return isinstance(v, list) and any(_holds_nonfinite(x) for x in v)
+
+
 def export_value(value: Any, letter: Optional[str]) -> Any:
     """The NDJSON form of a value read with its kind: wrapped when it has a marker (`letter`, data-model.md's kind
-    letter) or is a map that looks like a wrapper, else `value` itself."""
+    letter), is a map that looks like a wrapper, or holds NaN or an infinity, else `value` itself. JSON has no NaN:
+    a non-finite float is the wrapper's string ``"NaN"``, ``"Infinity"`` or ``"-Infinity"``, and a list or map holding
+    one is its JSON text as Python's json writes it (``"[1.0, NaN]"``), so every line is JSON."""
+    if isinstance(value, (list, dict)) and _holds_nonfinite(value):
+        return {TYPE_KEY: "list" if isinstance(value, list) else "map", "value": json.dumps(value)}
     if letter:
         return {TYPE_KEY: LETTER_KINDS.get(letter, letter), "value": _wire(value)}
     if _looks_wrapped(value):
         return {TYPE_KEY: "map", "value": value}
+    if isinstance(value, float) and not math.isfinite(value):
+        return {TYPE_KEY: "float", "value": _wire(value)}
     return value
 
 
@@ -70,6 +85,15 @@ def _unwrap(wire: Any):
         return True, v if isinstance(v, str) else json.dumps(v)
     if kind == "null":
         return True, None
+    if kind in ("list", "map") and isinstance(v, str):
+        # a list or map holding NaN or an infinity: its JSON text, which Python's json reads with them
+        try:
+            got = json.loads(v)
+        except ValueError as exc:
+            raise ValueError(f"a {kind} wrapper holds {v[:200]!r}, which is no JSON text: {exc}") from None
+        if not isinstance(got, list if kind == "list" else dict):
+            raise ValueError(f"a {kind} wrapper holds the text of a {type(got).__name__}: {v[:200]!r}")
+        return True, got
     return True, v
 
 

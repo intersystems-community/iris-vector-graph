@@ -990,6 +990,14 @@ def _unwrap_export(answer: Any, oracle: Oracle, store: str, where: str) -> Any:
     v = answer["value"]
     if oracle.kind == "float" and isinstance(v, str) and v in _WIRE_FLOATS:
         return _WIRE_FLOATS[v]
+    if oracle.kind in ("list", "map") and _holds_nonfinite(oracle.value):
+        # data-model.md: a list or map holding NaN or an infinity is its JSON text as Python's json writes it
+        if not isinstance(v, str):
+            raise TypeMismatch(f"{where}: the wrapper holds {v!r}, not the JSON text of a {oracle.kind} holding NaN")
+        try:
+            return json.loads(v)
+        except ValueError:
+            raise TypeMismatch(f"{where}: the wrapper holds {v!r}, which is no JSON text") from None
     return v
 
 

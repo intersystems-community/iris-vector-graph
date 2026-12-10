@@ -20,7 +20,7 @@ NODE_MARKED = {"str_true", "str_false", "str_list", "str_map", "str_nul", "str_c
                "float_nan", "float_inf", "float_ninf", "list_nan"}
 EDGE_MARKED = {"str_true", "str_false", "str_list", "str_map", "str_nul", "str_char1", "str_40_list",
                "str_0_95", "str_1", "float_nan", "float_inf", "float_ninf"}
-WIRE = {"float_nan": "NaN", "float_inf": "Infinity", "float_ninf": "-Infinity"}
+WIRE = {"float_nan": "NaN", "float_inf": "Infinity", "float_ninf": "-Infinity", "list_nan": "[1.0, NaN]"}
 
 
 def _reader(store):
@@ -64,10 +64,12 @@ def test_a_wrapper_of_another_kind_or_value_fails():
         _judge("node", "float_inf", {"$ivg_type": "float", "value": "-Infinity"})
 
 
-def test_a_node_list_holding_nan_exports_its_list_in_the_wrapper():
-    _judge("node", "list_nan", {"$ivg_type": "list", "value": [1.0, math.nan]})
-    with pytest.raises(TypeMismatch):
-        _judge("node", "list_nan", {"$ivg_type": "list", "value": [1.0, 2.0]})
+def test_a_node_list_holding_nan_exports_its_json_text_in_the_wrapper():
+    # data-model.md: JSON has no NaN, so the wrapper's value is the list's JSON text as Python's json writes it
+    _judge("node", "list_nan", {"$ivg_type": "list", "value": "[1.0, NaN]"})
+    for wrong in ([1.0, math.nan], "[1.0, 2.0]", "[1.0, NaN"):
+        with pytest.raises(TypeMismatch):
+            _judge("node", "list_nan", {"$ivg_type": "list", "value": wrong})
 
 
 def test_an_unmarked_map_answered_as_a_wrapper_fails():
