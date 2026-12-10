@@ -8426,6 +8426,32 @@ def _drop_null_coalesce_params(cypher_query, params):
     return _map_ast(cypher_query, leaf)
 
 
+def _pick_literal_list_element(cypher_query):
+    """The query with each element of a list literal at a constant index written as the property it names (spec 266
+    census item 5): `[n.p][0]` is `n.p`, read by the typed reader `RETURN n.p` reads, where JSON_TABLE's VARCHAR column
+    answered a boolean as 1 / 0 and a list or map as null. Only a property is picked, from a list of scalar literals,
+    properties and parameters, at an integer index inside it: a graph value, an expression beside it and an index out
+    of range or not a literal keep their reading. The tree is cached: it is copied."""
+
+    def plain(e):
+        return (isinstance(e, ast.PropertyReference)
+                or (isinstance(e, ast.Variable) and e.is_parameter)
+                or (isinstance(e, ast.Literal) and not isinstance(e.value, (list, dict))))
+
+    def leaf(n):
+        if not (type(n) is ast.SubscriptExpression and type(n.expression) is ast.Literal
+                and isinstance(n.expression.value, list) and type(n.index) is ast.Literal
+                and type(n.index.value) is int):
+            return None
+        items, i = n.expression.value, n.index.value
+        if not (-len(items) <= i < len(items)) or not all(plain(e) for e in items):
+            return None
+        picked = items[i]
+        return picked if isinstance(picked, ast.PropertyReference) else None
+
+    return _map_ast(cypher_query, leaf)
+
+
 def _bind_dynamic_names(cypher_query, params):
     """The query with each dynamic label (`n:$(expr)`, in a pattern, SET or REMOVE) written as the label names its
     expression holds and each `n[expr]` target of a SET or REMOVE as the property `n.<key>` (4.8.0); `cypher_query`
@@ -8853,6 +8879,7 @@ def _translate_to_sql(cypher_query, params, engine, procedures) -> SQLQuery:
     if _had_dynamic_names:
         _refuse_row_labels_in_reads(cypher_query)
     cypher_query = _drop_null_coalesce_params(cypher_query, params)
+    cypher_query = _pick_literal_list_element(cypher_query)
     cypher_query = _lower_scoped_calls(cypher_query)
     cypher_query = yield_where_as_with(cypher_query)
     cypher_query = _lower_with_star_items(cypher_query)

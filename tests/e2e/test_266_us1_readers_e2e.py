@@ -147,11 +147,7 @@ def _answer(world: mx.World, reader: mx.Reader, graph, case_id: str):
 
 
 #: Cells that fail for a reason outside this task, each a strict xfail naming it (a cell that starts to pass fails).
-_NOT_STRINGS = ("str_nul", "bool_true", "bool_false", "list_12", "list_empty", "map_a1", "map_empty",
-                "float_1_0", "float_0_95")
 KNOWN = {
-    **{("list_element", c): "`[n.p][0]` reads its element through JSON_TABLE's VARCHAR column: a boolean as 1 / 0, a "
-       "list or map as null (outside spec 266: the findings file)" for c in _NOT_STRINGS},
     **{(r, "str_nul"): "IRIS's JSON functions spell SQL's '' ($Char(0)) as \"\\u0000\", so the engine reads \"\\u0000\" "
        "inside a list or map as '' (_decode_empty_json_strings, 4.6.0 R274) and the string NUL there cannot be told "
        "from '' (KNOWN_ISSUES entry, spec 266 T077)" for r in ("collect", "properties", "map_element")},
