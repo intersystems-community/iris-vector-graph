@@ -86,7 +86,7 @@ namespaces, under `nice`, 8 cores, one heavy run at a time. Ports come from `tes
       readers `CY_TYPED_ID` / `CY_SORT_ID`, `properties(x)` through `CY_PROPS_MAP_T`, `RETURN r.p` through `CY_RPROP_T`
       behind the leaf guard, behind a module flag so the reads can be measured on and off
 - [ ] T018 **Gate SC-005.** Benchmark script `scripts/bench/typed_read_spike.py`: 100,000 nodes, shapes `RETURN n.a,
-  n.b, n.c`, `properties(n)`, `ORDER BY n.p`, a filter, a relationship `RETURN r.p`; at least 10 interleaved A/B
+n.b, n.c`, `properties(n)`, `ORDER BY n.p`, a filter, a relationship `RETURN r.p`; at least 10 interleaved A/B
       runs each on the Studio, medians and spread. Every shape within 5% of typed reads off. If any shape is over, stop
       and report to the lead. No user story starts before this
       passes. **Deferred to the next release (Tom, 2026-12-10).**
@@ -174,8 +174,8 @@ namespaces, under `nice`, 8 cores, one heavy run at a time. Ports come from `tes
 
 ### Tests first
 
-- [ ] T040 [P] [US3] E2E tests of spec US3 scenarios 1-5 and quickstart "Sorting and arithmetic" in
-      `tests/e2e/typed266_filters.py` (the SC-002 filter matrix: scenarios 1, 3, 4) and
+- [ ] T040 [P] [US3] E2E tests of spec US3 scenarios 1-5 and quickstart "Sorting reads the type; arithmetic reads
+      the text" in `tests/e2e/typed266_filters.py` (the SC-002 filter matrix: scenarios 1, 3, 4) and
       `tests/e2e/test_266_known_issues_examples_e2e.py` (scenarios 2, 5 and the quickstart)
 - [ ] T041 [P] [US3] E2E tests that `= true` matches only a boolean and that stored `'inf'`, `'Infinity'` never match a
       number filter, for every equality shape listed in KNOWN_ISSUES "A boolean in an equality also matches", in

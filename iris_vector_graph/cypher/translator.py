@@ -13489,7 +13489,13 @@ def _merge_action_list_value(item, context):
     worked = _constant_value(value, context)
     if worked is _NOT_CONSTANT:
         return item
-    return dataclasses.replace(item, value=ast.Literal(json.dumps(worked)))
+    return dataclasses.replace(item, value=_ListLiteralText(json.dumps(worked)))
+
+
+@dataclasses.dataclass(slots=True)
+class _ListLiteralText(ast.Literal):
+    """A node list literal as its JSON text (`_merge_action_list_value`), bound as SET binds it; to the typed marker
+    (`_mark_node_value`) it is the list, not a string that spells one."""
 
 
 def _merge_action_items(items, context) -> list:
@@ -16407,6 +16413,8 @@ def _mark_node_value(context, k, v, rows_sql, rows_params, cte="", guard="") -> 
     raw = _constant_value(v, context)
     if isinstance(v, ast.Variable) and v.is_parameter:  # a list or map parameter: `_constant_value` folds scalars only
         raw = context.input_params.get(v.name, raw)
+    elif isinstance(v, _ListLiteralText):
+        raw = json.loads(v.value)
     if isinstance(raw, str):
         kind = "string"
     elif isinstance(raw, list):
@@ -16560,6 +16568,8 @@ def _node_typed_prop_sql(context, var):
         other_row = (getattr(context, "_set_other_rows", None) or {}).get(ref.variable)
         if other_row is not None:
             return _typed_node_prop_read(other_row[0], other_row[1], ref.property_name)
+        if _is_with_value(ref.variable, context):
+            return None  # a key of a map a WITH carried (`WITH m, row SET m.q = row.t`): its stage column holds it
         alias = context.variable_aliases.get(ref.variable)
         found = getattr(context, "_typed_set_captures", None)
         if not alias or found is None or getattr(context, "_set_target", None) is None or (
@@ -16842,9 +16852,11 @@ def _return_reads_captured_nodes(context) -> None:
                 if _ANY in keys:
                     return True
                 return any(
-                    f"'$.{leaf}'" in cond
-                    or re.search(rf"CY_RP(?:ROP|JSON)_T\({alias}\.qualifiers,[^()']*, '{re.escape(leaf)}'\)", cond)
-                    for leaf in map(_jsonpath_key, keys)
+                    f"'$.{_jsonpath_key(k)}'" in cond
+                    or re.search(
+                        rf"CY_RP(?:ROP|JSON)_T\({alias}\.qualifiers,[^()']*, '{re.escape(_jsonpath_key(k))}'\)", cond
+                    )
+                    for k in keys
                 )
             m = exists_re.match(cond)
             if m:
@@ -17840,15 +17852,24 @@ def _subquery_untyped_columns(child_ctx) -> set:
     """The columns of a subquery's RETURN that read through CY_TYPED (a stored value, or a `+` over values only the row
     types), with the wrapper taken off: the outer query reads the column as it reads a WITH column of a stored value, so
     the type mark must not be in the column itself (4.8.0: a `+` answered '\\x01N5')."""
-    wrapped = f"{_fn('CY_TYPED')}("
+    wrapped, row_read, row_id = f"{_fn('CY_TYPED')}(", f"{_fn('CY_TYPED_ID')}(", ".%ID)"
     names = set()
     for i, item in enumerate(child_ctx.select_items):
-        m = _SELECT_ALIAS_RE.search(str(item))
-        if m and m.group(2) in child_ctx.typed_value_aliases and str(item).startswith(wrapped):
-            body = str(item)[len(wrapped) : m.start()]
+        text = str(item)
+        m = _SELECT_ALIAS_RE.search(text)
+        if not (m and m.group(2) in child_ctx.typed_value_aliases):
+            continue
+        alias, expr = m.group(2), text[: m.start()]
+        if expr.startswith(wrapped):
+            body = expr[len(wrapped) :]
             if body.endswith(")"):
-                child_ctx.select_items[i] = f"{body[:-1]} AS {m.group(2)}"
-                names.add(m.group(2))
+                child_ctx.select_items[i] = f"{body[:-1]} AS {alias}"
+                names.add(alias)
+        elif expr.startswith(row_read) and expr.endswith(row_id):
+            # a typed translation's row read (CY_TYPED_ID(pN.%ID), spec 266): the row's value, as 4.8.0's column holds it
+            row = expr[len(row_read) : -len(row_id)]
+            child_ctx.select_items[i] = f"%EXACT({row}.val) AS {alias}"
+            names.add(alias)
     return names
 
 
@@ -21619,6 +21640,7 @@ def _boolean_expr_logical(op, expr, context):
         combined = "(" + " AND ".join(non_trivial) + ")"
         if has_null:
             return _tri_where_predicate(f"CASE WHEN NOT ({combined}) THEN 0 ELSE NULL END", context)
+        _register_de_morgan(context, combined, non_trivial, "OR")
         return combined
     if op == ast.BooleanOperator.OR:
         # Type validation: OR requires boolean operands
@@ -21685,6 +21707,7 @@ def _boolean_expr_logical(op, expr, context):
             combined_or = "(" + " OR ".join(non_trivial_or) + ")"
             if has_null_or:
                 return _tri_where_predicate(f"CASE WHEN ({combined_or}) THEN 1 ELSE NULL END", context)
+            _register_de_morgan(context, combined_or, non_trivial_or, "AND")
             return combined_or
         finally:
             context._null_guarded_props = _prev_null_guarded
@@ -21724,7 +21747,12 @@ def _boolean_expr_logical(op, expr, context):
         # Both are non-NULL expressions: simple XOR. Each operand's SQL is written twice, in the order a, b, a, b;
         # the parameters its markers bind are bound twice, in that order.
         _bind_in_text_order(context, [_m0, _m1, _m2], [0, 1, 0, 1], to_select=False)
-        return f"(({sa} AND NOT ({sb})) OR (NOT ({sa}) AND {sb}))"
+        not_a = _negation_of(sa, context) or f"NOT ({sa})"
+        not_b = _negation_of(sb, context) or f"NOT ({sb})"
+        xor = f"(({sa} AND {not_b}) OR ({not_a} AND {sb}))"
+        if _negation_of(sa, context) or _negation_of(sb, context):
+            _register_negation(context, xor, f"(({sa} AND {sb}) OR ({not_a} AND {not_b}))")
+        return xor
     if op == ast.BooleanOperator.NOT:
         # Type validation: NOT requires boolean operand
         bad_operand = _get_non_boolean_operand(expr)
@@ -21763,7 +21791,7 @@ def _boolean_expr_logical(op, expr, context):
         if operand_sql == "NULL":
             return "NULL"
         operand_sql = _coerce_varchar_boolean_if_needed(operand, operand_sql, context)
-        return f"NOT ({operand_sql})"
+        return _negation_of(operand_sql, context) or f"NOT ({operand_sql})"
     return None
 
 
@@ -25025,7 +25053,44 @@ def _jcmp_cond(context, ls, rs, sym: str, fn: str = "CY_JCMP", prefilter: Option
     if not hasattr(context, "tri_valued_predicates"):
         context.tri_valued_predicates = {}
     context.tri_valued_predicates[cond] = f"CASE WHEN {cmp} IS NULL THEN NULL WHEN {holds} THEN 1 ELSE 0 END"
+    if fn == "CY_JCMP_T":
+        # its negation answers 0, so a null stays null (IRIS takes `NOT (f(...) = 1)` over a null f as true); a row the
+        # prefilter leaves out is one the comparison is false for
+        neg = f"(NOT ({prefilter}) OR {cmp} = 0)" if prefilter else f"({cmp} = 0)"
+        _register_negation(context, cond, neg)
+        context.tri_valued_predicates[neg] = f"CASE WHEN {cmp} IS NULL THEN NULL WHEN {neg} THEN 1 ELSE 0 END"
     return cond
+
+
+def _register_negation(context, cond: str, neg: str) -> None:
+    """Record `neg` as the three-valued negation of WHERE predicate `cond`, and `cond` as `neg`'s (spec 266 R5)."""
+    if not hasattr(context, "typed_negations"):
+        context.typed_negations = {}
+    context.typed_negations[cond] = neg
+    context.typed_negations[neg] = cond
+
+
+def _negation_of(cond: str, context) -> Optional[str]:
+    """The three-valued negation `_register_negation` recorded for `cond`, or None (then `NOT (cond)` is right)."""
+    return getattr(context, "typed_negations", {}).get(cond)
+
+
+def _register_de_morgan(context, combined: str, parts, joiner: str) -> None:
+    """For `combined`, the AND or OR of `parts`, record De Morgan's negation (the `joiner` of each part's negation)
+    when a part has a recorded negation, so `NOT (a AND b)` over a typed comparison keeps a null null. A part with a
+    typed comparison and no recorded negation leaves `combined` with none."""
+    negs = getattr(context, "typed_negations", None)
+    if not negs or not any(p in negs for p in parts):
+        return
+    out = []
+    for p in parts:
+        n = negs.get(p)
+        if n is None:
+            if "CY_JCMP_T(" in p:
+                return
+            n = f"NOT ({p})"
+        out.append(n)
+    _register_negation(context, combined, "(" + f" {joiner} ".join(out) + ")")
 
 
 def _typed_node_kind(pa: str) -> str:
@@ -34371,7 +34436,8 @@ def _expr_boolean(expr, context, segment):
         context.select_params.extend(new_wp)
     # Duplicate all newly-added select_params (cond appears twice in the CASE expression).
     context.select_params.extend(context.select_params[_sp0:])
-    return f"CASE WHEN ({cond}) THEN 1 WHEN NOT ({cond}) THEN 0 ELSE NULL END"
+    neg = _negation_of(cond, context) or f"NOT ({cond})"
+    return f"CASE WHEN ({cond}) THEN 1 WHEN {neg} THEN 0 ELSE NULL END"
 
 
 _QUOTED_TEXT = re.compile(r"'(?:[^']|'')*'|\"[^\"]*\"")

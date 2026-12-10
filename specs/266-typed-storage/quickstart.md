@@ -25,7 +25,7 @@ engine.execute_cypher("MATCH (:S)-[r:R]->(t) RETURN t.id, r.p ORDER BY t.id")["r
 # → [['a', 0.95], ['b', '0.95']]
 ```
 
-## Sorting and arithmetic read the type
+## Sorting reads the type; arithmetic reads the text
 
 ```python
 engine.execute_cypher("UNWIND ['10', '9'] AS v CREATE (:O {v: v})")
@@ -33,8 +33,15 @@ engine.execute_cypher("MATCH (o:O) RETURN o.v ORDER BY o.v")["rows"]
 # → [['10'], ['9']]
 engine.execute_cypher("CREATE (:C {code: '7'})")
 engine.execute_cypher("MATCH (c:C) RETURN c.code + 1")["rows"]
+# → [[8]]
+engine.execute_cypher("MATCH (c:C) RETURN toString(c.code) + 1")["rows"]
 # → [['71']]
 ```
+
+In 4.9.0, arithmetic and `size()` read a stored string by its text, as 4.8.0 did: `c.code + 1` answers `8`, where
+openCypher answers `'71'`, and `toString()` first gives the string's answer. Reading the type marker there is deferred
+to the next release (scope freeze, 2026-12-10); see KNOWN_ISSUES,
+[Arithmetic and `size()` read a stored string that spells a number, a list or a map as one](../../docs/KNOWN_ISSUES.md#arithmetic-and-size-read-a-stored-string-that-spells-a-number-a-list-or-a-map-as-one).
 
 ## The ledger keeps types
 

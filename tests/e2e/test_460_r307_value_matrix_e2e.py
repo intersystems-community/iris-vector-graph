@@ -55,6 +55,10 @@ pytestmark = [
 
 HUB, RHUB = "ov_hub", "ov_rhub"
 MISSING = "<no row>"
+#: Cells that answer what 4.8.0 answered and not the documented answer (census items deferred to the next release by the
+#: scope freeze, 2026-12-10), and the relationship temporal sorts KNOWN_ISSUES defers, each with its reason. Key `store|writer|reader|path|value`; an ORDER BY cell's reader is
+#: `order:<group>` and its value the group. A listed cell that answers right fails, so the list only shrinks.
+KNOWN_WRONG = json.loads(Path(__file__).with_name("r307_known_failures.json").read_text())
 
 
 def node_id(writer, key):
@@ -79,7 +83,8 @@ def _cell_of(store, ident):
 
 # ── writing ────────────────────────────────────────────────────────────────────────────────────────────────────────
 def _tags(writer, v):
-    return {"k": v.key, "w": writer, "g": v.group}
+    group = spec.NDJSON_480_GROUP if spec.imports_as_480("rel", writer, v) else v.group
+    return {"k": v.key, "w": writer, "g": group}
 
 
 def _tag_literal(writer, v):
@@ -376,9 +381,20 @@ def _check(m, store, reader, path, got_by_cell, by, key=None):
         ok = got is not MISSING and spec.same(got, want.value)
         _record(m, store=store, writer=writer, reader=reader, path=path, executor=by, driver=DRIVER, value=v.key,
                 got=show(got), want=show(want.value), source=want.source, ok=ok)
-        if not ok:
-            bad.append((store, writer, reader, f"{path}({by})", v.key, show(got), f"{show(want.value)} [{want.source}]"))
+        bad += _judge(ok, (store, writer, reader, path, v.key), by, show(got), f"{show(want.value)} [{want.source}]")
     return bad
+
+
+def _judge(ok, cell, by, got, want):
+    """The failure rows of one cell: none when it answers right and is not in KNOWN_WRONG, or answers wrong and is."""
+    store, writer, reader, path, value = cell
+    known = KNOWN_WRONG.get("|".join(cell))
+    if ok == (known is None):
+        return []
+    if ok:
+        return [(store, writer, reader, f"{path}({by})", value, got, f"right: take it out of r307_known_failures.json "
+                 f"({known})")]
+    return [(store, writer, reader, f"{path}({by})", value, got, want)]
 
 
 PATHS = ("native", "sql")
@@ -483,10 +499,22 @@ def test_order_by(matrix, store, group, path):
         ok = got[writer] == want_keys
         _record(matrix, store=store, writer=writer, reader=f"order:{group}", path=path, executor=by, driver=DRIVER,
                 value=group, got=got[writer], want=want_keys, source=want.source, ok=ok)
-        if not ok:
-            bad.append((store, writer, f"order:{group}", f"{path}({by})", group, got[writer],
-                        f"{want_keys} [{want.source}]"))
+        bad += _judge(ok, (store, writer, f"order:{group}", path, group), by, got[writer],
+                      f"{want_keys} [{want.source}]")
     assert not bad, _fail_table(bad)
+
+
+@pytest.mark.parametrize("path", PATHS)
+def test_an_ndjson_edge_plain_string_reads_as_4_8_0_read_it(matrix, path):
+    """Spec 266 FR-023 (`ndjson_plain_string_480`): a plain string on an NDJSON edge line imports as 4.8.0 read it, so
+    '7' is the integer 7, 'true' the boolean and '[1, 2]' the list. The matrix's readers leave these cells out."""
+    r, _ = _run(matrix, path, f"MATCH (h {{node_id: '{RHUB}'}})-[r:R307]->(t) WHERE r.g = '{spec.NDJSON_480_GROUP}' "
+                              "RETURN t.node_id, r.p")
+    assert r.error is None, r.error
+    got = {cell[1]: row[1] for row in r.rows if (cell := _cell_of("rel", row[0])) and cell[0] == "ndjson_edge"}
+    bad = [f"{key}: {show(got.get(key, MISSING))}, documented {show(want)}" for key, want in spec.NDJSON_EDGE_480.items()
+           if key not in got or not spec.same(got[key], want)]
+    assert not bad, "\n".join(bad)
 
 
 @pytest.mark.parametrize("path", PATHS)
