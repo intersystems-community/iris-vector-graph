@@ -101,3 +101,11 @@ def test_a_distinct_key_of_a_list_keys_each_element_by_its_kind():
     dlist = _body("DListKey")
     assert '"l" _ tE' in dlist and '"x"' not in dlist and "SortKey).Key(" not in dlist
     assert "$ListBuild(" in dlist and "..DListKey(tE)" in dlist
+
+
+def test_a_distinct_key_reads_a_float_as_a_double():
+    """Under kind "d" a float's text keys as its $DOUBLE, the value the Python API's bytes hold: SortKey.Key spells a
+    $DOUBLE 0.95 by its 20 digits (.94999999999999995559) and the text "0.95" by its own, so a ledger float's 0.95 and
+    a written 0.95 were two DISTINCT values (round10, test_distinct_keys_are_equal_exactly_for_equivalent_values)."""
+    line = next(ln for ln in _body("SortKey").splitlines() if ln.strip().startswith('Quit:pK="F"'))
+    assert '$Select(tD || ($ZConvert(pV, "L") [ "n"): $Double(pV), 1: pV)' in line

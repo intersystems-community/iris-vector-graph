@@ -152,7 +152,8 @@ def _carry_value_kind(expr, sql, alias, prev_kinds, has_agg, context) -> None:
 
 def _typed_stage_value_sql(expr, sql, context) -> Optional[tuple]:
     """`(read, companion)` for a RETURN of a WITH column that carries its marker (`_carry_value_kind`): a marked "S"
-    as that string, anything else through CY_TYPED as 4.8.0 reads it. None for any other item. SQL's `||` drops a
+    as that string, a marked "F" (FloatText) as the float, marked "D" as CY_TYPED marks a $DOUBLE, anything else
+    through CY_TYPED as 4.8.0 reads it. None for any other item. SQL's `||` drops a
     $Char(0), the bytes of the marked string NUL, so that one is its JSON text marked "J"."""
     if not isinstance(expr, ast.Variable):
         return None
@@ -164,7 +165,8 @@ def _typed_stage_value_sql(expr, sql, context) -> Optional[tuple]:
     if col.startswith("__t_"):
         return kind, kind  # a relationship leaf's typed read, carried whole
     return (f"CASE WHEN {kind} = 'S' AND {sql} = '' THEN CHAR(1) || 'J' || '\"\\u0000\"' "
-            f"WHEN {kind} = 'S' THEN CHAR(1) || 'S' || {sql} ELSE {_fn('CY_TYPED')}({sql}) END"), kind
+            f"WHEN {kind} = 'S' THEN CHAR(1) || 'S' || {sql} WHEN {kind} = 'F' THEN CHAR(1) || 'D' || {sql} "
+            f"ELSE {_fn('CY_TYPED')}({sql}) END"), kind
 
 
 def _typed_marked_sql(val: str, kind: str) -> str:

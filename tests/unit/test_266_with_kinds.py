@@ -35,7 +35,8 @@ def _sql(cypher, typed=True):
 def _read(col):
     k = f"{col.rsplit('.', 1)[0]}.__k_{col.rsplit('.', 1)[1]}"
     return (f"CASE WHEN {k} = 'S' AND {col} = '' THEN CHAR(1) || 'J' || '\"\\u0000\"' "
-            f"WHEN {k} = 'S' THEN CHAR(1) || 'S' || {col} ELSE Graph_KG.CY_TYPED({col}) END")
+            f"WHEN {k} = 'S' THEN CHAR(1) || 'S' || {col} WHEN {k} = 'F' THEN CHAR(1) || 'D' || {col} "
+            f"ELSE Graph_KG.CY_TYPED({col}) END")
 
 
 def test_a_marked_nul_string_reads_as_its_json():
@@ -44,6 +45,16 @@ def test_a_marked_nul_string_reads_as_its_json():
     from iris_vector_graph.prop_values import read_prop_value
 
     assert read_prop_value("\x01J" + '"\\u0000"') == "\x00"
+
+
+def test_a_float_marked_f_reads_as_the_float():
+    """A ledger float, and a Python NaN or infinity (marker F, FloatText), reads as the float its text spells: CY_TYPED
+    read 'nan', 'inf' and '0.95' as strings (round10, SC-002 distinct_with cells). Marked "D", as CY_TYPED marks a
+    $DOUBLE, it decodes as the float."""
+    from iris_vector_graph.prop_values import read_prop_value
+
+    assert [read_prop_value("\x01D" + t) for t in ("0.95", "inf", "-inf")] == [0.95, float("inf"), float("-inf")]
+    assert read_prop_value("\x01Dnan") != read_prop_value("\x01Dnan")
 
 
 @pytest.fixture(autouse=True)

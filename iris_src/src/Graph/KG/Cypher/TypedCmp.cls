@@ -139,7 +139,8 @@ ClassMethod SortKey(pV As %String, pK As %String) As %String
 	Quit:pK="M" "a"_pV
 	Quit:pK="L" ##class(Graph.KG.Cypher.SortKey).Key(pV, "array")
 	Quit:pK="I" ##class(Graph.KG.Cypher.SortKey).Key(pV, "number")
-	Quit:pK="F" ##class(Graph.KG.Cypher.SortKey).Key($Select($ZConvert(pV, "L") [ "n": $Double(pV), 1: pV), "number")
+	// DISTINCT reads a float's text as its $DOUBLE, which a written float's bytes hold (SortKey.Key spells the two apart)
+	Quit:pK="F" ##class(Graph.KG.Cypher.SortKey).Key($Select(tD || ($ZConvert(pV, "L") [ "n"): $Double(pV), 1: pV), "number")
 	Quit:(pK="v")&&($ASCII($ListBuild(pV), 2)<3)&&($IsValidNum(pV)||(pV="NaN")) "l"_pV
 	Set tKey = ##class(Graph.KG.Cypher.SortKey).Key(pV, "x")
 	// DISTINCT: a time or datetime keys by its instant, and two spellings of one instant are two rows

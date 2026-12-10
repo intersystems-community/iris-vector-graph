@@ -241,6 +241,16 @@ def _answer(answers, key):
     return got["rows"]
 
 
+def _before(world, key):
+    """4.8.0's rows of `key`, a grouped shape's stored '' keyed ''. IRIS stores '' and U's unmarked "nul" as one value,
+    $Char(0): 4.8.0's compiled walk answered that group's key as the NUL string and its interpreted plan as '', and
+    this checkout answers '' in both (test_a_stored_empty_string_groups_under_the_empty_string)."""
+    rows = _answer(world["before"], key)
+    if key.split("/", 1)[1] not in GROUPED:
+        return rows
+    return [["" if r[0] == "\x00" else r[0], *r[1:]] for r in rows]
+
+
 def _by_id(rows, ids):
     back = {v: k for k, v in ids.items()}
     return {back[r[0]]: tok(r[1]) for r in rows}
@@ -309,7 +319,7 @@ def _check_order(rows, ids, marked, desc, empty_rank, limit=None):
 @pytest.mark.parametrize("name", sorted(QUERIES))
 def test_values_written_before_the_upgrade_answer_as_before(world, name, mode):
     key = f"{mode}/{name}"
-    then, now = _answer(world["before"], key), _answer(world["here_u"], key)
+    then, now = _before(world, key), _answer(world["here_u"], key)
     if name in ID_ORDERED:
         _check_order(now, world["uid"], set(), ID_ORDERED[name], (2, ""), 3 if name in FULL else None)
         then = _answer(world["before"], f"{mode}/{FULL.get(name, name)}")
@@ -337,7 +347,7 @@ def test_a_stored_empty_string_groups_under_the_empty_string(world, name, mode):
 def _u_groups(world, mode, name):
     """4.8.0's (token, count) rows of grouped shape `name` on U: each stored value once, a value four of U's strings
     share with another kind counted twice."""
-    rows = [(tok(r[0]), r[1]) for r in _answer(world["before"], f"{mode}/{name}")]
+    rows = [(tok(r[0]), r[1]) for r in _before(world, f"{mode}/{name}")]
     assert sorted(c for _t, c in rows) == [1, 1, 1, 2, 2, 2, 2], rows
     return rows
 
