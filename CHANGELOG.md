@@ -174,6 +174,11 @@ has the steps and every change below with what to do about it.
   left a row holding SQL NULL: `keys(n)` still listed `p`, `properties(n)` answered `p: ''` and the
   native executor answered `''` for `n.p`. It now deletes the key, as openCypher does (TCK Set1 [6]); 4.8.0 had the
   same fault.
+- **A list element such as `[n.p][0]` or `head([n.p])` reads as the property does.** It no longer answers a stored
+  `true` as `1` or a list or map as null. `[n.p][0]`, `head([n.p])`, `last([0, n.p])` and `[n.p, $v][$i]` read as
+  `RETURN n.p` (and `r.p`) reads, and an element of a list literal holding an expression over a property, at any
+  index, reads through `CY_LIST_ELEM` over the list's JSON, on a typed namespace and on one 4.8.0 built alike
+  (spec 266 census item 5). In a `WHERE`, an element of a list holding an expression still reads through `JSON_TABLE`.
 - **ORDER BY on a grouped hop sorts a stored empty string first among the strings in both plans.** In the native
   executor's interpreted plan, `MATCH (a)-[:R]->(m) RETURN m.p AS p, count(*) AS c ORDER BY p` sorted a stored `''`
   with the nulls; it now sorts it first among the strings, as the compiled plan did (spec 266 US3, FR-017's named
