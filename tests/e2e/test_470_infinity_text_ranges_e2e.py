@@ -1,11 +1,10 @@
-"""4.7.0 (full E2E gate on ea5ced01), live: a range filter reads a stored infinity text as the infinity.
+"""4.7.0 (full E2E gate on ea5ced01), live: a range filter reads a stored infinity as the infinity.
 
-The Python API stores a float infinity as the text 'inf' (4.6.4), the same text a Cypher string 'inf' is stored with
-(measured: one $LISTBUILD type, 5 / 1); a Cypher-bound infinity is a $DOUBLE. Row 24 (b9c12438) read the text as a
-string, null against a number, so test_460_r307_value_matrix_e2e::test_filter[ge_param-node-*] answered false for
-`inf >= $inf` where the documented answer, and 4.6.5's, is true. The texts 'inf', '-inf', 'Infinity' and '-Infinity'
-now read as numbers there, as row 24's `=` already matched them; so does a Cypher string 'inf' (docs/KNOWN_ISSUES.md).
-NaN's texts do not, and every comparison with them stays false.
+From 4.9.0 (spec 266 FR-001, FR-009) the Python API's float infinity is a float, and a Cypher string 'inf' is a
+string to every filter: openCypher orders no string against a number, so the string matches no range over a number.
+4.6.4 to 4.8.0 stored both as the text 'inf' (one $LISTBUILD type, 5 / 1) and the range read the string as the
+infinity too (the "'inf' rule" FR-009 removes). NaN's texts are strings as well, and every comparison with them stays
+false.
 
 Known answers, by hand, both routes: api_inf / api_minf / api_nan written by create_node; cy_str_inf ('inf') and
 cy_str_nan ('NaN') Cypher strings; cy_num the number 5.
@@ -42,10 +41,10 @@ def engines():
 
 
 CASES = [
-    ("n.p >= $v", math.inf, ["api_inf", "cy_str_inf"]),
+    ("n.p >= $v", math.inf, ["api_inf"]),
     ("n.p < $v", 0, ["api_minf"]),
-    ("n.p > $v", -1e308, ["api_inf", "cy_num", "cy_str_inf"]),
-    ("n.p <= $v", math.inf, ["api_inf", "api_minf", "cy_num", "cy_str_inf"]),
+    ("n.p > $v", -1e308, ["api_inf", "cy_num"]),
+    ("n.p <= $v", math.inf, ["api_inf", "api_minf", "cy_num"]),
 ]
 
 

@@ -83,6 +83,10 @@ CITATIONS = {
         "CHANGELOG.md",
         "Only a well-formed ISO 8601 duration (`P1D`, `PT1H30M`) sorts as one now",
     ),
+    "ndjson_plain_string_480": (
+        "CHANGELOG.md",
+        "The import reads a plain relationship string in a `\"kind\"`-line file as 4.8.0 did (`\"1\"` is the integer 1)",
+    ),
 }
 #: The answer where the documentation says nothing: openCypher's (Cypher 9 and the TCK).
 OPENCYPHER = "openCypher (docs silent)"
@@ -153,6 +157,20 @@ READERS = {
     "ge_param": ({"node", "rel"}, {"int", "float", "numstr", "pdurstr", "pstr", "str", "spelled", "bool"}),
     "gt_param": ({"node", "rel"}, {"int", "float", "numstr", "pdurstr", "pstr", "str", "spelled", "bool"}),
 }
+#: spec 266 FR-023: an NDJSON edge line's plain string imports as 4.8.0 read that leaf (`ndjson_plain_string_480`). The
+#: matrix's strings 4.8.0 read as another value, with that value. Those cells hold no string, so no reader of the matrix
+#: applies to them (they carry the group tag NDJSON_480_GROUP); test_an_ndjson_edge_plain_string_reads_as_4_8_0_read_it
+#: pins their reading.
+NDJSON_EDGE_480 = {"s7": 7, "s095": 0.95, "s10": 1.0, "strue": True, "sfalse": False, "snul": "", "sjson": {"a": 1},
+                   "slist": [1, 2]}
+NDJSON_480_GROUP = "ndjson480"
+
+
+def imports_as_480(store: str, writer: str, v: Value) -> bool:
+    """Whether the cell's value is a plain string that an NDJSON edge line imports as another value (FR-023)."""
+    return store == "rel" and writer == "ndjson_edge" and v.key in NDJSON_EDGE_480
+
+
 #: ORDER BY groups: name -> value groups sorted together
 ORDER_GROUPS = {
     "num": {"int", "float"},
@@ -211,6 +229,8 @@ def applies(store: str, reader: str, v: Value, writer: Optional[str] = None) -> 
     """Whether `reader` has a documented answer for `v` (written by `writer`, when the answer depends on it)."""
     stores, groups = READERS[reader]
     if store not in stores or (groups is not None and v.group not in groups):
+        return False
+    if writer is not None and imports_as_480(store, writer, v):
         return False
     if reader in ("eq_param", "ge_param", "gt_param") and v.key == "snul":
         # the parameter '\x00' reaches IRIS SQL as $Char(0), which is SQL's '': the driver cannot send it
@@ -405,7 +425,7 @@ def order_source(store: str, writer: str, group: str) -> str:
 def order(store: str, writer: str, group: str) -> Expect:
     """The value keys of one writer's group in ascending ORDER BY x.p, x.k order."""
     members = [v for v in VALUES if v.group in ORDER_GROUPS[group] and writes(store, writer, v)
-               and not write_error(store, writer, v)]
+               and not write_error(store, writer, v) and not imports_as_480(store, writer, v)]
     ranked = sorted(members, key=lambda v: (order_value(store, writer, v), v.key))
     return Expect([v.key for v in ranked], order_source(store, writer, group))
 

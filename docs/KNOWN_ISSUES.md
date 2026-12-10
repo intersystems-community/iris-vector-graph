@@ -546,6 +546,20 @@ it is written again.
 - **Workaround:** store the sort key as a string property of its own and sort by it, or sort in the application.
 - **Check:** the Symptom's query answers `['a']` before `['123']`.
 
+### A stored string that spells a date or a duration compares as one with another stored value
+
+- **Symptom:** over nodes whose `p` is the string `'P1D'` (written by `create_node` or `SET n.p = 'P1D'`) and
+  `'P2D'`, `MATCH (a {id: 'a'}), (b {id: 'b'}) RETURN a.p < b.p, a.p = b.p` answers `null` and `false`, as two
+  durations compare. openCypher compares the two strings: `true` and `false`. A string that spells a date, a time or
+  a datetime compares with another stored value by its temporal order, and against a stored string that spells none
+  answers `null` for `<`.
+- **Cause:** a temporal value is stored as its ISO 8601 text with no type mark, the same bytes as a string that spells
+  it, so a comparison of two stored values reads both as 4.8.0 did.
+- **Versions:** 4.9.0; 4.8.0 compares them the same way. A comparison with a parameter or a literal string compares
+  the strings.
+- **Workaround:** pass one of the two strings as a parameter (`a.p < $b`).
+- **Check:** the Symptom's query answers `null` and `false`.
+
 ### `WITH r.p AS x RETURN DISTINCT x` keeps 1 and 1.0 as two rows
 
 - **Symptom:** over two relationships holding `p: 1` and `p: 1.0`, `MATCH ()-[r:R]->() WITH r.p AS x RETURN DISTINCT x`
@@ -557,6 +571,21 @@ it is written again.
   spells a number or a boolean (`'1'`, `'true'`) as one row with that number or boolean.
 - **Workaround:** `RETURN DISTINCT r.p` without the `WITH`, or `WITH toFloat(r.p) AS x` when every value is a number.
 - **Check:** the Symptom's query answers two rows.
+
+### `ORDER BY` of a relationship's durations, or of temporal values of mixed types, sorts by their text
+
+- **Symptom:** over relationships whose `p` is `duration('P2W')`, `duration('P1D')` and `duration('PT1H')`,
+  `MATCH ()-[r:R]->() RETURN r.p ORDER BY r.p` answers `P14D`, `P1D`, `PT1H`, in text order; openCypher sorts
+  durations by length (`PT1H`, `P1D`, `P14D`). Dates, times and datetimes of mixed types sort by text too, and so do
+  datetimes with different offsets (`2020-01-02T03:00:00+02:00` sorts after `2020-01-02T02:00:00Z`, though it is the
+  earlier instant). Dates alone (`2024-01-05`) sort correctly, since their text sorts in date order. A node property
+  sorts as openCypher says.
+- **Cause:** a relationship holds a temporal value as its ISO 8601 text with no type mark, and the typed sort reads
+  that text as a string.
+- **Versions:** 4.9.0. 4.8.0 sorts them as temporal values.
+- **Workaround:** sort by a node property, or by a number that holds the duration's length or the instant
+  (`epochMillis`), stored beside it.
+- **Check:** the Symptom's query answers `P14D` first.
 
 ### On a namespace without typed storage, a number comparison with a missing property answers false
 
@@ -835,6 +864,18 @@ tables`), as such a write fails anyway (the entry below).
   or keep a list of one kind per parameter.
 - **Check:** the answer holds a list where you passed a string, or `'1'` where you passed `true`.
 
+### An `UNWIND` element `true` passed through `WITH` still matches a stored `'1'`
+
+- **Symptom:** `UNWIND [true] AS e WITH e MATCH (n) WHERE n.f = e DETACH DELETE n` (and `{f: e}`, `{id: e}`, `SET`,
+  `REMOVE`, and the read `UNWIND [true] AS e MATCH (n) WHERE n.f = e RETURN n`) also finds a node whose `f` is the
+  string `'1'`. The literal `WHERE n.f = true`, and the write with no `WITH`, find only a stored `true` (FR-008).
+- **Cause:** these forms compare the element through the 4.8.0 path, which reads `true` as `1`; the write with no
+  `WITH` takes the typed comparison.
+- **Versions:** 4.8.0 and 4.9.0.
+- **Workaround:** for a write, put no `WITH` between the `UNWIND` and the `MATCH`; for a read, pass booleans and
+  strings in separate lists.
+- **Check:** the element is a boolean and the query has `WITH e` (or reads with `RETURN`).
+
 ### A `CREATE` or `MERGE` after `UNWIND $p AS e WITH e` fails with SQLCODE -119
 
 - **Symptom:** `UNWIND $p AS e WITH e CREATE (:X {v: e})`, and `MERGE` in the same place, raise `GraphWriteError`
@@ -846,6 +887,27 @@ tables`), as such a write fails anyway (the entry below).
 - **Workaround:** write in the `UNWIND`'s own clauses, with no `WITH` between: `UNWIND $p AS e CREATE (:X {v: e})`
   writes one node per element; filter with a `WHERE` on a `MATCH`, or filter the list before passing it.
 - **Check:** the error names SQLCODE -119 and the query has a `WITH` between the `UNWIND` and the `CREATE`.
+
+### A `MERGE` action's `SET n += {k: [...]}` with a list literal fails
+
+- **Symptom:** `MERGE (n:T {id: 'a'}) ON CREATE SET n += {k: [1, 2]}` (and `ON MATCH`) raises: a `TypeError`
+  ("Object of type Literal is not JSON serializable") in 4.9.0, `<ARGUMENT ERROR>` in 4.8.0. Nothing is written.
+- **Cause:** the map's list value reaches the statement as its parse tree, which the driver cannot bind.
+- **Versions:** 4.8.0 and 4.9.0.
+- **Workaround:** set the key on its own, `ON CREATE SET n.k = [1, 2]`, or pass the map as a parameter,
+  `ON CREATE SET n += $m`.
+- **Check:** the query has `+=` with a map literal holding a list literal inside `ON CREATE` or `ON MATCH`.
+
+### A relationship `SET` from a key of a map a `WITH` carried writes null
+
+- **Symptom:** `UNWIND $rows AS row MATCH (a {id: row.id})-[r:R]->(b) WITH r, row SET r.q = row.t` stores null in
+  `r.q` (the key is removed), with no error. The same `SET` of a node (`WITH m, row SET m.q = row.t`) stores the key's
+  value.
+- **Cause:** a relationship's `SET` reads `row.t` as the stored property `t` of a node `row`, which `row` is not.
+- **Versions:** 4.8.0 and 4.9.0.
+- **Workaround:** set the relationship in the `UNWIND`'s own clauses, with no `WITH` between:
+  `UNWIND $rows AS row MATCH (a {id: row.id})-[r:R]->(b) SET r.q = row.t`.
+- **Check:** `RETURN r.q` answers null after the write.
 
 ### The first large `UNWIND $rows ... MERGE` statement of a run is slow
 
