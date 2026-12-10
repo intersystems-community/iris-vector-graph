@@ -182,7 +182,8 @@ has the steps and every change below with what to do about it.
 - **A map value holding a boolean expression is `true` or `false`, not `1` or `0`.** `RETURN {k: n.p = 1}` answered
   `{k: 1}` and `{k: 0}`. A comparison, `IN`, `IS NULL`, `NOT`, `AND`, a label test, a boolean `CASE` and a
   `WITH`-held boolean in a map literal, a nested map or a map projection (`n {k: n.p = 1}`) now answer JSON's `true`,
-  `false` or `null`, as a list literal already did. This applies to untyped namespaces too (spec 266 SC-002).
+  `false` or `null`, as a list literal already did. This applies to untyped namespaces too; 4.8.0 answered `1` and
+  `0` there as well. A literal (`{k: true}`) and a parameter (`{k: $b}`) already answered `true` (spec 266 SC-002).
 - **ORDER BY on a grouped hop sorts a stored empty string first among the strings in both plans.** In the native
   executor's interpreted plan, `MATCH (a)-[:R]->(m) RETURN m.p AS p, count(*) AS c ORDER BY p` sorted a stored `''`
   with the nulls; it now sorts it first among the strings, as the compiled plan did (spec 266 US3, FR-017's named

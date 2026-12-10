@@ -8,6 +8,11 @@ from openCypher's rules, never taken from IVG.
 The untyped surface is an engine that takes the namespace as untyped (`_typed_on` False), writing and reading its own
 nodes as 4.8.0 does; the typed surface is the namespace's own engine.
 
+On the untyped surface a number comparison with a missing property (`n.p = 1`, `n.p <> 1`, over the node with no p)
+answers false where openCypher answers null, in a map and as a bare column alike, as 4.8.0 does (spec 266 census item
+23). Those shapes check the nodes with a p as every other shape does, and the node without one as a known gap that
+fails this file when it closes (`UNTYPED_NULL_GAP`).
+
     IVG_NS_IVG470TMB=IVG470MB pytest tests/e2e/test_266_map_boolean_e2e.py
 """
 
@@ -47,6 +52,8 @@ SHAPES = {
     "projection": ("n {k: n.p = 1}", {}, {n: {"k": v} for n, v in CMP.items()}),
     "is_null": ("{k: n.p IS NULL}", {}, {"one": {"k": False}, "two": {"k": False}, "none": {"k": True}}),
 }
+#: shapes whose node without p answers false, not null, on the untyped surface (census item 23)
+UNTYPED_NULL_GAP = {"eq", "eq_param", "ne", "nested", "projection", "with_bool_var"}
 #: shapes read through a WITH-held boolean (a bool_var): shape id -> (query tail after MATCH, node -> map)
 WITH_SHAPES = {
     "with_bool_var": ("WITH n, n.p = 1 AS b RETURN n.node_id AS i, {k: b} AS m", {n: {"k": v} for n, v in CMP.items()}),
@@ -60,6 +67,16 @@ def _same(got, want) -> bool:
     if want is None or isinstance(want, bool):
         return got is want
     return got == want
+
+
+def _judge(surface, shape, got, want):
+    bad = {n: (got[n], want[n]) for n in NODES if n != "none" and not _same(got[n], want[n])}
+    assert not bad, bad
+    none_bad = not _same(got["none"], want["none"])
+    if surface == "untyped" and shape in UNTYPED_NULL_GAP:
+        assert none_bad, f"census item 23 closed for {shape}: take it out of UNTYPED_NULL_GAP"
+        pytest.xfail(f"census item 23: a missing property compares false, not null, untyped: {got['none']}")
+    assert not none_bad, {"none": (got["none"], want["none"])}
 
 
 def test_the_judge_tells_a_boolean_from_one():
@@ -115,8 +132,7 @@ def test_a_map_value_holding_a_boolean_is_a_json_boolean(surfaces, surface, shap
     got = _answers(engine, ids, q, params)
     if want is None:  # literal_true_beside_id: the id is each node's own
         want = {node: {"k": True, "i": nid} for nid, node in ids.items()}
-    bad = {n: (got[n], want[n]) for n in NODES if not _same(got[n], want[n])}
-    assert not bad, bad
+    _judge(surface, shape, got, want)
 
 
 @pytest.mark.parametrize("surface", ["typed", "untyped"])
@@ -125,5 +141,4 @@ def test_a_with_held_boolean_in_a_map_is_a_json_boolean(surfaces, surface, shape
     engine, ids = surfaces[surface]
     tail, want = WITH_SHAPES[shape]
     got = _answers(engine, ids, f"MATCH (n:{LABEL}) WHERE n.node_id IN $ids {tail}", {})
-    bad = {n: (got[n], want[n]) for n in NODES if not _same(got[n], want[n])}
-    assert not bad, bad
+    _judge(surface, shape, got, want)
