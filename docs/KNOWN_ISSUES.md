@@ -452,7 +452,9 @@ GROUP BY graph_id` lists the hierarchy a default check reads; `ledger.shapes().g
 
 In `ORDER BY`, a string the query builds that spells a number or a list sorts as one, though it reads as the string:
 `UNWIND ['7', '10', 'a', '[1]'] AS v RETURN v ORDER BY v` answers `'[1]', 'a', '7', '10'` (openCypher:
-`'10', '7', '[1]', 'a'`); `ORDER BY toString(v)` gives the text order.
+`'10', '7', '[1]', 'a'`); `ORDER BY toString(v)` gives the text order. A `node_id` sorts so too:
+`MATCH (x:L) RETURN x.node_id ORDER BY x.node_id` puts the ids that spell a number after the others, `'9'` before
+`'10'`, except where IVG answers a label scan natively, which sorts them as text.
 
 <!-- TODO(T072b): run this block on the release branch and confirm the answer. -->
 

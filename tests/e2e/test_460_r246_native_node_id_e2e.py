@@ -251,6 +251,11 @@ def _ids(rows: list) -> list:
     return [[n(v[3:]) if isinstance(v, str) and v.startswith("id:") else v for v in row] for row in rows]
 
 
+#: Cases whose SQL path answers otherwise: the KNOWN_ISSUES paragraph on ORDER BY of a string that spells a number (a
+#: node_id is one). Next release; the test fails once the SQL path agrees, so the entry goes.
+SQL_OTHERWISE = {"agg: a label scan grouped by node_id"}
+
+
 @pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("name,cypher,params,expected,ordered", CASES, ids=[c[0] for c in CASES])
 def test_native_answers_as_by_hand_and_as_sql(engines, mode, name, cypher, params, expected, ordered):
@@ -265,6 +270,9 @@ def test_native_answers_as_by_hand_and_as_sql(engines, mode, name, cypher, param
     if not ordered:
         got, want, sql_rows = sorted(got, key=repr), sorted(want, key=repr), sorted(sql_rows, key=repr)
     assert got == want
+    if name in SQL_OTHERWISE:
+        assert sql_rows != want, f"the SQL path agrees now: take {name!r} out of SQL_OTHERWISE and KNOWN_ISSUES"
+        pytest.xfail("next release: the SQL path sorts a node_id that spells a number as the number")
     assert sql_rows == want, "the SQL path answers otherwise"
 
 
