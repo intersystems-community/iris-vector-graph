@@ -46,3 +46,16 @@ def test_a_merge_actions_list_or_map_parameter_is_stored_as_the_value(engines, a
     got = engines[reader].execute_cypher(f"MATCH (n:{label} {{id: $id}}) RETURN n.p AS p", {"id": nid})
     assert got.error is None, got.error
     assert got.rows == [[v]], got.rows
+
+
+@pytest.mark.parametrize("action", ["create", "match"])
+def test_a_merge_actions_list_holding_nan_is_refused_and_nothing_is_written(engines, action):
+    eng = engines["sql"]
+    label, nid = "M266" + uuid.uuid4().hex[:6], "m_" + uuid.uuid4().hex[:8]
+    if action == "match":
+        assert eng.execute_cypher(f"CREATE (:{label} {{id: $id}})", {"id": nid}).error is None
+    res = eng.execute_cypher(f"MERGE (n:{label} {{id: $id}}) ON {action.upper()} SET n.p = $v",
+                             {"id": nid, "v": [1.0, float("nan")]})
+    assert res.error is not None and "JSON cannot store" in str(res.error), res.error
+    got = eng.execute_cypher(f"MATCH (n:{label}) RETURN n.p AS p")
+    assert got.error is None and got.rows == ([] if action == "create" else [[None]]), got.rows

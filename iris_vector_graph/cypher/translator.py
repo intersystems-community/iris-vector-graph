@@ -795,6 +795,22 @@ def _rel_literal_props(rel, context, skip=(), native=False) -> Optional[dict]:
     return out
 
 
+def _json_text_or_refuse(value) -> str:
+    """The JSON text of a list or map property value; GraphWriteError, before anything is written, for a NaN or an
+    infinity inside it, which JSON cannot spell (`json.dumps` wrote the invalid `NaN`, read back as a string)."""
+    from iris_vector_graph.errors import GraphWriteError
+
+    try:
+        return json.dumps(value, allow_nan=False)
+    except ValueError:
+        raise GraphWriteError(
+            "execute_cypher",
+            ValueError("a node property holds NaN or an infinity inside a list or map, which JSON cannot store: "
+                       "nothing written"),
+            plain=True,
+        ) from None
+
+
 def _typed_qualifiers(props: dict) -> Tuple[str, Optional[str]]:
     """A typed write's qualifiers for properties `props` (spec 266, `typed_kinds.rel_write`): the JSON text of the
     native leaves, and the row marker's overrides as CY_SET_QUAL_T takes them (None when no leaf needs one).
@@ -14220,8 +14236,9 @@ def translate_merge_clause(merge, context, metadata):
                     if isinstance(_kvbound, bool):
                         _kvsql = ("?", [prop_text(_kvbound)])
                     elif isinstance(_kvbound, (list, dict)):
-                        # a list or map parameter is bound as its JSON text, as SET binds it (the driver binds no list)
-                        _kvsql = ("?", [json.dumps(_kvbound)])
+                        # a list or map parameter is bound as its JSON text, as SET binds it (the driver binds no list);
+                        # a NaN or an infinity inside it is refused, as a relationship write refuses it
+                        _kvsql = ("?", [_json_text_or_refuse(_kvbound)])
                     if _merge_keyed_action(context, _keyed_ids[0 if is_create else 1], item, _kvsql):
                         continue
                 if isinstance(item, ast.SetItem) and isinstance(

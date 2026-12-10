@@ -65,3 +65,15 @@ def test_a_merge_actions_list_or_map_parameter_is_bound_as_plain_sets_text(cyphe
     want = set(map(repr, _value_binds(SET, v, typed)))
     assert want, "plain SET binds the value"
     assert set(map(repr, _value_binds(cypher, v, typed))) == want
+
+
+@pytest.mark.parametrize("typed", [False, True], ids=["plain", "typed"])
+@pytest.mark.parametrize("v", [[1.0, float("nan")], {"a": float("inf")}, [[float("-inf")]]], ids=["nan", "inf", "ninf"])
+@pytest.mark.parametrize("cypher", ACTIONS[:2], ids=["on_create", "on_match"])
+def test_a_merge_actions_list_or_map_holding_nan_is_refused_before_anything_is_written(cypher, v, typed):
+    """JSON cannot spell a NaN or an infinity inside a list or map: refused as a relationship write refuses it
+    (`_typed_qualifiers`), where `json.dumps` wrote the invalid text '[1.0, NaN]', which read back as a string."""
+    from iris_vector_graph.errors import GraphWriteError
+
+    with pytest.raises(GraphWriteError, match="NaN or an infinity inside a list or map, which JSON cannot store"):
+        _statements(cypher, v, typed)
