@@ -85,10 +85,7 @@ def test_order_key_takes_4_8_0s_key_for_a_number_and_plain_text():
     with a character no marked text, number, time, NaN or 'true'/'false'/'nan'/'inf' starts with, go straight to
     SortKey.Key(x), 4.8.0's call; the typed work sits behind the test."""
     body = _method(EXEC.read_text(), "OrderKey")
-    fast = ('Set tFast = tFound && (\'($ListBuild(tVal) = $ListBuild(tVal _ "")) || ((tVal \'= "") && '
-            '\'($Char(0, 1)_"[{-+. 0123456789tfniN"[$Extract(tVal))))')
-    assert fast in body
-    assert body.index(fast) < body.index("If 'tFast {") < body.index("$Case($Extract(tVal)")
+    # the fast test is the first Quit's condition (test_budget_order_keys_fast_path_is_4_8_0s_line_count)
     assert body.rstrip().endswith('Quit ##class(Graph.KG.Cypher.SortKey).Key(tVal, "x")')
 
 
@@ -109,3 +106,55 @@ def test_a_key_goes_in_a_subscript_only_when_it_fits():
     assert "tShort = " + FITS.format(k="tKey") in seen
     gen = (ROOT / "iris_src/src/Graph/KG/Cypher/Gen.cls").read_text()
     assert '"If ' + FITS.format(k="kv").replace('"', '""') + ' {"' in gen
+
+
+#: GroupOf's (and Gen's) test that a new group's one key is plain text (Plain's rule, inline: typed_kinds.PLAIN_TEXT_OS)
+ONE_PLAIN = "(($ListLength({kv}) = 1) && $ListData({kv}, 1) && {plain})"
+INLINE_NEW = '$Increment(^||IVG.CypherRun("g")), ^||IVG.CypherRun("g", {g}) = $Char(1)_{kv}'
+
+
+def test_the_inline_plain_test_is_plains_rule():
+    from iris_vector_graph.typed_kinds import PLAIN_TEXT_OS, TEXT_OS
+
+    plain = PLAIN_TEXT_OS.format(v="tV")
+    assert plain == ('((tV \'= "") && ' + TEXT_OS.format(v="tV") + ' && \'($Char(1)_"0123456789-+. P[{"[$Extract(tV))'
+                     ' && (tV \'= "true") && (tV \'= "false") && (tV \'= "NaN"))')
+    body = _method(EXEC.read_text(), "Plain")
+    for part in ("(tV = \"\")", "'" + TEXT_OS.format(v="tV"), '($Char(1)_"0123456789-+. P[{"[$Extract(tV))',
+                 '(tV = "true") || (tV = "false") || (tV = "NaN")'):
+        assert part in body, part
+
+
+def test_budget_a_group_no_other_key_list_can_equal_is_made_without_a_call():
+    """perf-g step C1 (profile 2026-12-10, scan_group: NewGroup +0.159 s of a 0.221 s gap, 86k new groups): an untyped
+    plan's new group, and a typed plan's of one plain text, is made where it is found, as 4.8.0 made every group, with
+    no method call and no typed key; any other new group is NewGroup's (which tests a longer key list by Plain)."""
+    from iris_vector_graph.typed_kinds import PLAIN_TEXT_OS
+
+    group_of = _method(EXEC.read_text(), "GroupOf")
+    one = ONE_PLAIN.format(kv="tVals", plain=PLAIN_TEXT_OS.format(v="$List(tVals, 1)"))
+    guard = "If $Get(pQ(\"typed\")) && '" + one + " {"
+    assert guard in group_of
+    at = group_of.index(guard)
+    branch = group_of[at: group_of.index('Set ^||IVG.CypherRun("grpv", tVals) = tG', at)]
+    assert "Set tG = ..NewGroup(.pQ, tVals)" in branch
+    inline = branch[branch.index("} Else {"):]
+    assert "Set tG = " + INLINE_NEW.format(g="tG", kv="tVals") in inline
+    assert ".." not in inline and "##class(" not in inline
+    gen = (ROOT / "iris_src/src/Graph/KG/Cypher/Gen.cls").read_text()
+    one_kv = ONE_PLAIN.format(kv="kv", plain=PLAIN_TEXT_OS.format(v="$List(kv, 1)"))
+    line = ("If g = \"\" { If $Get(pQ(\"typed\")) && '" + one_kv + " { Set g = ..NewGroup(.pQ, kv) } Else { Set g = "
+            + INLINE_NEW.format(g="g", kv="kv") + ' } Set ^||IVG.CypherRun("grpv", kv) = g }')
+    assert '"' + line.replace('"', '""') + '"' in gen
+
+
+def test_budget_order_keys_fast_path_is_4_8_0s_line_count():
+    """perf-g step C1b (profile 2026-12-10, order_limit: OrderKey 9 lines a row against 4.8.0's 4): the fast test is the
+    Quit's own condition, so a number or plain text runs 4.8.0's four lines."""
+    body = _method(EXEC.read_text(), "OrderKey")
+    fast = ('Quit:(tFound && (\'($ListBuild(tVal) = $ListBuild(tVal _ "")) || ((tVal \'= "") && '
+            '\'($Char(0, 1)_"[{-+. 0123456789tfniN"[$Extract(tVal))))) ##class(Graph.KG.Cypher.SortKey).Key(tVal, "x")')
+    assert fast in body and "tFast" not in body
+    lines = [ln.strip() for ln in body.splitlines()[2:] if ln.strip() and not ln.strip().startswith("//")]
+    assert lines.index(fast) == 3, lines[:5]
+    assert body.index(fast) < body.index("$Case($Extract(tVal)")

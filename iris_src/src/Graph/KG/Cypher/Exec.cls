@@ -1462,7 +1462,14 @@ ClassMethod GroupOf(ByRef pQ, pGName As %String, ByRef pB) As %Integer [ Private
 				// it (KeysJSON): BI04's 34,054 forum titles, of which LIMIT 10 keeps 10
 				Set tG = $Get(^||IVG.CypherRun("grpv", tVals))
 				If tG = "" {
-					Set tG = ..NewGroup(.pQ, tVals), ^||IVG.CypherRun("grpv", tVals) = tG
+					// a group no other key list can equal (an untyped plan's, or one plain text's: Plain, inline for a
+					// key of one) is made here, as 4.8.0 made every group; any other is NewGroup's (SC-005)
+					If $Get(pQ("typed")) && '(($ListLength(tVals) = 1) && $ListData(tVals, 1) && (($List(tVals, 1) '= "") && ($ListBuild($List(tVals, 1)) = $ListBuild($List(tVals, 1) _ "")) && '($Char(1)_"0123456789-+. P[{"[$Extract($List(tVals, 1))) && ($List(tVals, 1) '= "true") && ($List(tVals, 1) '= "false") && ($List(tVals, 1) '= "NaN"))) {
+						Set tG = ..NewGroup(.pQ, tVals)
+					} Else {
+						Set tG = $Increment(^||IVG.CypherRun("g")), ^||IVG.CypherRun("g", tG) = $Char(1)_tVals
+					}
+					Set ^||IVG.CypherRun("grpv", tVals) = tG
 				}
 			} Else {
 				// found by its JSON, but stored as its values, as a short key is (4.6.0 R273): the JSON writes a whole
@@ -1948,19 +1955,17 @@ ClassMethod OrderKey(ByRef pQ, pGName As %String, ByRef pB, pJ As %Integer) As %
 	Set tVal = ##class(Graph.KG.Cypher.Props).Get(pGName, pB($List(tItem, 1)), $List(tItem, 2), .tFound)
 	// SC-005: an IRIS number, and text starting with a character no marked text, number, time, NaN or 'true', 'false',
 	// 'nan', 'inf' starts with, key as 4.8.0's call does, on a typed plan too: the typed work below is for the rest
-	Set tFast = tFound && ('($ListBuild(tVal) = $ListBuild(tVal _ "")) || ((tVal '= "") && '($Char(0, 1)_"[{-+. 0123456789tfniN"[$Extract(tVal))))
-	If 'tFast {
-		If tFound && ($Case($Extract(tVal), "": 1, "[": 1, "{": 1, $Char(1): 1, $Char(0): (tVal = $Char(0)), "t": (tVal = "true"), "f": (tVal = "false"), "n": (tVal = "nan"), "i": (tVal = "inf"), "-": (((tVal = "-inf") || (($Find("0123456789", $Extract(tVal, 2)) > 1) && ($Find(tVal, ".") + $Find(tVal, "e")))) && ($ListBuild(tVal) = $ListBuild(tVal _ ""))), : (($Find("0123456789", $Extract(tVal)) > 1) && ($Find(tVal, ".") + $Find(tVal, "e")) && ($ListBuild(tVal) = $ListBuild(tVal _ ""))))) {
-			Set tVal = ..Typed(pGName, pB($List(tItem, 1)), $List(tItem, 2), tVal, .tFound)
-			Return:tFound&&($Extract(tVal)=$Char(1)) ..TKey(tVal)
-		}
-		Quit:'tFound "z"
-		// a typed plan reads an unmarked value by its bytes, as CY_SORT_ID does; a stored '' (Props.Get's "") is ''
-		If $Get(pQ("typed")) {
-			Set:tVal="" tVal = $Char(0)
-			// TypedCmp.SortKey(tVal, "v") in one call (tests/unit/test_266_native_guard.py holds the two to one rule)
-			Quit $Select(tVal = "": "z", $Extract(tVal) = "[": ##class(Graph.KG.Cypher.TypedCmp).SortKey(tVal, "v"), ($ListBuild(tVal) = $ListBuild(tVal _ "")) && ($IsValidNum(tVal) || (tVal = "NaN")): "l" _ tVal, 1: ##class(Graph.KG.Cypher.SortKey).Key(tVal, "x"))
-		}
+	Quit:(tFound && ('($ListBuild(tVal) = $ListBuild(tVal _ "")) || ((tVal '= "") && '($Char(0, 1)_"[{-+. 0123456789tfniN"[$Extract(tVal))))) ##class(Graph.KG.Cypher.SortKey).Key(tVal, "x")
+	If tFound && ($Case($Extract(tVal), "": 1, "[": 1, "{": 1, $Char(1): 1, $Char(0): (tVal = $Char(0)), "t": (tVal = "true"), "f": (tVal = "false"), "n": (tVal = "nan"), "i": (tVal = "inf"), "-": (((tVal = "-inf") || (($Find("0123456789", $Extract(tVal, 2)) > 1) && ($Find(tVal, ".") + $Find(tVal, "e")))) && ($ListBuild(tVal) = $ListBuild(tVal _ ""))), : (($Find("0123456789", $Extract(tVal)) > 1) && ($Find(tVal, ".") + $Find(tVal, "e")) && ($ListBuild(tVal) = $ListBuild(tVal _ ""))))) {
+		Set tVal = ..Typed(pGName, pB($List(tItem, 1)), $List(tItem, 2), tVal, .tFound)
+		Return:tFound&&($Extract(tVal)=$Char(1)) ..TKey(tVal)
+	}
+	Quit:'tFound "z"
+	// a typed plan reads an unmarked value by its bytes, as CY_SORT_ID does; a stored '' (Props.Get's "") is ''
+	If $Get(pQ("typed")) {
+		Set:tVal="" tVal = $Char(0)
+		// TypedCmp.SortKey(tVal, "v") in one call (tests/unit/test_266_native_guard.py holds the two to one rule)
+		Quit $Select(tVal = "": "z", $Extract(tVal) = "[": ##class(Graph.KG.Cypher.TypedCmp).SortKey(tVal, "v"), ($ListBuild(tVal) = $ListBuild(tVal _ "")) && ($IsValidNum(tVal) || (tVal = "NaN")): "l" _ tVal, 1: ##class(Graph.KG.Cypher.SortKey).Key(tVal, "x"))
 	}
 	Quit ##class(Graph.KG.Cypher.SortKey).Key(tVal, "x")
 }

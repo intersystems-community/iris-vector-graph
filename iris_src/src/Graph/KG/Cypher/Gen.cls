@@ -583,7 +583,7 @@ ClassMethod Emission(ByRef pQ, pW As %String, pT As %Integer, ByRef pL) [ Privat
 		Do ..Add(.pL, pT + 1, "If (($Length(kv) < 250) || (((2 * $Length(kv)) - $Length($ZStrip(kv, ""*C""))) < 480)) {")
 		Do ..Add(.pL, pT + 2, "Set g = $Get(^||IVG.CypherRun(""grpv"", kv))")
 		// a new group as GroupOf makes one (Exec.NewGroup: on a typed plan, the group of equal values met before)
-		Do ..Add(.pL, pT + 2, "If g = """" { Set g = ..NewGroup(.pQ, kv), ^||IVG.CypherRun(""grpv"", kv) = g }")
+		Do ..Add(.pL, pT + 2, "If g = """" { If $Get(pQ(""typed"")) && '(($ListLength(kv) = 1) && $ListData(kv, 1) && (($List(kv, 1) '= """") && ($ListBuild($List(kv, 1)) = $ListBuild($List(kv, 1) _ """")) && '($Char(1)_""0123456789-+. P[{""[$Extract($List(kv, 1))) && ($List(kv, 1) '= ""true"") && ($List(kv, 1) '= ""false"") && ($List(kv, 1) '= ""NaN""))) { Set g = ..NewGroup(.pQ, kv) } Else { Set g = $Increment(^||IVG.CypherRun(""g"")), ^||IVG.CypherRun(""g"", g) = $Char(1)_kv } Set ^||IVG.CypherRun(""grpv"", kv) = g }")
 		Do ..Add(.pL, pT + 1, "} Else {")
 		Do ..Add(.pL, pT + 2, "Set g = ..GroupOf(.pQ, pGName, .pB)")
 		Do ..Add(.pL, pT + 1, "}")

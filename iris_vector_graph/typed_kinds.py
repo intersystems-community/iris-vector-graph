@@ -160,6 +160,12 @@ TEXT_OS = '($ListBuild({v}) = $ListBuild({v} _ ""))'
 #: The `$ListBuild` type of `{v}`: 1 for text (TEXT_OS), else a number's type byte (4 and 5 an integer, 6 and 7 a
 #: decimal, 8 and 9 a $DOUBLE), which a number's one-byte header always holds. TypedCmp.LBType is this text.
 LB_TYPE_OS = '$Select($ListBuild({v}) = $ListBuild({v} _ ""): 1, 1: $ASCII($ListBuild({v}), 2))'
+#: Whether `{v}` is plain text: a string other than '' whose typed key is "l" and its text, so that no other value
+#: equals it but its marked-S twin (it starts with none of $Char(1), a digit, - + . space, P, [ or { and is none of
+#: 'true', 'false', 'NaN'). Graph.KG.Cypher.Exec's Plain is this rule over a key list; GroupOf and Gen inline it for a
+#: key list of one (tests/unit/test_266_group_fast_path.py).
+PLAIN_TEXT_OS = ('(({v} \'= "") && ' + TEXT_OS + ' && \'($Char(1)_"0123456789-+. P[{{"[$Extract({v}))'
+                 ' && ({v} \'= "true") && ({v} \'= "false") && ({v} \'= "NaN"))')
 
 
 def node_float_guard_os(var: str) -> str:
