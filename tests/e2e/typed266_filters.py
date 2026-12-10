@@ -17,7 +17,10 @@ expected answer comes from tests/fixtures/cypher_compare.py (the TCK's rules) ov
 * ``order``: ``ORDER BY x.p``, ``ORDER BY x.p DESC`` and ``ORDER BY`` a ``WITH`` column;
 * ``distinct``: ``RETURN DISTINCT x.p`` and ``WITH DISTINCT x.p``;
 * ``group``: ``RETURN x.p, count(*)`` and the same grouped by a ``WITH``: one row per openCypher value, each counting
-  the entities that hold it (1 and 1.0 one group, 'true' and true two).
+  the entities that hold it (1 and 1.0 one group, 'true' and true two);
+* ``value``: a comparison as a returned value (spec 266 census item 22), ``RETURN x.p <op> <probe> AS v`` with a
+  literal or a ``$param``, the same through a ``WITH`` and inside a map (``{k: x.p <op> <probe>}``), for ``=``, ``<>``
+  and ``IN``: one row per entity, its value openCypher's true, false or null.
 
 Each node cell runs on two surfaces: ``sql`` (the engine with ``native_cypher=False``) and ``native`` (the native
 executor; the statement matches the run's own label, ``native_label``, in place of the id prefix, so the planner takes
@@ -39,6 +42,9 @@ LABEL = "T266F"
 REL = "T266FR"
 GRAPHS = (None, "g266f")
 OPS = ("=", "<>", "<", "<=", ">", ">=")
+#: a comparison as a returned value: the forms and their operators (IN against a one-element list)
+VALUE_FORMS = ("value_return", "value_return_param", "value_with", "value_map")
+VALUE_OPS = ("=", "<>", "IN")
 _NAN = float("nan")
 
 #: (id, Cypher literal, the value a $param sends): one of each kind, the strings that spell another kind, and null
@@ -81,8 +87,8 @@ class Cell:
     store: str  # "node" | "edge"
     graph: Optional[str]
     form: str  # cmp_literal, cmp_param, cmp_with, in_literal, in_param, map_literal, map_param, order_asc, ...
-    op: str = ""  # cmp forms
-    probe: str = ""  # cmp, in and map forms
+    op: str = ""  # cmp and value forms
+    probe: str = ""  # cmp, in, map and value forms
     surface: str = "sql"  # "sql" | "native"
 
     @property
@@ -108,6 +114,7 @@ def cells() -> List[Cell]:
                 out += [Cell(store, g, form, "", p[0]) for p in PROBES]
             out += [Cell(store, g, f) for f in ("order_asc", "order_desc", "order_with", "distinct", "distinct_with",
                                                      "group", "group_with")]
+            out += [Cell(store, g, f, op, p[0]) for f in VALUE_FORMS for op in VALUE_OPS for p in PROBES]
     out += [Cell(c.store, c.graph, c.form, c.op, c.probe, "native") for c in list(out) if c.store == "node"]
     return out
 
@@ -153,6 +160,17 @@ def statement(cell: Cell, tag: str) -> Tuple[str, Dict[str, Any]]:
         m, _x = _match(cell, " {p: " + ("$v" if f == "map_param" else lit) + "}", tag)
         return use + f"{m} RETURN {_id(cell)}", params
     m, x = _match(cell, tag=tag)
+    if f.startswith("value_"):
+        probe = lit
+        if f == "value_return_param":
+            params["v"] = [value] if cell.op == "IN" else value
+            probe = "$v"
+        cmp = f"{x}.p IN {probe if probe == '$v' else '[' + probe + ']'}" if cell.op == "IN" else f"{x}.p {cell.op} {probe}"
+        if f == "value_with":
+            return use + f"{m} WITH {_id(cell)} AS i, {cmp} AS v RETURN i, v", params
+        if f == "value_map":
+            return use + f"{m} RETURN {_id(cell)} AS i, {{k: {cmp}}} AS v", params
+        return use + f"{m} RETURN {_id(cell)} AS i, {cmp} AS v", params
     kw = "WHERE" if cell.surface == "native" else "AND"
     if f == "cmp_literal":
         return use + f"{m} {kw} {x}.p {cell.op} {lit} RETURN {_id(cell)}", params
@@ -198,6 +216,14 @@ def _selects(cell: Cell, value: Any) -> bool:
     return cc.equals(value, probe) is True  # an inline map is an equality (TCK Match1 [4], Match2 [5])
 
 
+def expected_values(cell: Cell, written: Dict[str, Any]) -> Dict[str, Optional[bool]]:
+    """``{entity id: openCypher's true, false or null}`` of a value cell's comparison over ``written``."""
+    probe = PROBE_BY_ID[cell.probe][2]
+    if cell.op == "IN":
+        return {eid: cc.in_list(v, [probe]) for eid, v in written.items()}
+    return {eid: cc.compare(cell.op, v, probe) for eid, v in written.items()}
+
+
 def expected_ids(cell: Cell, written: Dict[str, Any]) -> set:
     """The ids a filter cell returns, from ``{entity id: value written}`` (null: no ``p``)."""
     return {eid for eid, v in written.items() if _selects(cell, v)}
@@ -214,6 +240,24 @@ def oracle(case_id: str) -> Oracle:
 def judge(cell: Cell, rows: List[list], written: Dict[str, Any], case_of: Dict[str, str]) -> None:
     """Raise WrongRows unless `rows` are openCypher's for `cell` over `written` (``case_of``: entity id -> case)."""
     f = cell.form
+    if f.startswith("value_"):
+        want = expected_values(cell, written)
+        ids = [r[0] for r in rows]
+        if sorted(ids) != sorted(want):
+            extra = sorted(case_of.get(i, i) for i in set(ids) - set(want))
+            lost = sorted(case_of[i] for i in set(want) - set(ids))
+            raise WrongRows(f"{cell.id}: rows for {extra} too, none for {lost}"
+                            + (" (rows repeat)" if len(ids) != len(set(ids)) else ""))
+        wrong = []
+        for i, v in rows:
+            if f == "value_map":
+                v = v.get("k", "no key k") if isinstance(v, dict) and set(v) == {"k"} else ("not {k: ...}", v)
+            w = want[i]
+            if not ((w is None and v is None) or (type(v) is bool and v == w)):
+                wrong.append((case_of[i], v, w))
+        if wrong:
+            raise WrongRows(f"{cell.id}: (case, got, openCypher's) {sorted(wrong, key=str)!r:.220}")
+        return
     if f.startswith("order_"):
         got = [r[0] for r in rows]
         keys = [cc.order_key(written[i]) for i in got if i in written]

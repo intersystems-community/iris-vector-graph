@@ -84,3 +84,56 @@ def test_the_native_planner_takes_exactly_the_native_planned_cells():
         if planned != c.native_planned:
             wrong.append((c.id, planned))
     assert not wrong, wrong[:10]
+
+
+# ---------------------------------------------------------------------- a comparison as a returned value (census 22)
+
+@pytest.mark.parametrize("form,op,probe,want", [
+    ("value_return", "=", "int_1", {"i": True, "f": True, "s1": False, "t": False, "st": False, "f95": False,
+                                     "nan": False, "l": False, "sl": False, "none": None}),
+    ("value_return_param", "=", "str_true", {"i": False, "f": False, "s1": False, "t": False, "st": True,
+                                             "f95": False, "nan": False, "l": False, "sl": False, "none": None}),
+    ("value_with", "<>", "bool_true", {"i": True, "f": True, "s1": True, "t": False, "st": True, "f95": True,
+                                       "nan": True, "l": True, "sl": True, "none": None}),
+    ("value_map", "IN", "list_12", {"i": False, "f": False, "s1": False, "t": False, "st": False, "f95": False,
+                                    "nan": False, "l": True, "sl": False, "none": None}),
+    ("value_return", "=", "null", {k: None for k in WRITTEN}),
+    ("value_return", "IN", "null", {k: None for k in WRITTEN}),
+])
+def test_a_returned_comparison_is_judged_by_its_value_per_entity(form, op, probe, want):
+    cell = fm.Cell("node", None, form, op, probe)
+    assert fm.expected_values(cell, WRITTEN) == want
+    wrap = (lambda b: {"k": b}) if form == "value_map" else (lambda b: b)
+    rows = [[i, wrap(b)] for i, b in want.items()]
+    fm.judge(cell, rows, WRITTEN, CASE_OF)
+    flip = next(i for i, b in want.items() if b is not None) if any(b is not None for b in want.values()) else None
+    if flip is not None:  # the other boolean for one entity
+        with pytest.raises(fm.WrongRows):
+            fm.judge(cell, [[i, wrap(not b if i == flip else b)] for i, b in want.items()], WRITTEN, CASE_OF)
+        with pytest.raises(fm.WrongRows):  # 1 or 0 for a boolean
+            fm.judge(cell, [[i, wrap(int(b) if i == flip else b)] for i, b in want.items()], WRITTEN, CASE_OF)
+    with pytest.raises(fm.WrongRows):  # an entity left out
+        fm.judge(cell, rows[1:], WRITTEN, CASE_OF)
+    with pytest.raises(fm.WrongRows):  # an entity twice
+        fm.judge(cell, rows + rows[:1], WRITTEN, CASE_OF)
+
+
+def test_the_returned_comparison_cells_cover_every_op_probe_store_and_graph():
+    value = [c for c in fm.cells() if c.form.startswith("value_")]
+    assert len(value) == 4 * 3 * len(fm.PROBES) * 2 * len(fm.GRAPHS) * 3 // 2  # node cells also run natively
+    assert {c.op for c in value} == {"=", "<>", "IN"}
+    assert not any(c.native_planned for c in value)
+
+
+@pytest.mark.parametrize("form,op,probe,shape", [
+    ("value_return", "=", "str_true", "RETURN n.node_id AS i, n.p = 'true' AS v"),
+    ("value_return", "IN", "int_1", "RETURN n.node_id AS i, n.p IN [1] AS v"),
+    ("value_return_param", "<>", "bool_true", "RETURN n.node_id AS i, n.p <> $v AS v"),
+    ("value_with", "=", "null", "WITH n.node_id AS i, n.p = null AS v RETURN i, v"),
+    ("value_map", "<>", "str_a", "RETURN n.node_id AS i, {k: n.p <> 'a'} AS v"),
+])
+def test_a_returned_comparison_statement(form, op, probe, shape):
+    q, params = fm.statement(fm.Cell("node", None, form, op, probe), "t266x")
+    assert q.endswith(shape), q
+    if form == "value_return_param":
+        assert params["v"] is True
