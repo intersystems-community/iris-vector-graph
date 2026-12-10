@@ -275,12 +275,13 @@ coalesce(n.c, 0) + 1`, `CASE`, `size(n.id)`), or the merged relationship's own p
 ### A float computed as minus zero is stored as `0.0`
 
 - **Symptom:** `MATCH ()-[r]->() SET r.f = -r.f` over `r.f = 0.0` stores `0.0`, not `-0.0`, and so does any
-  arithmetic IVG computes in SQL whose result is minus zero (`SET n.f = n.f * -1`). openCypher answers `-0.0`. A
-  `-0.0` written as a parameter or through the Python API (`SET r.f = $v`, `create_edge(qualifiers={"f": -0.0})`) is
-  stored and reads back as `-0.0`.
+  arithmetic IVG computes in SQL whose result is minus zero (`SET n.f = n.f * -1`), and `RETURN -n.f` over a stored
+  `0.0` answers `0.0`. openCypher answers `-0.0`. A node property holds no minus zero at all: `SET n.f = $v` with
+  `v = -0.0` reads back as `0.0`. On a relationship, a `-0.0` written as a parameter or through the Python API
+  (`SET r.f = $v`, `create_edge(qualifiers={"f": -0.0})`) is stored and reads back as `-0.0`.
 - **Cause:** IRIS arithmetic has no negative zero: `$DOUBLE(-1) * 0` is `0`.
 - **Versions:** all. Before 4.9.0 `RETURN r.f` also read a stored `-0.0` as `0.0`.
-- **Workaround:** compute the value in your application and write it as a parameter.
+- **Workaround:** for a relationship, compute the value in your application and write it as a parameter.
 - **Check:** read the value in Python: `math.copysign(1.0, engine.execute_cypher("MATCH ()-[r]->() RETURN r.f")["rows"][0][0])`
   is `-1.0` only for a minus zero.
 

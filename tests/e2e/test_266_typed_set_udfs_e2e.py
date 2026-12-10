@@ -71,7 +71,13 @@ def test_tarith_is_the_twins(cur, a, op, b):
     assert same_typed(one(cur, "Graph_KG.CY_TARITH_X(?, ?, ?)", T(a), op, T(b)), want)
 
 
-@pytest.mark.parametrize("a", [7, 1.5, 0.0])
+# IRIS arithmetic has no negative zero ($DOUBLE(-1) * 0 is 0): -0.0 answers 0.0 here, and `RETURN -n.p` over a stored
+# 0.0 answers 0.0 on 4.8.0 as well (measured 2026-12-10); openCypher answers -0.0
+_MINUS_ZERO = pytest.mark.xfail(strict=True, reason="next release: KNOWN_ISSUES 'A float computed as minus zero is "
+                                "stored as 0.0'")
+
+
+@pytest.mark.parametrize("a", [7, 1.5, pytest.param(0.0, marks=_MINUS_ZERO)])
 def test_unary_minus_is_the_twins(cur, a):
     assert same_typed(one(cur, "Graph_KG.CY_TARITH_X(?, 'neg', NULL)", T(a)), ts.tarith(T(a), "neg", None))
 
@@ -94,11 +100,14 @@ def test_pval_and_pletter_are_the_twins(cur, value):
     elif isinstance(want, str) and want[:1] in "[{":
         assert json.loads(got) == json.loads(want)
     else:
-        assert got == want
+        # FR-004: the empty string is stored as IRIS's SQL empty string, $Char(0), as is a one-character NUL (the marker
+        # tells them apart), and the driver hands $Char(0) back as ''
+        assert got == ("" if want == "\x00" else want)
     assert (one(cur, "Graph_KG.CY_PLETTER_X(?)", t) or "") == ts.pletter(t)
 
 
-@pytest.mark.parametrize("value", VALUES, ids=repr)
+@pytest.mark.parametrize("value", [pytest.param(v, marks=_MINUS_ZERO) if isinstance(v, float) and v == 0 and
+                                   math.copysign(1.0, v) < 0 else v for v in VALUES], ids=repr)
 def test_qset_and_qwrites_are_the_twins(cur, value):
     t = T(value)
     got = json.loads(one(cur, "Graph_KG.CY_QSET_X(?, 'p', ?)", '{"a":1,"p":"old","z":2}', t))
