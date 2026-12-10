@@ -13,7 +13,7 @@ answers false where openCypher answers null, in a map and as a bare column alike
 23). Those shapes check the nodes with a p as every other shape does, and the node without one as a known gap that
 fails this file when it closes (`UNTYPED_NULL_GAP`).
 
-    IVG_NS_IVG470TMB=IVG470MB pytest tests/e2e/test_266_map_boolean_e2e.py
+    IVG_NS_IVG470TUS=IVG470U3 pytest tests/e2e/test_266_map_boolean_e2e.py
 """
 
 from __future__ import annotations
@@ -25,9 +25,9 @@ import pytest
 
 from tests.e2e import ns262, scratch_vars
 
-pytestmark = [pytest.mark.e2e, ns262.requires_container, scratch_vars.requires("IVG_NS_IVG470TMB")]
+pytestmark = [pytest.mark.e2e, ns262.requires_container, scratch_vars.requires("IVG_NS_IVG470TUS")]
 
-NS = os.environ.get("IVG_NS_IVG470TMB", "")
+NS = os.environ.get("IVG_NS_IVG470TUS", "")
 LABEL = "T266MB"
 #: node -> its p (None: no p)
 NODES = {"one": 1, "two": 2, "none": None}

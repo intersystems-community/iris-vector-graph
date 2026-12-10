@@ -228,8 +228,8 @@ GROUPS: Dict[str, Group] = {
     "fp266": Group("IVG_NS_IVG470TFP", "266FP", "name"),
     "mx266": Group("IVG_NS_IVG470TMX", "266MX", "graph_kg"),
     "fm266": Group("IVG_NS_IVG470TFM", "266FM", "graph_kg"),
-    # 4.9.0 spec 266 US1/US2 readers (test_266_us1_*, test_266_us2_* readers, direction symmetry): typed values and
-    # markers of their own, in both graphs.
+    # 4.9.0 spec 266 US1/US2 readers (test_266_us1_*, test_266_us2_* readers, direction symmetry, map booleans): typed
+    # values and markers of their own, in both graphs.
     "us266": Group("IVG_NS_IVG470TUS", "266US", "graph_kg"),
     # spec 266 US2: what each relationship writer stores, US2's scenarios and the row granularity of a marker
     "us2266": Group("IVG_NS_IVG470U2", "266U2", "graph_kg"),
