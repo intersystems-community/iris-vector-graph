@@ -393,7 +393,8 @@ def _cypher(w, query, params=None):
 @GRAPHS
 def test_n16_cypher_create(w, graph):
     a = P + "a"
-    _cypher(w, "CREATE (n:V266W {id: $id}) SET n += $props", {"id": a, "props": STRINGS})
+    use = f"USE GRAPH '{graph}' " if graph else ""
+    _cypher(w, use + "CREATE (n:V266W {id: $id}) SET n += $props", {"id": a, "props": STRINGS})
     assert stored(w, a, STRINGS, graph) == expected(STRINGS)
 
 
