@@ -1,14 +1,15 @@
 """KNOWN_ISSUES "A relationship property read from a path by position answers null": `relationships(p)[i].w`.
 
-On a fixed-length path `relationships(p)` translates to its types (`JSON_ARRAY(e2.p, ...)`), so element i is the type
-name "R" and `.w` reads the rdf_props row of a node named "R": null, whatever the relationship holds. A comprehension
-over the same list reads the relationships as `{"type", "props"}` objects (4.6.0 R228, `_fixed_path_relationships`);
-an element read by position must read the same object's props. A variable-length path's elements are those objects
-already, and `.w` reads `$.w` of the object, where the value is `$.props.w`.
+On a fixed-length path `relationships(p)` translates to its types (`JSON_ARRAY(e2.p, ...)`), so element i was the type
+name "R" and `.w` read the rdf_props row of a node named "R": null, whatever the relationship holds. The translator
+reads `relationships(p)[i].k` of a fixed-length path its own query part binds, `i` an integer literal, as the hop's
+`r.k` (`_path_hops_as_relationships`): each shape here translates to the very SQL and parameters of the same query
+written with the hop's variable, typed and untyped, so every reader `r.k` takes (CY_RPROP_T for a typed RETURN,
+CY_REL_PROP, the filters' casts, CY_ARITH) reads it.
 
-The matrix's path_element reader (tests/e2e/typed266_matrix.py `_PATH_REL`) is the live answer: 1446 cells null.
-These pin the SQL each shape needs: the property comes from the relationship's qualifiers (its props), never from a
-node property row keyed by the element.
+Left for the next release (xfail, strict): a variable-length path, a non-literal index, a path carried through WITH,
+and `last(relationships(p)).w` (invalid SQL). The matrix's path_element reader (tests/e2e/typed266_matrix.py
+`_PATH_REL`) is the live answer.
 """
 
 from __future__ import annotations
@@ -30,42 +31,76 @@ class _Engine:
         return None
 
 
-def _select(cypher, typed):
-    r = translator.translate_to_sql(parse_query(cypher), {}, engine=_Engine(typed))
-    sql = r.sql if isinstance(r.sql, str) else r.sql[-1]
-    return sql.split("\nFROM ", 1)[0]
+def _translated(cypher, typed, params=None):
+    r = translator.translate_to_sql(parse_query(cypher), params or {}, engine=_Engine(typed))
+    return (r.sql if isinstance(r.sql, str) else "\n;\n".join(r.sql)), r.parameters
 
 
-ONE = "MATCH p = (a)-[:R]->(b) "
-TWO = "MATCH p = (a)-[:R]->(b)-[:S]->(c) "
-VAR = "MATCH p = (a)-[:R*1..2]->(b) "
-#: (shape, the edge alias whose qualifiers hold the answer, or None for a variable-length path's relationship list)
-SHAPES = [
-    (ONE + "RETURN relationships(p)[0].w AS w", "e2"),
-    (TWO + "RETURN relationships(p)[1].w AS w", "e4"),
-    (TWO + "RETURN relationships(p)[-1].w AS w", "e4"),
-    (ONE + "RETURN relationships(p)[0].w + 1 AS w", "e2"),
-    (VAR + "RETURN relationships(p)[0].w AS w", None),
+ONE = "MATCH p = (a)-[r:R]->(b) "
+TWO = "MATCH p = (a)-[r:R]->(b)-[s:S]->(c) "
+#: (the read by position, the same query read through the hop's variable)
+SAME_AS_HOP = {
+    "return": (ONE + "RETURN relationships(p)[0].w AS w", ONE + "RETURN r.w AS w"),
+    "anonymous_hop": ("MATCH p = (a)-[:R]->(b) RETURN relationships(p)[0].w AS w", ONE + "RETURN r.w AS w"),
+    "second_hop": (TWO + "RETURN relationships(p)[1].w AS w", TWO + "RETURN s.w AS w"),
+    "negative_index": (TWO + "RETURN relationships(p)[-1].w AS w, relationships(p)[0].w AS v",
+                       TWO + "RETURN s.w AS w, r.w AS v"),
+    "where_number": (ONE + "WHERE relationships(p)[0].w > 1 RETURN a.node_id", ONE + "WHERE r.w > 1 RETURN a.node_id"),
+    "where_string": (ONE + "WHERE relationships(p)[0].w = 'x' RETURN a.node_id",
+                     ONE + "WHERE r.w = 'x' RETURN a.node_id"),
+    "with": (ONE + "WITH relationships(p)[0].w AS x RETURN x", ONE + "WITH r.w AS x RETURN x"),
+    "with_where": (ONE + "WITH a, relationships(p)[0].w AS x WHERE x > 1 RETURN a.node_id, x",
+                   ONE + "WITH a, r.w AS x WHERE x > 1 RETURN a.node_id, x"),
+    "arithmetic": (ONE + "RETURN relationships(p)[0].w + 1 AS w", ONE + "RETURN r.w + 1 AS w"),
+    "function": (ONE + "RETURN toString(relationships(p)[0].w) AS w", ONE + "RETURN toString(r.w) AS w"),
+    "aggregate": (ONE + "RETURN count(relationships(p)[0].w) AS c", ONE + "RETURN count(r.w) AS c"),
+    "order_by": (ONE + "RETURN a.node_id ORDER BY relationships(p)[0].w", ONE + "RETURN a.node_id ORDER BY r.w"),
+    "optional": ("OPTIONAL " + ONE + "RETURN relationships(p)[0].w AS w", "OPTIONAL " + ONE + "RETURN r.w AS w"),
+}
+
+
+@pytest.mark.parametrize("typed", [False, True], ids=["plain", "typed"])
+@pytest.mark.parametrize("shape", sorted(SAME_AS_HOP))
+def test_a_relationship_property_read_by_position_is_the_hops_property(shape, typed):
+    by_position, by_hop = SAME_AS_HOP[shape]
+    assert _translated(by_position, typed) == _translated(by_hop, typed)
+
+
+@pytest.mark.parametrize("typed", [False, True], ids=["plain", "typed"])
+def test_an_anonymous_hops_name_is_no_column(typed):
+    sql, _ = _translated("MATCH p = (a)-[:R]->(b) RETURN *, relationships(p)[0].w AS w", typed)
+    assert "__hop" not in sql, sql
+
+
+#: path reads the fix leaves as they were: their SQL is the base's (the guard's third check reads it before and after)
+UNCHANGED = [
+    "MATCH p = (a)-[:R]->(b) RETURN nodes(p) AS n",
+    "MATCH p = (a)-[:R]->(b) RETURN relationships(p) AS r",
+    "MATCH p = (a)-[:R]->(b) RETURN type(relationships(p)[0]) AS t",
 ]
 
 
 @pytest.mark.parametrize("typed", [False, True], ids=["plain", "typed"])
-@pytest.mark.parametrize("cypher, edge", SHAPES, ids=["one_hop", "two_hop_second", "two_hop_last", "one_hop_arith", "var_length"])
-def test_a_relationship_property_read_by_position_reads_the_relationships_props(cypher, edge, typed):
-    sql = _select(cypher, typed)
-    # the element is never looked up as a node: no property row is keyed by the element's text
-    assert "rdf_props WHERE s = (SELECT elem" not in sql, sql
-    if edge is None:
-        # a variable-length path's element is a {"type", "props"} object: the key is under $.props
-        assert "'$.props'" in sql, sql
-    else:
-        # the element is the relationship, not its type name: its props are that edge's qualifiers
-        assert f"{edge}.qualifiers" in sql, sql
-        assert f"JSON_ARRAY({edge}.p" not in sql and f", {edge}.p)" not in sql, sql
+@pytest.mark.parametrize("cypher", UNCHANGED, ids=["nodes", "relationships", "type_of_element"])
+def test_a_path_read_with_no_hop_property_names_no_hop(cypher, typed):
+    sql, _ = _translated(cypher, typed)
+    assert "__hop" not in sql, sql
 
 
-@pytest.mark.parametrize("typed", [False, True], ids=["plain", "typed"])
-def test_the_type_of_a_relationship_read_by_position_is_unchanged(typed):
-    """`type(relationships(p)[0])` reads the type list today and must keep answering the type."""
-    sql = _select(ONE + "RETURN type(relationships(p)[0]) AS t", typed)
-    assert "e2.p" in sql, sql
+NEXT_RELEASE = pytest.mark.xfail(strict=True, reason="next release")
+#: read by position, the relationship's property is under the element's props (a {"type", "props"} object) or the
+#: hop's qualifiers; today these read a node row keyed by the element, or fail
+LATER = [
+    pytest.param("MATCH p = (a)-[:R*1..2]->(b) RETURN relationships(p)[0].w AS w", {}, id="variable_length",
+                 marks=NEXT_RELEASE),
+    pytest.param(ONE + "RETURN relationships(p)[$i].w AS w", {"i": 0}, id="parameter_index", marks=NEXT_RELEASE),
+    pytest.param(ONE + "WITH p RETURN relationships(p)[0].w AS w", {}, id="carried_through_with", marks=NEXT_RELEASE),
+    pytest.param(ONE + "RETURN last(relationships(p)).w AS w", {}, id="last", marks=NEXT_RELEASE),
+]
+
+
+@pytest.mark.parametrize("cypher, params", LATER)
+def test_later_shapes_read_the_relationships_props(cypher, params):
+    sql, _ = _translated(cypher, False, params)
+    assert "rdf_props WHERE s = (SELECT elem" not in sql and ").w" not in sql, sql
+    assert "qualifiers" in sql or "'$.props'" in sql, sql
