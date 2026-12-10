@@ -185,6 +185,11 @@ has the steps and every change below with what to do about it.
   `= true` matched a list holding `1`, `= 'true'` one holding `true`, and a list or map element never matched. Each
   compares the element's JSON (`CY_LIST_ELEM` through `CY_JCMP`), as a `WITH`-held list's element already did, on a
   typed namespace and on one 4.8.0 built alike (spec 266 census item 16).
+- **A map value holding a boolean expression is `true` or `false`, not `1` or `0`.** `RETURN {k: n.p = 1}` answered
+  `{k: 1}` and `{k: 0}`. A comparison, `IN`, `IS NULL`, `NOT`, `AND`, a label test, a boolean `CASE` and a
+  `WITH`-held boolean in a map literal, a nested map or a map projection (`n {k: n.p = 1}`) now answer JSON's `true`,
+  `false` or `null`, as a list literal already did. This applies to untyped namespaces too; 4.8.0 answered `1` and
+  `0` there as well. A literal (`{k: true}`) and a parameter (`{k: $b}`) already answered `true` (spec 266 SC-002).
 - **ORDER BY on a grouped hop sorts a stored empty string first among the strings in both plans.** In the native
   executor's interpreted plan, `MATCH (a)-[:R]->(m) RETURN m.p AS p, count(*) AS c ORDER BY p` sorted a stored `''`
   with the nulls; it now sorts it first among the strings, as the compiled plan did (spec 266 US3, FR-017's named
