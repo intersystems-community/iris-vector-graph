@@ -112,13 +112,24 @@ def _cmp(native, a, ta, b, tb, op):
     return None if got in ("", None) else got
 
 
+def _want(left_id, lf, left, right_id, rf, right):
+    """openCypher's answer, but for two unmarked stored texts one of which is 'P1D': no marker tells a stored duration
+    from a string that spells one, so they compare as 4.8.0 read them (Graph_KG.CY_CMP's sort-key ranks): 'P1D' is the
+    duration, equal only to the same duration and ordered against nothing. Tom's no-regression rule against 4.8.0, and
+    the R308 test that holds stored temporals to openCypher (test_460_r308_crosstype_e2e)."""
+    if lf == rf == "bytes" and "str_p1d" in (left_id, right_id):
+        eq = left_id == right_id
+        return {"=": eq, "<>": not eq, "<": None, "<=": None, ">": None, ">=": None}
+    return {op: cc.compare(op, left, right) for op in OPS}
+
+
 @pytest.mark.parametrize("left_id, left", VALUES, ids=[v[0] for v in VALUES])
 def test_every_kind_pair_answers_as_opencypher(native, left_id, left):
     wrong = []
     for right_id, right in VALUES:
-        want = {op: cc.compare(op, left, right) for op in OPS}
         for lf, lt, ltag in forms(left):
             for rf, rt, rtag in forms(right):
+                want = _want(left_id, lf, left, right_id, rf, right)
                 c = _cmp(native, lt, ltag, rt, rtag, "c")
                 got = {op: _from_c(c, op) for op in OPS} if c else None
                 if got != want:
@@ -147,6 +158,33 @@ def test_each_operator_answers_as_its_c_form(native, op):
 ])
 def test_a_duration_compares_with_a_durations_text_only(native, text, tag, want):
     assert _cmp(native, text, tag, "P1D", "s", "c") == want
+
+
+@pytest.mark.parametrize("a, b, want", [
+    ("P1D", "P2D", "?F"),  # two stored durations: unequal, and durations do not order
+    ("P1D", "P1D", "?T"),
+    ("P1D", "PT24H", "?F"),  # equal as months, days and seconds only
+    ("2019-12-31", "2020-01-01", "<F"),  # two stored dates: by date
+    ("2020-01-02T03:04:05+01:00", "2020-01-02T02:04:05Z", "=T"),  # two datetimes: the same instant
+    ("2020-01-02T03:04:05Z", "2019-12-31", "?F"),  # a datetime and a date: different types
+    ("abc", "P1D", "?F"),  # a string and a duration
+    ("abc", "2019-12-31", "?F"),
+    ("abc", "abd", "<F"),  # two strings that spell no temporal value: as strings
+])
+def test_two_unmarked_stored_texts_compare_as_4_8_0_read_them(native, a, b, want):
+    """R6: a stored temporal value is its unmarked ISO text, which is also how a string spelling one is stored, so two
+    stored values compare by Graph_KG.CY_SORT_KEY's ranks, as 4.8.0's CY_CMP did (test_460_r308_crosstype_e2e)."""
+    for ta, tb in (("v", "v"), ("w", "v"), ("v", "w")):
+        assert _cmp(native, a, ta, b, tb, "c") == want, (a, ta, b, tb)
+
+
+@pytest.mark.parametrize("a, ta, b, tb, want", [
+    ("P1D", "v", '"P1D"', "j", "=T"),  # a parameter's string: as strings, as before
+    ("P1D", "v", "P1D", "S", "=T"),  # a stored string marked S: as strings
+    ("2019-12-31", "v", '"2020-01-01"', "j", "<F"),
+])
+def test_a_stored_text_against_a_string_compares_as_strings(native, a, ta, b, tb, want):
+    assert _cmp(native, a, ta, b, tb, "c") == want
 
 
 #: the forms a sort key reads: marked text (a row reader's, the executor's), a row's stored text with its marker

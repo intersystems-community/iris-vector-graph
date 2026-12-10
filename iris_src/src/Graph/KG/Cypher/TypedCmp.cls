@@ -15,7 +15,9 @@
 /// of a list or map is unequal. A duration is unmarked duration text (Graph_KG.CY_SORT_KEY's "k" key) under tag "s" (a
 /// temporal value is its ISO text in SQL): against it, unmarked duration text equals it when months, days and
 /// nanoseconds agree, any other string (a string marked S or JSON included, whatever it spells) is unequal, and nothing
-/// orders. Strings with no duration under "s" on either side compare as strings.
+/// orders. Strings with no duration under "s" on either side compare as strings. Two unmarked stored texts (tags "v",
+/// "w"), one spelling a temporal value, compare as Graph_KG.CY_CMP compares them: by their sort keys, unequal and
+/// unordered across temporal types, a duration equal by its fields and ordered against nothing.
 /// A new class, so a 4.8.0 redeploy leaves it in place (FR-026).
 Class Graph.KG.Cypher.TypedCmp Extends %RegisteredObject [ Final ]
 {
@@ -44,9 +46,23 @@ ClassMethod Cmp(pA As %String, pTA As %String, pB As %String, pTB As %String, pO
 		} ElseIf ka = "string" {
 			// a duration (unmarked duration text under tag "s", a temporal value's ISO text): equal to unmarked duration
 			// text with the same fields, unequal to any other string (marked S or JSON included), unordered
-			Set dx = ('sa) && ($Extract(##class(Graph.KG.Cypher.SortKey).Key(x, "x")) = "k")
-			Set dy = ('sb) && ($Extract(##class(Graph.KG.Cypher.SortKey).Key(y, "x")) = "k")
-			If (dx && (pTA = "s")) || (dy && (pTB = "s")) {
+			Set kx = $Select(sa: "", 1: ##class(Graph.KG.Cypher.SortKey).Key(x, "x")), dx = ($Extract(kx) = "k")
+			Set ky = $Select(sb: "", 1: ##class(Graph.KG.Cypher.SortKey).Key(y, "x")), dy = ($Extract(ky) = "k")
+			// two unmarked stored texts, one of them a temporal value's text (a date, time, datetime or duration): no
+			// marker tells it from a string that spells one, so both are read as 4.8.0's Graph_KG.CY_CMP read them, by
+			// their sort keys' ranks: two ranks are unequal and unordered, two durations equal by their fields
+			Set tw = ((pTA = "v") || (pTA = "w")) && ((pTB = "v") || (pTB = "w")) && (kx '= "") && (ky '= "")
+			Set tw = tw && (("fghijk" [ $Extract(kx)) || ("fghijk" [ $Extract(ky)))
+			If tw && ($Extract(kx) '= $Extract(ky)) {
+				Set o = "?", e = "F"
+			} ElseIf tw && dx {
+				Set e = "T"
+				For f = "months", "days", "nanoseconds" {
+					Set:##class(Graph.KG.funcCYDURATIONFIELD).CYDURATIONFIELD(x, f)'=##class(Graph.KG.funcCYDURATIONFIELD).CYDURATIONFIELD(y, f) e = "F"
+				}
+			} ElseIf tw {
+				Set o = $Select(kx = ky: "=", kx ] ky: ">", 1: "<"), e = $Select(o = "=": "T", 1: "F")
+			} ElseIf (dx && (pTA = "s")) || (dy && (pTB = "s")) {
 				If dx && dy {
 					Set e = "T"
 					For f = "months", "days", "nanoseconds" {
