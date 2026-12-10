@@ -15,7 +15,7 @@ crosses them all.
   properties(x), toString, x.p + 1, any(...) beside another column, list functions, size of a string, WHERE = $v,
   WHERE = literal, >= and >, and ORDER BY per group; each on the native executor and the SQL path.
 - The documented answer of every cell: tests/oracle/spec.py, from the docs (or openCypher where they say nothing),
-  never from IVG's output. A cell asserts the value and its Python type; a failure lists writer, reader, path, driver,
+  never from IVG's output. From 4.9.0 (spec 266) that is openCypher's value and type in every cell this file writes. A cell asserts the value and its Python type; a failure lists writer, reader, path, driver,
   value, what came back and what is documented, with the source of the documented answer.
 
 Namespace: `IVG_NS_IVG460FXOV`, an IVG460FX* (or 4.7.0's IVG470*) scratch namespace with this checkout installed
@@ -300,8 +300,9 @@ def _query(store, reader):
         "arith": (f"RETURN {ident}, {x}.p + 1", None),
         # a stored NaN or infinity in the list fails the whole statement (KNOWN_ISSUES): those rows are left out here
         # and pinned by test_a_list_predicate_over_a_stored_nan_fails
-        "any_beside": ((f"WHERE NOT ({x}.k IN ['fnan', 'finf', 'fminf'] AND {x}.w IN ['cy_create_p', 'cy_set_p']) "
-                        if store == "node" else "") + f"RETURN {ident}, any(e IN [{x}.p] WHERE e IS NOT NULL)", None),
+        # 4.9.0: the Python API's node NaN and infinities are floats too (spec 266 FR-001), so every node writer's
+        "any_beside": ((f"WHERE NOT {x}.k IN ['fnan', 'finf', 'fminf'] " if store == "node" else "")
+                       + f"RETURN {ident}, any(e IN [{x}.p] WHERE e IS NOT NULL)", None),
         "list_fns": (f"RETURN {ident}, size({x}.p), head({x}.p), last({x}.p), {x}.p[0], "
                      f"any(e IN {x}.p WHERE e IS NOT NULL), all(e IN {x}.p WHERE e IS NOT NULL)", "list_fns"),
         "size_str": (f"RETURN {ident}, size({x}.p)", None),

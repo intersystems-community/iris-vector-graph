@@ -1,23 +1,21 @@
-"""4.6.0 R307: the documented answer for every (store, writer, value, reader) cell of the value matrix.
+"""4.6.0 R307, 4.9.0 spec 266: the documented answer for every (store, writer, value, reader) cell of the value matrix.
 
-Each answer comes from the documentation (docs/USER_GUIDE.md, docs/setup/DATA_FORMATS.md, docs/KNOWN_ISSUES.md,
-CHANGELOG.md 4.6.0), cited by a phrase that tests/unit/test_460_r307_value_spec.py finds in that file; where the
-documentation says nothing, the answer is openCypher's, and the cell's source says so (OPENCYPHER). Nothing here is
-read from IVG's output.
+Each answer comes from the documentation (docs/USER_GUIDE.md, CHANGELOG.md), cited by a phrase that
+tests/unit/test_460_r307_value_spec.py finds in that file; where the documentation says nothing, the answer is
+openCypher's, and the cell's source says so (OPENCYPHER). Nothing here is read from IVG's output.
 
-The rules, in short (the citations below hold the exact words):
-- A node property written by Cypher (CREATE, SET, MERGE, literal or parameter) reads back with its type, and from
-  4.6.4 so does one written by the Python API (`create_node`, `bulk_create_nodes`, an NDJSON node line, which
-  `import_graph_ndjson` writes with `create_node`), which binds a number as Cypher does, but for NaN and the
-  infinities, which it stores as their text ('nan'). Before 4.6.4 the API stored every number as its text, which read
-  back as a string. `properties(n)` reads a canonical number text (`'7'`, `'0.95'`,
-  `'1.0'`) as the number, and so it reads the string `"0.95"` as 0.95 too.
-- A relationship property comes back with its type. A canonical number string (`"7"`, `"0.95"`) reads as the number on
-  every relationship read; `".95"` and `'007'` stay strings. `SET r.p = 1.0` stores the JSON number 1.
-- `toString()` answers a stored string as it is and a stored number in openCypher's text (Java's `Double.toString`).
-- Arithmetic reads a string that spells a number as the number; any other string concatenates with `+`.
-- `ORDER BY` treats a node's number text as the number, and a node's well-formed ISO 8601 duration text as a
-  duration; durations sort by length (openCypher CIP2015-08-06-date-time; the TCK has no scenario).
+From 4.9.0 (spec 266) every value IVG writes is stored with its type, so every cell answers openCypher's value and
+type: a string reads, filters, sorts and adds as a string (`'true'`, `'[1, 2]'`, `'0.95'`, `'P1D'`, `"\x00"`), a
+relationship number a Cypher write stores is a number with its float type (`1.0`, `1e+20`, NaN, the infinities), and
+a node NaN or infinity the Python API writes is the float (spec 266 FR-001; integration stores the API's as its text,
+an open item, so those cells fail until it is fixed). The matrix writes every value with this checkout, so no cell has
+an untyped value written before the upgrade, the one case where 4.9.0 keeps 4.8.0's reading (FR-017).
+
+What is left of IVG's own rules, each a KNOWN_ISSUES entry outside spec 266: a map or nested-list literal is no
+property (TypeError, as in openCypher), a list predicate over a node's stored NaN fails, an UNWIND of a collected list
+hands a boolean, '' and NaN on wrongly (JSON_TABLE), so those cells are left out. Temporal values stay ISO 8601 text
+(spec 266, Out of Scope) and sort by their temporal order; durations sort by length (openCypher CIP2015-08-06-date-time;
+the TCK has no scenario).
 """
 
 from __future__ import annotations
@@ -39,20 +37,6 @@ CITATIONS = {
         "`create_node`, `store_node`, `bulk_create_nodes` (both its paths) and the other Python writers store a number "
         "as a Cypher write stores it",
     ),
-    "node_api_non_finite_text": (
-        "CHANGELOG.md",
-        "NaN and the infinities are still stored as their text (`'nan'`, `'inf'`, `'-inf'`) and read back as it",
-    ),
-    "whole_node_as_prop": (
-        "docs/KNOWN_ISSUES.md",
-        "A whole node (`RETURN n`, `collect(n)`, a node in a map, a variable-length path's target) carries each "
-        "property as `RETURN n.score` reads it",
-    ),
-    "props_fn_as_prop": (
-        "docs/KNOWN_ISSUES.md",
-        "From 4.7.0 `properties(n)` reads each value as `RETURN n.score` does too: the earlier release's text and the "
-        "string `\"0.95\"` as the string `'0.95'`, the stored number as 0.95.",
-    ),
     "node_cypher_typed": (
         "docs/USER_GUIDE.md",
         "a Cypher `CREATE` or `SET` stores a number as a number",
@@ -62,16 +46,6 @@ CITATIONS = {
         "A native read of a stored whole float keeps its point",
     ),
     "rel_typed": ("docs/USER_GUIDE.md", "A relationship property comes back with its type"),
-    "rel_string_number": (
-        "docs/KNOWN_ISSUES.md",
-        "`RETURN r.score`, `properties(r)` and a returned `r` read the string `\"0.95\"` as the number 0.95. The "
-        "string `\".95\"` stays a string.",
-    ),
-    "rel_set_whole_float": (
-        "docs/KNOWN_ISSUES.md",
-        "`SET r.score = 1.0` on a relationship stores the JSON number `1`, so `toString(r.score)` answers `'1'`",
-    ),
-    "rel_set_007": ("CHANGELOG.md", "`SET r.p = '007'` on a relationship stores the string `'007'`."),
     "rel_list": ("CHANGELOG.md", "A list-valued relationship property is stored as a JSON list."),
     "rel_empty_string": ("CHANGELOG.md", "An empty-string relationship property reads as the empty string"),
     "varlen_rel_typed": (
@@ -79,52 +53,27 @@ CITATIONS = {
         "Variable-length relationship lists read stored numbers and booleans with their type.",
     ),
     "list_types": ("CHANGELOG.md", "A list's elements keep their types."),
-    "string_spells_boolean": (
-        "docs/KNOWN_ISSUES.md",
-        "a property holding the string `'true'` or `'false'` reads back as the boolean `True` or `False`, one holding "
-        "JSON list or map text (`'[1, 2]'`, `'{\"a\": 1}'`) as the list or map, and one holding the one-character "
-        "string `\"\\u0000\"` reads back as `''`",
+    # spec 266 (4.9.0)
+    "typed_string": (
+        "CHANGELOG.md",
+        "Every reader answers the string: `RETURN x.p`, `get_node()`, `properties(x)`, a whole node or relationship, "
+        "`collect()`, a `WITH` column, list and map elements, REST, Bolt and GraphQL.",
     ),
-    "rel_cypher_float_text": (
-        "docs/KNOWN_ISSUES.md",
-        "so one Python spells with an exponent (`1e-07`, `1e+20`) reads back as that string, and so does NaN or an "
-        "infinity written by any Cypher write (`'nan'`, `'inf'`).",
+    "rel_cypher_number": (
+        "CHANGELOG.md",
+        "4.9.0 stores a JSON number, spelled as written (`1.0`, `1e+20`, `1e-07`), with its sign (`-0.0`); NaN and the "
+        "infinities are stored as `\"NAN\"`, `\"INF\"` and `\"-INF\"` with a marker and read back as NaN and the "
+        "infinities.",
     ),
-    "order_spelled": (
-        "docs/KNOWN_ISSUES.md",
-        "`ORDER BY` sorts a string that spells a number as that number, and a string that is an ISO 8601 duration "
-        "(`'P1D'`) as a duration, whichever writer stored it, on nodes and relationships",
-    ),
-    "concat_spells_number": (
-        "docs/KNOWN_ISSUES.md",
-        "A concatenation whose text spells a number reads back as the number: `'' + 1` answers `1`, not `'1'`.",
+    "typed_ops": (
+        "CHANGELOG.md",
+        "read a stored string as a string, on nodes and relationships: `ORDER BY` sorts `'10'` before `'9'`, and over "
+        "a stored `'7'` `x.p + 1` answers `'71'`",
     ),
     "predicate_nan_fails": (
         "docs/KNOWN_ISSUES.md",
         "over a list built from a node property holding NaN or an infinity a Cypher write stored (`any(e IN [n.p] "
         "WHERE ...)`, `all(...)`, `none(...)`, `single(...)`), the query fails with SQLCODE -400 (`Parsing error`).",
-    ),
-    "weight_not_finite": ("CHANGELOG.md", "An omitted weight still stores nothing and costs 1.0; a non-finite one raises `ValueError`."),
-    "tostring": (
-        "docs/KNOWN_ISSUES.md",
-        "`toString(x.score)` answers a stored string as it is, and a stored number in openCypher's text "
-        "(`'0.95'`, `'1.0'`, `'7'`) from 4.6.0.",
-    ),
-    "arith_number_text": (
-        "docs/KNOWN_ISSUES.md",
-        "Arithmetic reads a string that spells a number as the number",
-    ),
-    "arith_concat": (
-        "docs/KNOWN_ISSUES.md",
-        "Any other string concatenates with `+`",
-    ),
-    "filter_number_text": (
-        "docs/KNOWN_ISSUES.md",
-        "a number filter also matches a string that spells the number",
-    ),
-    "order_number_text": (
-        "docs/setup/DATA_FORMATS.md",
-        "Filters, `ORDER BY` and arithmetic treat the string as the number",
     ),
     "order_duration_text": (
         "CHANGELOG.md",
@@ -176,9 +125,9 @@ READERS = {
     "with": ({"node", "rel"}, None),       # WITH x.p AS v RETURN v
     "collect": ({"node", "rel"}, None),    # RETURN collect(x.p)[0], grouped by writer and value
     # WITH i, collect(x.p) AS c UNWIND c AS e RETURN i, e (4.6.0 R310). Not a boolean or '' (JSON_TABLE hands them on as
-    # 1 / 0 and null), a spelled string (it reads as what it spells), NaN or an infinity (JSON_TABLE's JSON has none):
-    # KNOWN_ISSUES; nor a list or map (an UNWIND of a one-element list of a list iterates the inner one, R255)
-    "unwind": ({"node", "rel"}, _SCALAR - {"bool", "spelled"}),
+    # 1 / 0 and null), NaN or an infinity (JSON_TABLE's JSON has none): KNOWN_ISSUES; nor a list or map (an UNWIND of a
+    # one-element list of a list iterates the inner one, R255). A string that spells another kind is a string (4.9.0)
+    "unwind": ({"node", "rel"}, _SCALAR - {"bool"}),
     "distinct": ({"node", "rel"}, None),   # RETURN DISTINCT x.k, x.w, x.p
     "minmax": ({"node", "rel"}, _SCALAR - {"dur", "date"}),  # min(x.p), max(x.p) per writer and value
     "mapproj": ({"node", "rel"}, None),    # RETURN x {.p}
@@ -190,11 +139,11 @@ READERS = {
     "varlen_comp": ({"rel"}, None),        # [x IN rs | x.p][0] over a *1..1 relationship list
     "props": ({"node", "rel"}, None),      # RETURN properties(x).p  (properties(x) reads as its own family)
     "tostring": ({"node", "rel"}, _SCALAR),
-    # a string spelling a boolean reads as the boolean, and true + 1 is a TypeError that fails the whole query
-    "arith": ({"node", "rel"}, {"int", "float", "numstr", "pdurstr", "pstr", "str"}),
+    # a boolean + 1 is a TypeError that fails the whole query; a string that spells one concatenates (4.9.0)
+    "arith": ({"node", "rel"}, {"int", "float", "numstr", "pdurstr", "pstr", "str", "spelled"}),
     "any_beside": ({"node", "rel"}, None),  # RETURN x.k, any(e IN [x.p] WHERE e IS NOT NULL)
     "list_fns": ({"node", "rel"}, {"list"}),
-    "size_str": ({"node", "rel"}, {"str", "pstr", "pdurstr"}),
+    "size_str": ({"node", "rel"}, {"str", "pstr", "pdurstr", "numstr", "spelled"}),
     "eq_param": ({"node", "rel"}, None),    # WHERE x.p = $v
     "eq_lit": ({"node", "rel"}, None),      # WHERE x.p = <literal>
     "ge_param": ({"node", "rel"}, {"int", "float", "numstr", "pdurstr", "pstr", "str", "spelled", "bool"}),
@@ -247,10 +196,8 @@ def write_error(store: str, writer: str, v: Value) -> Optional[Expect]:
             # KNOWN_ISSUES: between matched nodes "A literal (a list or a map too) ... are stored"
             return None
         return Expect("TypeError", OPENCYPHER)
-    if store == "rel" and writer_class(store, writer) == "api" and isinstance(v.py, float) and not math.isfinite(v.py):
-        # create_edge's qualifiers are JSON, which has no NaN or infinity (json.dumps wrote the invalid `NaN`, and one
-        # such row failed every relationship read in the namespace); refused as create_edge refuses such a weight
-        return Expect("ValueError", "weight_not_finite")
+    # 4.9.0: create_edge stores a NaN or an infinity as "NAN", "INF" or "-INF" with a marker (rel_cypher_number), where
+    # 4.8.0 refused it with ValueError
     return None
 
 
@@ -259,16 +206,16 @@ def applies(store: str, reader: str, v: Value, writer: Optional[str] = None) -> 
     stores, groups = READERS[reader]
     if store not in stores or (groups is not None and v.group not in groups):
         return False
-    if reader in ("eq_param", "eq_lit", "ge_param", "gt_param") and v.key == "snul":
-        # the parameter '\x00' is SQL's '' as the stored one is: what it should match is the KNOWN_ISSUES entry
+    if reader in ("eq_param", "ge_param", "gt_param") and v.key == "snul":
+        # the parameter '\x00' reaches IRIS SQL as $Char(0), which is SQL's '': the driver cannot send it
         return False
-    if reader == "any_beside" and store == "node" and v.is_nan_or_inf and writer in ("cy_create_p", "cy_set_p"):
+    if reader == "any_beside" and store == "node" and v.is_nan_or_inf:
         return False  # the query fails (KNOWN_ISSUES): the matrix leaves these rows out, a test of its own pins it
     if reader == "arith" and writer is not None:
         value = read(store, writer, v).value
-        if isinstance(value, (int, float)) and not isinstance(value, bool) and abs(value) >= 2**63:
-            return False  # past openCypher's 64-bit integers (SET r.p = 1e20 stores the JSON number 1e20 as 10**20)
-    if reader == "unwind" and (v.key == "sempty" or v.is_nan_or_inf):
+        if isinstance(value, int) and not isinstance(value, bool) and abs(value) >= 2**63:
+            return False  # past openCypher's 64-bit integers
+    if reader == "unwind" and (v.key in ("sempty", "snul") or v.is_nan_or_inf):
         return False  # an empty string unwinds as null; NaN fails the statement (KNOWN_ISSUES)
     if reader == "eq_lit":
         return v.literal_writable
@@ -278,47 +225,6 @@ def applies(store: str, reader: str, v: Value, writer: Optional[str] = None) -> 
 
 
 # ── value helpers ──────────────────────────────────────────────────────────────────────────────────────────────────
-_CANONICAL_INT = re.compile(r"^-?(0|[1-9]\d*)$")
-_CANONICAL_FLOAT = re.compile(r"^-?(0|[1-9]\d*)\.\d+$")
-_SPELLS_NUMBER = re.compile(r"^[-+]?(\d+(\.\d*)?|\.\d+)([eE][-+]?\d+)?$")
-_INTEGER_TEXT = re.compile(r"^[-+]?\d+$")
-
-
-def prop_text(value: Any) -> str:
-    """The text the Python API stores for a node property (docs/iris-sql-quirks.md §7: `true`/`false` for booleans,
-    JSON for lists and maps, else `str()`). Written out here, not imported, so the spec does not move with the code."""
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if isinstance(value, (dict, list)):
-        return json.dumps(value)
-    return str(value)
-
-
-def canonical_number(text: str) -> Any:
-    """A canonical number text as the number (`'7'` -> 7, `'0.95'` -> 0.95); any other text unchanged."""
-    if _CANONICAL_INT.match(text):
-        return int(text)
-    if _CANONICAL_FLOAT.match(text):
-        return float(text)
-    return text
-
-
-_JSON_NUMBER = re.compile(r"^-?(0|[1-9]\d*)(\.\d+)?([eE][-+]?\d+)?$")
-
-
-def json_number(text: str) -> Any:
-    """Text JSON spells a number as that number (`'1.0'` -> 1.0, `'1e3'` -> 1000.0); any other text unchanged. How
-    properties(n) read a node's number text from 4.6.0 R121 until 4.7.0 (row 10), which reads it as the string."""
-    return json.loads(text) if _JSON_NUMBER.match(text) else text
-
-
-def spelled_number(text: str) -> Optional[Any]:
-    """The number a string spells (`'007'` -> 7, `'1e3'` -> 1000.0, `'.95'` -> 0.95), or None."""
-    if not _SPELLS_NUMBER.match(text):
-        return None
-    return int(text) if _INTEGER_TEXT.match(text) else float(text)
-
-
 def java_double(x: float) -> str:
     """openCypher's text for a float: Java's `Double.toString` (shortest digits; plain between 1e-3 and 1e7)."""
     if math.isnan(x):
@@ -402,79 +308,35 @@ def writer_class(store: str, writer: str) -> str:
 
 def read(store: str, writer: str, v: Value, family: str = "prop") -> Expect:
     """What a property read answers. `family` "prop" is `RETURN x.p` and every read that carries a value as it does;
-    "props" is `properties(x)`."""
+    "props" is `properties(x)`, which reads each value as `RETURN x.p` does (4.7.0 row 10, spec 266 FR-006)."""
     cls = writer_class(store, writer)
-    if v.key in SPELLED_BOOLEAN:
-        return Expect(SPELLED_BOOLEAN[v.key], "string_spells_boolean")
-    if store == "node":
-        return _read_node(cls, v, family)
-    return _read_rel(cls, writer, v)
-
-
-#: strings the stored form cannot tell from another value (KNOWN_ISSUES): what they read back as
-SPELLED_BOOLEAN = {"strue": True, "sfalse": False, "snul": "", "slist": [1, 2], "sjson": {"a": 1}}
-
-
-def _read_node(cls: str, v: Value, family: str) -> Expect:
-    if v.temporal:
-        return Expect(v.oc, OPENCYPHER)
-    if v.group in ("int", "float"):
-        if cls == "api" and v.group == "float" and not math.isfinite(v.py):
-            # the API stores NaN and the infinities as their text, as before 4.6.4; properties(n) reads it as n.p
-            # does (4.7.0 row 10)
-            text = prop_text(v.py)
-            return Expect(text, "props_fn_as_prop" if family == "props" else "node_api_non_finite_text")
-        if v.group == "float" and math.isfinite(v.oc) and v.oc.is_integer():
-            return Expect(v.oc, "whole_float_point")
-        # 4.6.4: the API binds a number as a Cypher write does (it stored the number's text, read as a string)
-        return Expect(v.oc, "node_api_typed" if cls == "api" else "node_cypher_typed")
-    if family == "props" and isinstance(v.oc, str) and json_number(v.oc) is not v.oc:
-        # 4.7.0 row 10: a string JSON spells a number as (`'1.0'`, `'1e3'`) is the string in properties(n), as n.p
-        # reads it; before, it was read as that number
-        return Expect(v.oc, "props_fn_as_prop")
-    return Expect(v.oc, OPENCYPHER)
-
-
-def _read_rel(cls: str, writer: str, v: Value) -> Expect:
     if v.temporal:
         return Expect(v.oc, OPENCYPHER)
     if isinstance(v.oc, str):
-        if writer.startswith("cy_set") and v.key == "s007":
-            return Expect(v.oc, "rel_set_007")
-        number = canonical_number(v.oc)
-        if number is not v.oc:
-            return Expect(number, "rel_string_number")
-        if v.oc == "":
-            return Expect("", "rel_empty_string")
+        return Expect(v.oc, "typed_string" if v.group == "spelled" else OPENCYPHER)
+    if store == "node":
+        if isinstance(v.oc, float) and math.isfinite(v.oc) and v.oc.is_integer():
+            return Expect(v.oc, "whole_float_point")
+        if isinstance(v.oc, (int, float)) and not isinstance(v.oc, bool):
+            return Expect(v.oc, "node_api_typed" if cls == "api" else "node_cypher_typed")
         return Expect(v.oc, OPENCYPHER)
-    if isinstance(v.oc, float) and cls == "cy_create":
-        # a Cypher CREATE or MERGE stores the JSON string of Python's spelling: canonical text reads as the number
-        text = str(v.py if v.py is not None else v.oc)
-        number = canonical_number(text)
-        return Expect(text, "rel_cypher_float_text") if number is text else Expect(number, "rel_typed")
-    if isinstance(v.oc, float) and cls in ("cy_set", "cy_set_p") and not math.isfinite(v.oc):
-        return Expect(str(v.oc), "rel_cypher_float_text")
-    if cls in ("cy_set", "cy_set_p") and isinstance(v.oc, float) and math.isfinite(v.oc) and v.oc == int(v.oc):
-        return Expect(int(v.oc), "rel_set_whole_float")
+    if isinstance(v.oc, float) and cls != "api":
+        return Expect(v.oc, "rel_cypher_number")
     if isinstance(v.oc, list):
         return Expect(v.oc, "rel_list")
-    if isinstance(v.oc, float) and not math.isfinite(v.oc):
-        return Expect(v.oc, OPENCYPHER)
-    return Expect(v.oc, "rel_typed")
+    if isinstance(v.oc, (int, float)) and not isinstance(v.oc, bool) and math.isfinite(v.oc):
+        return Expect(v.oc, "rel_typed")
+    return Expect(v.oc, OPENCYPHER)
 
 
 def expect(store: str, writer: str, v: Value, reader: str) -> Expect:
     """The documented answer of one cell. Not defined for ORDER BY (see `order`) or where `applies` is false."""
     base = read(store, writer, v)
-    if reader == "unwind" and base.source == "rel_set_whole_float" and abs(v.oc) >= 2**63:
-        # past 64-bit integers the stored JSON keeps the exponent (1E20), which JSON_TABLE hands on as a number with
-        # one: the UNWIND reads the float, openCypher's answer (measured, 4.6.0 R310)
-        return Expect(v.oc, OPENCYPHER)
     if reader in ("get_node", "ret", "with", "collect", "distinct", "minmax", "mapproj", "unwind", "retexpr"):
         return base
     if reader in ("whole", "varlen"):
         if store == "node":
-            return Expect(base.value, "whole_node_as_prop" if base.source != OPENCYPHER else OPENCYPHER)
+            return base  # a whole node carries each property as RETURN n.p reads it
         return Expect(base.value, "varlen_rel_typed" if base.source == "rel_typed" else base.source)
     if reader == "varlen_comp":
         return base
@@ -493,7 +355,7 @@ def expect(store: str, writer: str, v: Value, reader: str) -> Expect:
     if reader == "size_str":
         return Expect(len(v.oc), OPENCYPHER)
     if reader in ("eq_param", "eq_lit"):
-        return Expect(not v.is_nan, OPENCYPHER if base.source == OPENCYPHER else "filter_number_text")
+        return Expect(not v.is_nan, OPENCYPHER)
     if reader == "ge_param":
         return Expect(not v.is_nan, OPENCYPHER)
     if reader == "gt_param":
@@ -504,48 +366,33 @@ def expect(store: str, writer: str, v: Value, reader: str) -> Expect:
 def _tostring(store, writer, v, base) -> Expect:
     if v.temporal:
         return Expect(v.oc, OPENCYPHER)
-    if isinstance(v.oc, str):
-        # every string as it is, also a relationship's canonical number string that reads as the number; '\x00'
-        # reads as '' (KNOWN_ISSUES)
-        return Expect("" if v.key == "snul" else v.oc, "tostring")
     if isinstance(base.value, str):
-        # the API's number text on a node is a stored string
-        return Expect(base.value, "tostring")
-    return Expect(cypher_text(base.value), "tostring")
+        return Expect(base.value, base.source)  # a string as it is, "\x00" included
+    return Expect(cypher_text(base.value), OPENCYPHER)
 
 
 def _arith(store, writer, v, base) -> Expect:
     val = base.value
     if isinstance(val, str):
-        number = spelled_number(val)
-        if number is not None:
-            return Expect(number + 1, "arith_number_text")
-        if spelled_number(val + "1") is not None:
-            return Expect(spelled_number(val + "1"), "concat_spells_number")
-        return Expect(val + "1", "arith_concat")
+        return Expect(val + "1", "typed_ops")  # a string concatenates, whatever it spells
     if isinstance(val, bool):
         raise ValueError("booleans are not in the arith groups")
-    return Expect(val + 1, OPENCYPHER if base.source == OPENCYPHER else "node_cypher_typed")
+    return Expect(val + 1, OPENCYPHER if base.source == OPENCYPHER else base.source)
 
 
 def order_value(store: str, writer: str, v: Value) -> tuple:
-    """How ORDER BY sorts one written value: openCypher's key of the documented read, with a string that spells a number
-    sorted as the number and one that is an ISO 8601 duration as a duration (KNOWN_ISSUES, DATA_FORMATS)."""
-    base = read(store, writer, v).value
+    """How ORDER BY sorts one written value: openCypher's key of the documented read. A string sorts as a string,
+    whatever it spells (4.9.0); a temporal value by its temporal order."""
     if v.temporal:
         return order_key(v.oc, v.temporal)
-    if isinstance(base, str):
-        if base not in ("P", "PT") and _DUR.match(base):
-            return order_key(base, "duration")
-        number = spelled_number(base)
-        if number is not None:
-            return order_key(number)
-    return order_key(base)
+    return order_key(read(store, writer, v).value)
 
 
 def order_source(store: str, writer: str, group: str) -> str:
-    if group in ("num", "numstr", "pdurstr"):
-        return "order_spelled"
+    if group in ("numstr", "pdurstr"):
+        return "typed_ops"
+    if group == "dur":
+        return "order_duration_text"
     return OPENCYPHER
 
 

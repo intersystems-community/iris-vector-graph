@@ -4,6 +4,85 @@
 
 ### Unreleased (4.9.0)
 
+**Changed: property values are stored with their type (spec 266)**
+
+Run `initialize_schema()` once in each namespace; [Upgrading, To 4.9.0](docs/migration/upgrading-from-older-releases.md#to-490-typed-storage)
+has the steps and every change below with what to do about it.
+
+- **A stored string reads back as a string.** A node or relationship property holding the string `'true'`,
+  `'[1, 2]'`, `'{"a": 1}'` or `"\u0000"` read back as the boolean, the list, the map and `''`, whichever writer
+  stored it, because a boolean, a list and a map are stored as the same text. 4.9.0 records a type marker beside a
+  string whose text spells another kind (`^IVG.PropType` for node values, `^IVG.QualType` for relationship leaves),
+  written in the same statement as the value by every writer: `create_node`, `create_edge` (every `on_exists`),
+  `bulk_create_nodes`, `bulk_create_edges`, `store_node`, `BulkLoader`, the NDJSON import, snapshot restore, Cypher
+  `CREATE`, `SET` and `MERGE`, the ledger, reification properties and the `Graph.KG.*` ObjectScript writers. Every
+  reader answers the string: `RETURN x.p`, `get_node()`, `properties(x)`, a whole node or relationship, `collect()`,
+  a `WITH` column, list and map elements, REST, Bolt and GraphQL. A write of the same text as another type (`30` over
+  `'30'`, `true` over `'true'`) is written (US1).
+- **A relationship number written by Cypher stays a number.** A Cypher `CREATE`, `SET` or `MERGE` stored a
+  relationship number as a JSON string (`{"p": "0.95"}`), the same bytes as the string `'0.95'`, so
+  `WHERE r.p = 0.95` matched both and `RETURN r.p` read the string as the number. 4.9.0 stores a JSON number, spelled
+  as written (`1.0`, `1e+20`, `1e-07`), with its sign (`-0.0`); NaN and the infinities are stored as `"NAN"`,
+  `"INF"` and `"-INF"` with a marker and read back as NaN and the infinities. A string that spells a number carries
+  a marker, so `WHERE r.p = 0.95` matches the number only and `<> 0.95` the string (US2).
+- **A Cypher `SET` from an expression stores the type of the value it computes.** `SET r.w = r.w + 1`,
+  `SET n.s = toString(n.flag)`, `SET n.p = coalesce(n.missing, $v)`, a `CASE`, a copy from another variable
+  (`SET n.p = m.q`, `SET r.p = n.q`) and `head()` or `last()` of a list stored the result's text, so `toString(true)`
+  read back as the boolean. 4.9.0 writes the result with its type on nodes and
+  relationships: integer arithmetic stays an integer, `1.0 + 1` is `2.0`, and a string is a string whatever it
+  spells (US1, US2).
+- **Filters, `ORDER BY` and arithmetic read the stored type.** Equality, `IN`, `<`, `<=`, `>`, `>=`, `ORDER BY`,
+  `DISTINCT`, `+`, `size()` and the conversion functions read a stored string as a string, on nodes and
+  relationships: `ORDER BY` sorts `'10'` before `'9'`, and over a stored `'7'` `x.p + 1` answers `'71'` and
+  `x.p * 2` raises `TypeError`, as openCypher does. An equality with a boolean matches only a stored boolean, not
+  `'1'`, `'0'`, `'True'` or `'False'`, and a stored string `'inf'` or `'Infinity'` is no infinity to a number filter
+  (US3).
+- **The ledger writes and records typed values.** `Changeset.set_property`, `create_node`, `upsert_node` and the
+  qualifier operations write each value with its Python type, where they sent its text (`30` was stored as `'30'`).
+  A revision record carries the type (`RevisionRecord.new_kind`, `.prior_kind`; `None` on a record 4.8.0 wrote), the
+  no-op skip compares type and value, and diffs, their inverse, reconstruct, as-of reads and exports keep the types.
+  Every chain 4.8.0 committed verifies after the upgrade, its revisions keep their bytes and hashes, and `verify()`
+  compares a 4.8.0 genesis's numbers by value on both drivers (5.4.0 reads a node `$DOUBLE` as a float, 5.4.1 as
+  IRIS's text). A changeset holding a value that is not a string has a new fingerprint, so a 4.8.0 idempotency key
+  reused for it raises `IdempotencyConflictError` (US4).
+- **The upgrade keeps every existing value's reading.** `initialize_schema()` declares four triggers on `rdf_props`
+  and `rdf_edges` that drop a row's markers when it is updated or deleted outside a typed write, turns typed storage
+  on for the namespace and records the deployed classes' fingerprint. It writes no marker and changes no value, so a
+  value written before it reads as 4.8.0's `RETURN x.p` read it until it is written again; it took TODO(T076) per
+  million values. The dry run reports the step (`typed_storage`) and writes nothing. `status().typed_storage` reports
+  `on`, `classes_typed` and the markers per graph. `verify_graph()` reports `marker_contradicts_value`,
+  `marker_without_row` and `classes_not_typed`, repaired by `engine.prune_type_markers(graph, dry_run=False)` and
+  `initialize_schema()`. NDJSON export writes a value whose type differs from its 4.8.0 reading as
+  `{"$ivg_type": "<kind>", "value": ...}`, so an export of 4.8.0-era data is byte-identical to 4.8.0's, and a
+  snapshot carries the marker globals. Every exported line is JSON: a NaN or an infinity is `"NaN"`, `"Infinity"` or
+  `"-Infinity"` in a wrapper, and a list or map holding one is wrapped with its JSON text as a string
+  (`{"$ivg_type": "list", "value": "[1.0, NaN]"}`), which the import reads back. The import reads a plain relationship
+  string in a `"kind"`-line file as 4.8.0 did (`"1"` is the integer 1), so a 4.8.0 export imports as it read (US5).
+- **`engine.retype_legacy_booleans(properties, *, graph=None, dry_run=True)`.** IVG before 4.1.0 stored booleans as
+  `'1'`/`'0'` or `'True'`/`'False'`, and 4.8.0's `= true` matched them. 4.9.0 reads those rows as the strings they
+  hold, so `WHERE n.active = true` stops matching them. The call counts them for the named node property keys, and
+  with `dry_run=False` writes them as booleans in one graph and commits (US5).
+- **Temporal edge attributes are typed.** `Graph.KG.TemporalIndex` records a marker (`^IVG.EdgePropType`) for an
+  attribute whose text reads as another kind, so `get_edge_attrs`, `iter_edges_in_window`, `get_latest_edges` and
+  `export_temporal_edges_ndjson` answer each attribute of `create_edge_temporal`, `bulk_create_edges_temporal`, an
+  NDJSON `temporal_edge` line and a changeset's `create_temporal_edge` with its type (T037).
+- **Reads check the caller's SELECT privilege.** Each typed read checks SELECT on the table the value belongs to
+  (`rdf_props` or `rdf_edges`), caching a pass for at most 1 second per process. The read benchmark ran TODO(T075)%
+  slower for a caller holding `%All` and TODO(T075)% for one holding only SELECT on the tables, against 4.9.0
+  without typed storage.
+- **An older IVG on an upgraded namespace is unsupported.** Values IVG 4.8.0 writes there carry no marker, and its
+  `initialize_schema()` puts 4.8.0's classes back; 4.9.0 then refuses typed writes with
+  `ivg_typed_classes_not_deployed: run initialize_schema()` until its own `initialize_schema()` runs.
+- **Known issues.** Closed: "A Cypher-written relationship number is stored as JSON text", "A value written through
+  the ledger is stored as its text" and "A boolean in an equality also matches a stored `'1'` or `'True'`". Narrowed
+  to values written before 4.9.0: "A relationship string written before 4.9.0 reads as the number it spells" and "A
+  string written before 4.9.0 that spells a boolean, a list or a map reads as one". Changed: "A node NaN or infinity
+  the Python API writes is stored as text, and a number filter does not match it" (4.8.0's filters read the text as
+  the infinity). The `+` entry keeps its relationship `*`, `-`, `/` and `size()` parts. Closed: "`SET n.p = null`
+  leaves `p` in `keys(n)`, and `properties(n)` answers `''` for it". New: "A float computed as minus zero is stored as
+  `0.0`" (IRIS arithmetic has no negative zero) and "A relationship property read from a path by position answers
+  null" (4.8.0 too). The relationship entry gains the NDJSON import of a plain string.
+
 **Added**
 
 - **`validate_shacl(..., hierarchy_graphs=[...])` and `ledger.register_shape(..., hierarchy_graphs=[...])`.** 4.8.0
@@ -90,6 +169,11 @@
 
 **Fixed**
 
+- **`SET n.p = null` removes the property.** A `SET` of a node property to a null literal or a null parameter
+  (`SET n.p = null`, `SET n.p = $v` with `v = None`, the same inside a `FOREACH`) bound the null into the write and
+  left a row holding SQL NULL: `keys(n)` still listed `p`, `properties(n)` answered `p: ''` and the
+  native executor answered `''` for `n.p`. It now deletes the key, as openCypher does (TCK Set1 [6]); 4.8.0 had the
+  same fault.
 - **ORDER BY on a grouped hop sorts a stored empty string first among the strings in both plans.** In the native
   executor's interpreted plan, `MATCH (a)-[:R]->(m) RETURN m.p AS p, count(*) AS c ORDER BY p` sorted a stored `''`
   with the nulls; it now sorts it first among the strings, as the compiled plan did (spec 266 US3, FR-017's named

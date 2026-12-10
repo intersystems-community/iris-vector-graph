@@ -200,19 +200,18 @@ WITH collect(s.k) AS ks UNWIND ks AS i MERGE (m:L {k: i}) WITH m, i SET m.q = i`
 WITH m, i SET m.q = i`.
 - **Check:** `MATCH (m:L) RETURN count(m)`.
 
-### `+` of a number-looking string and a list read from a stored property, and the `*`, `-`, `/` of two relationship properties in a `SET`
+### The `*`, `-`, `/` of two relationship properties in a `SET` is refused, and `size()` of a `WITH` column of a list `+` raises
 
-- **Symptom:** `RETURN n.l + n.s` of `[1, 2]` and a stored string `'5'` answers `[1, 2, 5]`, not `[1, 2, '5']`: a stored
-  value cannot tell a number from a string that spells it (see the entry below). A string written in the query
-  (`n.l + '5'`, `$list + $s`, `n.l + toString(n.m)`) keeps its type. `SET r.total = r.a * r.b`, `r.a - 1` and `r.a / 2`
-  on a relationship raise `SyntaxError` ("a relationship's value can read only its own ..."); `r.a + r.b` works.
-  `WITH n.l + n.m AS x RETURN size(x)` raises `TypeError` ("size() takes a list or a string"); `size(n.l + n.m)` and
-  `WITH n.l + n.m AS x RETURN x` work.
-- **Versions:** 4.8.0.
-- **Workaround:** write the string in the query; for a relationship's product or difference, read it with `MATCH
-()-[r:T]->() RETURN r.a * r.b` and write it back as `SET r.total = $t`; take `size()` of the `+` itself, not of a
-  `WITH` column of it.
-- **Check:** `MATCH (n) RETURN n.l + n.s`.
+- **Symptom:** `SET r.total = r.a * r.b`, `r.a - 1` and `r.a / 2` on a relationship raise `SyntaxError` ("a
+  relationship's value can read only its own ..."); `r.a + r.b` works. `WITH n.l + n.m AS x RETURN size(x)` raises
+  `TypeError` ("size() takes a list or a string"); `size(n.l + n.m)` and `WITH n.l + n.m AS x RETURN x` work. From
+  4.9.0 a `+` of a list and a stored string keeps the string (`[1, 2] + '5'` answers `[1, 2, '5']`); a relationship
+  string an earlier release wrote can still read as the number it spells (see "A relationship string written before
+  4.9.0 reads as the number it spells").
+- **Versions:** 4.8.0 and 4.9.0.
+- **Workaround:** for a relationship's product or difference, read it with `MATCH ()-[r:T]->() RETURN r.a * r.b` and
+  write it back as `SET r.total = $t`; take `size()` of the `+` itself, not of a `WITH` column of it.
+- **Check:** `MATCH ()-[r:T]->() SET r.total = r.a * r.b` raises `SyntaxError`.
 
 ### A procedure's argument cannot read a variable, and a system procedure cannot follow another clause
 
@@ -262,19 +261,6 @@ RETURN reduce(s = 0, x IN l | s + x)` answers the integer `1` (the float is `1.0
   `MATCH (n:L {k: 1}) SET n = {k: 1, z: 2}` after the `MERGE`.
 - **Check:** `MATCH (n:L {k: 1}) RETURN properties(n)` answers the stored properties.
 
-### A Cypher-written relationship number is stored as JSON text
-
-- **Symptom:** a Cypher write of a relationship property stores a number as a JSON string: `CREATE ()-[:R {p:
-0.95}]->()` and `CREATE ()-[:R {p: '0.95'}]->()` both store `{"p": "0.95"}` in `rdf_edges.qualifiers`, the same
-  bytes. A number filter on a relationship property therefore cannot tell 0.95 from `'0.95'`: `WHERE r.p = 0.95`
-  matches both (and `'.95'`, `create_edge`'s JSON number 0.95 too), and `RETURN r.p` and `properties(r)` read the
-  string `'0.95'` back as the number 0.95. A node property keeps the type, and its filters read it from 4.7.0.
-- **Versions:** all 4.x. Relationship property types come with typed storage, planned for 4.8.0.
-- **Workaround:** write a numeric relationship property with `create_edge`, which stores a
-  JSON number, and keep number-like text under a property name of its own; read a numeric one with `toFloat(r.p)`.
-- **Check:** `SELECT qualifiers FROM Graph_KG.rdf_edges WHERE s = ? AND p = ? AND o_id = ?` shows `"p": "0.95"`
-  (quoted) for a Cypher-written number and `"p": 0.95` for one `create_edge` wrote.
-
 ### Some `MERGE ... ON CREATE SET` / `ON MATCH SET` values are refused
 
 - **Symptom:** in a pattern MERGE, `MATCH (a) MERGE (a)-[:R]->(b {id: 'e'}) ON CREATE SET a.c = a.count + 1` answers
@@ -286,15 +272,27 @@ coalesce(n.c, 0) + 1`, `CASE`, `size(n.id)`), or the merged relationship's own p
 - **Workaround:** a `SET` after the `MERGE`, which computes the value on every path:
   `MERGE (n:L {id: $id}) SET n.s = size(n.id)`; for the matched case only, a second `MATCH ... SET`.
 
-### `SET n.p = null` leaves `p` in `keys(n)`, and `properties(n)` answers `''` for it
+### A float computed as minus zero is stored as `0.0`
 
-- **Symptom:** after `MATCH (n {id: 'q'}) SET n.z = null`, `keys(n)` still lists `z` and `properties(n)` answers
-  `{z: ''}`; `n.z` and `n.z IS NULL` read null, and a `WHERE n.z IS NOT NULL` filter leaves the node out. A
-  `MERGE ... ON CREATE SET n.p = <value that is null>` (`m.missing + 1`) leaves the key the same way. openCypher
-  removes the property.
-- **Versions:** 4.6.5 and 4.7.0 (found during 4.7.0; planned for 4.7.1).
-- **Workaround:** `REMOVE n.z`, or `SET n += {z: null}`, both of which remove the key.
-- **Check:** `MATCH (n {id: 'q'}) RETURN keys(n)`.
+- **Symptom:** `MATCH ()-[r]->() SET r.f = -r.f` over `r.f = 0.0` stores `0.0`, not `-0.0`, and so does any
+  arithmetic IVG computes in SQL whose result is minus zero (`SET n.f = n.f * -1`). openCypher answers `-0.0`. A
+  `-0.0` written as a parameter or through the Python API (`SET r.f = $v`, `create_edge(qualifiers={"f": -0.0})`) is
+  stored and reads back as `-0.0`.
+- **Cause:** IRIS arithmetic has no negative zero: `$DOUBLE(-1) * 0` is `0`.
+- **Versions:** all. Before 4.9.0 `RETURN r.f` also read a stored `-0.0` as `0.0`.
+- **Workaround:** compute the value in your application and write it as a parameter.
+- **Check:** read the value in Python: `math.copysign(1.0, engine.execute_cypher("MATCH ()-[r]->() RETURN r.f")["rows"][0][0])`
+  is `-1.0` only for a minus zero.
+
+### A relationship property read from a path by position answers null
+
+- **Symptom:** `MATCH p = (a)-[r:R]->(b) RETURN relationships(p)[0].w` answers null for every relationship, whatever
+  `w` holds. `RETURN relationships(p)` and `RETURN r.w` answer the relationship and its property.
+- **Cause:** the SQL for an element of `relationships(p)` read by position takes the relationship's type name as the
+  element and looks the property up as a node's, which finds no row.
+- **Versions:** 4.8.0 and 4.9.0; earlier releases were not checked.
+- **Workaround:** name the relationship in the pattern and read `r.w`.
+- **Check:** `MATCH p = ()-[r]->() RETURN relationships(p)[0].w, r.w LIMIT 1` answers null and the value.
 
 ### A whole-number result of `SET` arithmetic reads back as an integer
 
@@ -314,156 +312,83 @@ coalesce(n.c, 0) + 1`, `CASE`, `size(n.id)`), or the merged relationship's own p
 - **Workaround:** `RETURN toFloat(r.p)`, which answers `1e+20`.
 - **Check:** `RETURN r.p` after `SET r.p = 1e20` answers `100000000000000000000`.
 
-### A property cannot tell a number from a string that spells it
+<a id="a-property-cannot-tell-a-number-from-a-string-that-spells-it"></a>
 
-- **Symptom:** a number filter also matches a string that spells the number, and a read can answer the wrong one of
-  the two types. With `score` the number 0.95 on one node or relationship and the string `".95"` or `"0.95"` on
-  another:
-  - On a relationship `r`, `WHERE r.score = 0.95` matches both and `WHERE r.score <> 0.95` matches neither.
-    openCypher matches only the number, and its `<>` matches the string. The shapes are `= 0.95`, `= $v`, the inline
-    `{score: 0.95}`, and a filter on a `WITH r.score AS s` column. A string literal has the same problem in reverse:
-    `WHERE r.score = '.95'` also matches the number 0.95 written by `create_edge`. A node filter reads the stored type
-    from 4.7.0: `n.score = 0.95` matches the number only, `<> 0.95` the strings, and `<`, `<=`, `>`, `>=` never
-    match a string (null in openCypher). So a node number that an earlier release's Python writer stored as text
-    (below) is a string to a filter too, as `RETURN n.score` reads it.
-  - `RETURN r.score`, `properties(r)` and a returned `r` read the string `"0.95"` as the number 0.95. The string
-    `".95"` stays a string.
-  - `ORDER BY` sorts a string that spells a number as that number, and a string that is an ISO 8601 duration
-    (`'P1D'`) as a duration, whichever writer stored it, on nodes and relationships: `'10'`, `'9'` sort `'9'`, `'10'`,
-    where openCypher sorts strings as text (`'10'` first).
-  - Arithmetic reads a string that spells a number as the number: over the string `'7'`, `x.code + 1` answers 8 and
-    `x.code * 2` 14, where openCypher answers `'71'` and raises TypeError. Any other string concatenates with `+`
-    (`'a7' + 1` is `'a71'`) and raises TypeError with `-`, `*`, `/`, `%` and `^`, as openCypher does. A
-    concatenation whose text spells a number reads back as the number: `'' + 1` answers `1`, not `'1'`.
-  - A node number that `create_node`, `bulk_create_nodes`, `store_node` or another Python writer stored under
-    4.6.3 or earlier is the text `'0.95'`, the same row as the string `"0.95"`, and `RETURN n.score` and `get_node()`
-    read it as that string, on both paths and under any version of the IRIS driver. From 4.6.4 those writers store a
-    number as a Cypher `CREATE` or `SET` does, and it reads as the float 0.95. Before 4.6.0 the SQL path and
-    `get_node()` read the Cypher-written one as IRIS's text, `'.94999999999999995559'`, with intersystems-irispython
-    5.4.1 or later. A whole node (`RETURN n`, `collect(n)`, a node in a map, a variable-length path's target) carries each property as
-    `RETURN n.score` reads it; before 4.6.0 it carried every value as text. From 4.7.0 `properties(n)` reads each
-    value as `RETURN n.score` does too: the earlier release's text and the string `"0.95"` as the string `'0.95'`,
-    the stored number as 0.95. Before 4.7.0 it read any text that spells a number as the number, so a string `'30'`
-    was 30 in `properties(n)` and `'30'` in `n.s`.
-- **Cause:** neither store records a type the readers can rely on. A node property is the text column `rdf_props.val`:
-  before 4.6.4 the Python API wrote a number as the text `0.95`, the same text as the string `"0.95"`, and a Cypher
-  write (and from 4.6.4 the API) stores the float as an IRIS double. A relationship property is a leaf of the `qualifiers` JSON: `create_edge` writes a JSON number,
-  but a Cypher write stores a number as the JSON string `"0.95"`, the same as the string. Existing data cannot be
-  re-typed without a stored marker telling the two apart, so the readers treat number-shaped text the way 4.5.x did,
-  and `initialize_schema()` leaves an earlier release's text as it is.
-- **Versions:** all 4.x for the reads, and for the relationship filters. The filters matched every form of the number
-  from 4.6.0 to 4.6.5; before, an inline or literal number missed the API's `0.95` (and a node filter missed the
-  Cypher-written double). From 4.7.0 a node filter matches a stored number only, and from 4.7.1 so does a node
-  `MERGE`: 4.7.0's `MERGE (n:L {p: 6})` found a node holding the string `'6'`, so it created nothing and answered no
-  row. From 4.6.0 a node
-  value reads with the type it is stored with whatever the driver version; before, which type a Cypher-written number
-  read as depended on the query's path and on the driver (5.4.0 read the number, 5.4.1 the text). The Python writers
-  store a node number as a number from 4.6.4. Relationship property types come with typed storage, planned for 4.8.0.
-- **Workaround:** keep a property either numeric or text on every node or relationship that has it, and put
-  number-like text under a property name of its own. Read a numeric property with `toFloat(x.score)`, which answers
-  the float for every stored form. `toString(x.score)` answers a stored string as it is, and a stored number in
-  openCypher's text (`'0.95'`, `'1.0'`, `'7'`) from 4.6.0. The string `"0.95"` and the number 0.95 both answer
-  `'0.95'`. One form loses its type before any read. `SET r.score = 1.0` on a relationship stores the JSON
-  number `1`, so `toString(r.score)` answers `'1'`, as it does for the integer 1. A Cypher `CREATE` or `MERGE` stores
-  a relationship's float as Python spells it, so one Python spells with an exponent (`1e-07`, `1e+20`) reads back as
-  that string, and so does NaN or an infinity written by any Cypher write (`'nan'`, `'inf'`). To retype a node
-  property an earlier release's Python writer stored, when you know it is numeric, read it and write the number back
-  with `store_node` (pass `graph=` for a named graph), or from 4.7.0 with a Cypher `SET n.age = toInteger(n.age)`
-  (`toFloat` for a float), which stores the number. Before 4.7.0 that SET failed with SQLCODE -23, and a Cypher write
-  of a value with the stored text and another type left the string: `SET n.age = 30` over the string `'30'`, or
-  `WITH n, toInteger(n.age) AS a SET n.age = a`. IRIS writes no new value whose text equals the old one's; IVG now
-  writes such a value into the row itself (`Graph_KG.Prop_Set`).
-- **Check:** return the property next to the filter's answer and look at the types.
+### A relationship string written before 4.9.0 reads as the number it spells
+
+- **Symptom:** a relationship property an earlier release stored as a JSON string that spells a number
+  (`{"score": "0.95"}`, `{"n": "1"}`) reads in 4.9.0 as that number, as it did in 4.8.0: `RETURN r.score` and
+  `properties(r)` answer 0.95, `WHERE r.score = 0.95` matches it, and `ORDER BY` and arithmetic read it as the number.
+  Before 4.9.0 a Cypher `CREATE`, `SET` or `MERGE` stored every relationship number this way, so the reading keeps
+  those numbers numbers; it also reads a string an earlier release stored (`create_edge(qualifiers={"score": "0.95"})`,
+  a Cypher `{score: '0.95'}`) as the number. Only a string that spells a number as JSON does reads so: `".95"`,
+  `"1e20"` and `"inf"` stay strings. A value 4.9.0 writes keeps its type: a Cypher write stores a number as a JSON
+  number, and a string that spells a number carries a type marker, so `WHERE r.score = 0.95` matches the number and
+  `<> 0.95` the string, as openCypher does.
+- **Symptom (nodes):** a node number that `create_node`, `bulk_create_nodes`, `store_node` or another Python writer
+  stored under 4.6.3 or earlier is the text `'0.95'`, and reads as the string `'0.95'`, as in 4.8.0. A node string
+  4.9.0 or 4.8.0 wrote reads as the string.
+- **Symptom (NDJSON import):** `import_graph_ndjson` reads a `"kind"`-line file (the format `export_graph_ndjson`
+  writes, which has no header line) as a 4.8.0 export: a relationship qualifier that is a plain JSON string spelling a
+  number, a boolean, a list or a map (`"qualifiers": {"n": "1"}`) imports as that value. Write the string as
+  `{"$ivg_type": "string", "value": "1"}`, the form a 4.9.0 export writes it in, to keep it a string.
+- **Cause:** the upgrade gives every existing value the type 4.8.0 read it as and writes no type marker for it, and a
+  4.8.0 row does not record which of these strings were written as strings. An SQL `UPDATE` of a relationship row
+  that is not a 4.9.0 typed write (IVG 4.8.0, or your own SQL) drops the row's type markers, and every leaf of that
+  row then reads by its text in this way.
+- **Versions:** 4.9.0, for relationship values written by 4.8.0 and earlier and for rows updated outside 4.9.0's
+  writers. Before 4.9.0 every relationship string that spells a number read as the number, whoever wrote it, and so
+  did `WHERE r.score = 0.95`.
+- **Workaround:** write the values you know are strings again with 4.9.0, for example
+  `MATCH ()-[r:SCORED]->() WHERE r.source = 'survey' SET r.score = toString(r.score)`, which stores the string with
+  its marker. Numbers need nothing. For a node number an old Python writer stored as text, see
+  [To 4.6.4](migration/upgrading-from-older-releases.md#to-464-numbers-the-python-api-writes). `toFloat(x.score)`
+  answers the float for every stored form.
+- **Check:** `SELECT qualifiers FROM Graph_KG.rdf_edges WHERE s = ? AND p = ? AND o_id = ?` shows `"score": "0.95"`
+  (quoted) for such a string; 4.9.0 stores the number 0.95 as `"score": 0.95`.
+
+<!-- TODO(T072b): run this block on the release branch and confirm the answer. -->
 
 ```python
 engine.create_node("sc1", labels=["Scorer"])
-for q in ("q1", "q2"):
+for q in ("q1", "q2", "q3"):
     engine.create_node(q, labels=["Answer"])
 engine.create_edge("sc1", "SCORED", "q1", qualifiers={"score": 0.95})
 engine.create_edge("sc1", "SCORED", "q2", qualifiers={"score": ".95"})
-engine.execute_cypher(
-    "MATCH (:Scorer {id: 'sc1'})-[r:SCORED]->(q) WHERE r.score = 0.95 RETURN q.id ORDER BY q.id"
-)["rows"]
-# → [['q1'], ['q2']]
-```
-
-`q2`'s score is a string, so openCypher would answer `[['q1']]`. Reading the type back tells `".95"` apart, but not
-the string `"0.95"`:
-
-```python
-engine.create_node("q3", labels=["Answer"])
 engine.create_edge("sc1", "SCORED", "q3", qualifiers={"score": "0.95"})
 engine.execute_cypher(
     "MATCH (:Scorer {id: 'sc1'})-[r:SCORED]->(q) RETURN q.id, r.score ORDER BY q.id"
 )["rows"]
-# → [['q1', 0.95], ['q2', '.95'], ['q3', 0.95]]
-```
-
-A node number that 4.6.3 or earlier wrote through the API reads back as text (written here as the string it stored);
-`toFloat` reads every form as the number:
-
-```python
-engine.create_node("m1", labels=["Measure"], properties={"score": "0.95"})
-engine.execute_cypher("CREATE (:Measure {id: 'm2', score: 0.95})")
+# → [['q1', 0.95], ['q2', '.95'], ['q3', '0.95']]
 engine.execute_cypher(
-    "MATCH (m:Measure) RETURN m.id, m.score, toFloat(m.score) ORDER BY m.id"
+    "MATCH (:Scorer {id: 'sc1'})-[r:SCORED]->(q) WHERE r.score = 0.95 RETURN q.id ORDER BY q.id"
 )["rows"]
-# → [['m1', '0.95', 0.95], ['m2', 0.95, 0.95]]
+# → [['q1']]
 ```
 
-`toString` spells both as openCypher does, and the relationship scores above too (`q2`'s is the string `".95"`):
+On 4.8.0 the same calls answer `0.95` for `q3`, and the filter matches all three. After the upgrade, edges 4.8.0
+wrote read as `RETURN` read them there, and the filter agrees with `RETURN`: `q3`'s string still answers `0.95` and
+matches, until it is written again, and `q2`'s `'.95'` no longer matches.
 
-```python
-engine.execute_cypher("MATCH (m:Measure) RETURN m.id, toString(m.score) ORDER BY m.id")["rows"]
-# → [['m1', '0.95'], ['m2', '0.95']]
-engine.execute_cypher(
-    "MATCH (:Scorer {id: 'sc1'})-[r:SCORED]->(q) RETURN q.id, toString(r.score) ORDER BY q.id"
-)["rows"]
-# → [['q1', '0.95'], ['q2', '.95'], ['q3', '0.95']]
-```
+<a id="a-string-inf-is-an-infinity-to-a-number-filter"></a>
 
-### A string `'inf'` is an infinity to a number filter
+<!-- TODO(T073): integration still stores a Python-API node NaN or infinity as text (matrix cells node-N1-*-float_inf
+fail). If the node writers store a typed float by the release, delete this entry. -->
 
-- **Symptom:** a node property holding the string `'inf'`, `'-inf'`, `'Infinity'` or `'-Infinity'` compares as that
-  infinity in `=` and range filters: with `CREATE (:M {p: 'inf'})`, `MATCH (n:M) WHERE n.p >= $v` matches it for
-  `v = float('inf')`, and `n.p > -1e308` matches it too. openCypher matches no string against a number. `RETURN n.p`
-  reads it as the string `'inf'`. The strings `'nan'` and `'NaN'` match no number filter.
-- **Cause:** the Python API (`create_node`, `bulk_create_nodes`, `store_node` and the other Python writers) stores a
-  float infinity as the text `'inf'`, the same text and type a Cypher string `'inf'` is stored with, and the filters
-  read that text as the infinity so that the API's value matches (as 4.6.5 did). A Cypher-bound infinity
-  (`SET n.p = $v`) is stored as a number and is not affected.
-- **Versions:** all 4.x. Typed storage, planned for 4.8.0, is the fix.
-- **Workaround:** keep text that spells an infinity under a property name of its own, not beside numbers that a
-  filter compares.
-- **Check:** `MATCH (n) WHERE n.p IN ['inf', '-inf', 'Infinity', '-Infinity'] RETURN n` lists the nodes whose
-  property is such a string (or the API's stored infinity).
+### A node NaN or infinity the Python API writes is stored as text, and a number filter does not match it
 
-### A value written through the ledger is stored as its text
-
-- **Symptom:** `Changeset.set_property` (and a changeset's `create_node` / `upsert_node` properties) sends every
-  value as its text: 30 is the string `"30"`, `True` the string `"true"`. A number written through the ledger reads
-  back as a string (`n.p` answers `'30'`; a boolean's `'true'` reads as true, as any stored `'true'` does). And the
-  ledger cannot retype a value of the same text: setting 30 over a Cypher-stored number 30, or over a string `'30'`,
-  is the identical value the ledger skips (no write, no record), so the stored type stays as it was.
-- **Versions:** every release with the ledger (spec 213).
-- **Workaround:** write a value whose type matters with Cypher (`SET n.p = 30`, or `SET n.p = toInteger(n.p)` to
-  retype the text) or `store_node`, outside the changeset; read a ledger-written number with `toInteger()` or
-  `toFloat()`. Typed changesets come with typed storage, planned for 4.8.0.
-- **Check:** the ledger's record and the stored value are both the text.
-
-```python
-from iris_vector_graph.ledger.changeset import Changeset
-
-engine.ledger.enable()
-engine.execute_cypher("CREATE (:LedgerText {node_id: 'lt1', n: 30})")
-result = engine.ledger.commit(
-    Changeset(actor="docs", actor_type="example").set_property("lt1", "p", 30).set_property("lt1", "n", 30)
-)
-engine.execute_cypher("MATCH (x {node_id: 'lt1'}) RETURN x.p, x.n").rows
-# → [['30', 30]]
-[(m.attr, m.new) for m in engine.ledger.get_revision(result.revision.revision_id).records]
-# → [('p', '30')]
-```
+- **Symptom:** `create_node`, `bulk_create_nodes`, `store_node` and the other Python writers store a node float NaN or
+  infinity as the text `'nan'`, `'inf'` or `'-inf'`, and `RETURN n.p` reads it as that string. From 4.9.0 every filter
+  reads it the same way: with `create_node("m", properties={"p": float("inf")})`, `MATCH (n) WHERE n.p >= $v` with
+  `v = float('inf')` does not match it, and neither does `n.p > -1e308`. 4.8.0 matched both. A string `'inf'`,
+  `'Infinity'` or `'-Infinity'` is a string to every filter, as openCypher has it, whoever wrote it. A Cypher-bound
+  infinity (`SET n.p = $v`) is stored as a number, reads as the float and matches.
+- **Versions:** 4.9.0. From 4.6.5 to 4.8.0 the filters read the text `'inf'`, `'-inf'`, `'Infinity'` and
+  `'-Infinity'` as the infinity, so a string written as such matched a number filter too.
+- **Workaround:** write a node NaN or infinity with a Cypher parameter, `MATCH (n {id: $id}) SET n.p = $v`, which
+  stores the number; that also retypes one an earlier write stored as text.
+- **Check:** `MATCH (n) WHERE n.p IN ['nan', 'inf', '-inf', 'Infinity', '-Infinity'] RETURN n.id, n.p` lists the
+  nodes holding such text.
 
 ### By default the SHACL class hierarchy is read from every graph
 
@@ -495,40 +420,45 @@ GROUP BY graph_id` lists the hierarchy a default check reads; `ledger.shapes().g
 - **Check:** `engine.validate_shacl(shapes).violations` after the commit lists the nodes the new edge put under the
   shape.
 
-### A stored string that spells a boolean, a list or a map reads as one, and `"\u0000"` as the empty string
+<a id="a-stored-string-that-spells-a-boolean-a-list-or-a-map-reads-as-one-and-u0000-as-the-empty-string"></a>
 
-- **Symptom:** a property holding the string `'true'` or `'false'` reads back as the boolean `True` or `False`, one
-  holding JSON list or map text (`'[1, 2]'`, `'{"a": 1}'`) as the list or map, and one holding the one-character
-  string `"\u0000"` reads back as `''`, whichever writer stored it (`create_node`,
-  `create_edge`, `bulk_create_nodes`, NDJSON, Cypher `CREATE`, `SET` or `MERGE`) and on both paths: `RETURN x.p`,
-  `get_node()`, `properties(x)`, a whole node or relationship, `collect()`, a `WITH` column. openCypher reads back the
-  strings. Over a string that spells a list, `x.p + 1` answers the list (`[1, 2, 1]`). Only text that starts and ends
-  with `[` and `]`, or `{` and `}`, and parses as JSON reads as a list or map: `'[a]'`, `' [1]'` and `'[1, 2'` stay
-  strings, and so does a stored list holding NaN or an infinity (`[NaN]` is not JSON), which `get_node()` answered as
-  the list before 4.6.0. Filters and `ORDER BY` read the stored text, as before. Only a stored property does this: a
-  string the query builds (a literal, a parameter, a `WITH` of one, a string function, an `UNWIND` of a list the
-  query holds) answers the string, on `execute_cypher`, REST and Bolt and inside a list or map (4.6.0). In `ORDER BY`,
-  though, a string that spells a number or a list sorts as one, stored or not, for the same reason (the sort key reads
-  the text): `UNWIND ['7', '10', 'a', '[1]'] AS v RETURN v ORDER BY v` answers `'[1]', 'a', '7', '10'` (openCypher:
-  `'10', '7', '[1]', 'a'`), each still the string; `ORDER BY toString(v)` gives the text order. `size()` of a
-  stored string answers as for what it spells: TypeError for `'true'`, the list's length for `'[1, 2]'`.
-- **Cause:** neither store records a type the readers can rely on (see the entry above): a boolean is stored as the
-  text `true` or `false` and a list or map as its JSON, the same as those strings, and IRIS SQL keeps the empty string
-  as `$Char(0)`. Data on disk keeps its stored form, so 4.6.0 adds no type marker to it. A later release could mark
-  the strings that spell another type when they are written (an idea for a 4.7 spec; a string stored before that
-  would still read as it does now).
-- **Versions:** all 4.x for booleans and `"\u0000"`. A list or map read back as its JSON text everywhere but
-  `get_node()` before 4.6.0; from 4.6.0 every read answers the list or map, and so a string that spells one too.
-- **Workaround:** keep such values under a property that holds only strings and read it with a prefix of your own, or
-  store a flag as a boolean throughout.
+### A string written before 4.9.0 that spells a boolean, a list or a map reads as one, and `"\u0000"` as the empty string
+
+- **Symptom:** a property an earlier release stored holding the string `'true'` or `'false'` reads in 4.9.0 as the
+  boolean `True` or `False`, one holding JSON list or map text (`'[1, 2]'`, `'{"a": 1}'`) as the list or map, and one
+  holding the one-character string `"\u0000"` as `''`, as in 4.8.0, on nodes and relationships, through every reader,
+  filter and sort. openCypher reads back the strings. A string 4.9.0 writes reads as the string through every writer
+  and reader (`create_node`, `create_edge`, `bulk_create_nodes`, NDJSON, Cypher `CREATE`, `SET` and `MERGE`;
+  `RETURN x.p`, `get_node()`, `properties(x)`, a whole node or relationship, `collect()`, a `WITH` column, REST, Bolt
+  and GraphQL): it carries a type marker. Only text that starts and ends with `[` and `]`, or `{` and `}`, and parses
+  as JSON reads as a list or map: `'[a]'`, `' [1]'` and `'[1, 2'` stay strings.
+- **Cause:** a boolean is stored as the text `true` or `false` and a list or map as its JSON, the same bytes as those
+  strings, and IRIS SQL keeps the empty string as `$Char(0)`. The upgrade gives every existing value the type 4.8.0
+  read it as and writes no marker for it. An SQL `UPDATE` of the row that is not a 4.9.0 typed write (IVG 4.8.0, or
+  your own SQL) drops the row's markers, and its values then read this way.
+- **Versions:** 4.9.0, for values written by 4.8.0 and earlier and for rows updated outside 4.9.0's writers. Before
+  4.9.0 every such string read this way, whoever wrote it.
+- **Workaround:** write the values you know are strings again with 4.9.0: `SET n.flag = toString(n.flag)` for a
+  boolean spelling, or `SET n.text = $s` with the string as a parameter (`store_node` and `create_node` work too).
 - **Check:** `RETURN x.p` next to `toString(x.p)` shows the type.
+
+<!-- TODO(T072b): confirm whether US3 fixes the sort of a query-built string; if it does, delete this paragraph. -->
+
+In `ORDER BY`, a string the query builds that spells a number or a list sorts as one, though it reads as the string:
+`UNWIND ['7', '10', 'a', '[1]'] AS v RETURN v ORDER BY v` answers `'[1]', 'a', '7', '10'` (openCypher:
+`'10', '7', '[1]', 'a'`); `ORDER BY toString(v)` gives the text order.
+
+<!-- TODO(T072b): run this block on the release branch and confirm the answer. -->
 
 ```python
 engine.create_node("note1", labels=["Note"], properties={"text": "[1, 2]", "tags": ["a", "b"]})
 # → True
 engine.execute_cypher("MATCH (n:Note {id: 'note1'}) RETURN n.text, n.tags")["rows"]
-# → [[[1, 2], ['a', 'b']]]
+# → [['[1, 2]', ['a', 'b']]]
 ```
+
+On 4.8.0 the same calls answer `[[[1, 2], ['a', 'b']]]`, and so does a `note1` 4.8.0 wrote after the upgrade, until
+it is written again.
 
 <a id="an-element-of-a-collected-boolean-expression-read-by-position-answers-1-or-0"></a>
 
@@ -795,26 +725,6 @@ tables`), as such a write fails anyway (the entry below).
 - **Workaround:** write in the `UNWIND`'s own clauses, with no `WITH` between: `UNWIND $p AS e CREATE (:X {v: e})`
   writes one node per element; filter with a `WHERE` on a `MATCH`, or filter the list before passing it.
 - **Check:** the error names SQLCODE -119 and the query has a `WITH` between the `UNWIND` and the `CREATE`.
-
-### A boolean in an equality also matches a stored `'1'` or `'True'`
-
-- **Symptom:** an equality with a boolean against a stored property, `n.p = true`, `{p: true}`, `n.p = $b` with
-  `$b = true`, or an `UNWIND` element that is `true`, also matches a property holding the string `'1'` or `'True'`
-  (and `false` matches `'0'` and `'False'`). So `MATCH (n {id: true}) DETACH DELETE n` also deletes a node whose `id`
-  is the string `'1'`, and `UNWIND $p AS e MATCH (n) WHERE n.id = e DETACH DELETE n` with `true` in `$p` does too
-  (measured 2026-11-10, both routes). openCypher matches only a boolean.
-- **Cause:** a boolean and the string that spells it are stored as the same text (see "A stored string that spells
-  a boolean, a list or a map reads as one"), and IVG before 4.1.0 stored booleans as `'1'`/`'0'` (Cypher `CREATE`
-  and `SET`) or `'True'`/`'False'` (`create_node`, `create_edge`, the bulk loader). Since 4.1.0 a boolean is stored
-  as `'true'`/`'false'`, and an equality with one names every spelling, so rows those writers stored still match.
-  An `UNWIND` element compares as the same literal would (4.7.0; before, a `true` element was compared as `'1'`
-  only, missing a stored `true`, and a list element failed with SQLCODE -12).
-- **Versions:** 4.1.0 and later. The boolean legacy match goes away with typed storage, planned for 4.8.0.
-- **Workaround:** compare with the string you mean when the property holds strings (`n.id = '1'`, `{id: 'x'}`), and
-  keep booleans out of a parameter or list you match string ids with. To match only a boolean, check the stored text
-  too: `WHERE n.p = true AND toString(n.p) = 'true'`.
-- **Check:** `MATCH (n) WHERE n.p = true RETURN n.p, toString(n.p)` lists the rows the equality matches, with the
-  spelling each holds.
 
 ### The first large `UNWIND $rows ... MERGE` statement of a run is slow
 
