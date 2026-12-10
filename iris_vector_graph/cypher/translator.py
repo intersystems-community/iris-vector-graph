@@ -25441,11 +25441,29 @@ def _unwound_known_text(expr, sql, context) -> Optional[str]:
     )
 
 
-def _empty_as_iris_empty(json_text: str) -> str:
+def _empty_as_iris_empty(json_text: str, context=None) -> str:
     """A typed element's JSON (CY_RPJSON_T, CY_PJSON_T) with the empty string spelled "\\u0000": JSON_TABLE answers a
     JSON "" element as SQL '', which IRIS returns as NULL, and "\\u0000" as $Char(0), IRIS's own '', which the engine
-    reads as the empty string (4.6.0 R274), as it read 4.8.0's CY_REL_PROP leaf."""
+    reads as the empty string (4.6.0 R274), as it read 4.8.0's CY_REL_PROP leaf. A list an element is read out of by
+    CY_LIST_ELEM (`context._plain_empty_json`) keeps JSON's "": CY_LIST_ELEM reads it as '', and "\\u0000" is the
+    marked one-character NUL string's JSON too (spec 266 census item 5)."""
+    if getattr(context, "_plain_empty_json", False):
+        return json_text
     return f"COALESCE(NULLIF({json_text}, '\"\"'), '\"\\u0000\"')"
+
+
+@contextlib.contextmanager
+def _plain_empty_json(context, on: bool):
+    """When `on`, translate with a list's empty strings spelled as JSON spells them (`_empty_as_iris_empty`)."""
+    if not on:
+        yield
+        return
+    before = getattr(context, "_plain_empty_json", False)
+    context._plain_empty_json = True
+    try:
+        yield
+    finally:
+        context._plain_empty_json = before
 
 
 def _typed_path_leaf_text(expr, context) -> Optional[str]:
@@ -25459,7 +25477,9 @@ def _typed_path_leaf_text(expr, context) -> Optional[str]:
     if not col:
         return None
     leaf = f"{_fn('CY_JLEAF_T')}({_fn('JSON_VALUE')}({col}, '$.props'), '{_sql_literal(expr.property_name)}')"
-    return _empty_as_iris_empty(f"CASE WHEN ({col}) IS NULL OR SUBSTRING({col}, 1, 1) <> '{{' THEN 'null' ELSE {leaf} END")
+    return _empty_as_iris_empty(
+        f"CASE WHEN ({col}) IS NULL OR SUBSTRING({col}, 1, 1) <> '{{' THEN 'null' ELSE {leaf} END", context
+    )
 
 
 def _list_element_text_plain(expr, sql, context=None) -> Optional[str]:
@@ -25473,7 +25493,7 @@ def _list_element_text_plain(expr, sql, context=None) -> Optional[str]:
         sql = _rel_prop_scalar_read(sql)
         # spec 266: on a typed translation the leaf's JSON with its kind (a string a marker says is a string stays one)
         typed = _typed_rel_leaf_sql(sql, context, "CY_RPJSON_T", "'null'")
-        return _empty_as_iris_empty(typed) if typed else _json_leaf_text(sql)
+        return _empty_as_iris_empty(typed, context) if typed else _json_leaf_text(sql)
     if context is not None and _is_property_read(expr) and "?" not in sql and (
         "rdf_props" in sql or re.fullmatch(r"(%EXACT\()?p\d+\.val\)?", sql.strip())
     ):
@@ -25481,7 +25501,7 @@ def _list_element_text_plain(expr, sql, context=None) -> Optional[str]:
         # stored 'true' as the string "true": the number is CY_JSON_NUM's spelling (5.0), the stored boolean text
         # the boolean, anything else JSON_ARRAY's string as before
         text = _node_value_json_text(sql)
-        return _empty_as_iris_empty(text) if text.startswith(f"{_fn('CY_PJSON_T')}(") else text
+        return _empty_as_iris_empty(text, context) if text.startswith(f"{_fn('CY_PJSON_T')}(") else text
     if (
         context is not None
         and "?" not in sql
@@ -27695,7 +27715,8 @@ def _expr_subscript(expr, context, segment):
             f"CASE WHEN {base_sql} IS NULL OR SUBSTRING({base_sql}, 1, 1) <> '[' THEN {value} "
             f"ELSE {_row_error_sql(_LIST_INDEX_MSG, base_sql)} END"
         )
-    base_sql = translate_expression(base, context, segment=segment)
+    with _plain_empty_json(context, getattr(context, "_typed_list_elem", None) is expr):
+        base_sql = translate_expression(base, context, segment=segment)
     if (
         isinstance(idx, ast.Literal)
         and isinstance(idx.value, int)
@@ -33922,8 +33943,11 @@ def _expr_function_body(expr, context, segment):
     outer = getattr(context, "_inline_param_segment", None)
     if segment != "inline":
         context._inline_param_segment = segment
+    # the list CY_LIST_ELEM reads the element out of (_empty_as_iris_empty)
+    list_elem_read = fn in ("head", "last") and getattr(context, "_typed_list_elem", None) is expr
     try:
-        args = [_translate_arg(a) for a in expr.arguments]
+        with _plain_empty_json(context, list_elem_read):
+            args = [_translate_arg(a) for a in expr.arguments]
     finally:
         context._inline_param_segment = outer
     if fn == "abs" and len(args) == 1 and "?" not in args[0] and not isinstance(expr.arguments[0], ast.SubscriptExpression):

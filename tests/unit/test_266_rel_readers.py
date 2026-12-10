@@ -211,12 +211,12 @@ def test_the_python_routes_select_the_typed_map_on_a_typed_namespace():
     assert _qualifiers_column("Graph_KG", False) == "qualifiers"
 
 
-@pytest.mark.parametrize("cypher, fn", [("MATCH (a)-[r:R]->(b) RETURN [r.k, 1 + 1][0]", "CY_RPJSON_T"),
-                                        ("MATCH (n) RETURN [n.k, 1 + 1][0]", "CY_PJSON_T")])
+@pytest.mark.parametrize("cypher, fn", [("MATCH (a)-[r:R]->(b) RETURN [r.k, 1 + 1]", "CY_RPJSON_T"),
+                                        ("MATCH (n) RETURN [n.k, 1 + 1]", "CY_PJSON_T")])
 def test_an_empty_string_in_a_list_is_iris_empty_string(cypher, fn):
     """JSON_TABLE answers a JSON "" element as SQL '', which IRIS returns as NULL; "\\u0000" is IRIS's '' ($Char(0)),
-    which the engine reads as the empty string (4.6.0 R274), as 4.8.0's CY_REL_PROP leaf was. The list holds an
-    expression, so it is read through JSON_TABLE (`[r.k][0]` alone is `r.k`: _pick_literal_list_element)."""
+    which the engine reads as the empty string (4.6.0 R274), as 4.8.0's CY_REL_PROP leaf was. An element read out of
+    the list by CY_LIST_ELEM keeps JSON's "" (test_266_list_element_pick)."""
     sql = _sql(_q(cypher))
     assert "COALESCE(NULLIF(" in sql and f"Graph_KG.{fn}(" in sql
     assert "'\"\"'), '\"\\u0000\"')" in sql

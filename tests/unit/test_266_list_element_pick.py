@@ -168,3 +168,42 @@ def test_a_list_known_before_the_query_runs_is_left_to_the_constant_fold(cypher,
     before = _sql(_q(cypher, params=params))
     monkeypatch.setattr(translator, "_pick_literal_list_element", lambda q, params=None: q)
     assert _sql(_q(cypher, params=params)) == before
+
+
+_NUL_SPELLING = "'\"\\u0000\"'"
+
+
+@pytest.mark.parametrize("typed", [True, False])
+@pytest.mark.parametrize(
+    "cypher",
+    [
+        "MATCH (n) RETURN [n.p, size(n.q)][0] AS v",
+        "MATCH (n) RETURN head([n.p, size(n.q)]) AS v",
+        "MATCH (n) RETURN last([size(n.q), n.p]) AS v",
+        "MATCH (n) RETURN [n.p, size(n.q)][n.i] AS v",
+        "MATCH (n) RETURN collect(n.p)[0] AS v",
+        "MATCH (a)-[r:T]->(b) RETURN [r.p, size(r.q)][0] AS v",
+        "MATCH (a)-[r:T]->(b) RETURN head([r.p, size(r.q)]) AS v",
+        "MATCH (a)-[r:T]->(b) RETURN collect(r.p)[0] AS v",
+    ],
+)
+def test_a_list_an_element_is_read_from_spells_the_empty_string_as_json_does(cypher, typed):
+    """CY_LIST_ELEM reads a JSON "" element as the empty string. "\\u0000", the spelling JSON_TABLE needs, is the
+    marked one-character NUL string's JSON too, so `[n.p, size(n.q)][0]` of a stored '' answered '\\x00'."""
+    select = _select(_q(cypher, typed))
+    if typed:
+        assert "CY_LIST_ELEM(" in select
+    assert _NUL_SPELLING not in select
+
+
+@pytest.mark.parametrize(
+    "cypher",
+    [
+        "MATCH (n) RETURN [n.p, size(n.q)] AS v",
+        "MATCH (n) RETURN collect(n.p) AS v",
+        "MATCH (a)-[r:T]->(b) RETURN [r.p, size(r.q)] AS v",
+    ],
+)
+def test_a_whole_list_keeps_the_empty_string_spelling(cypher):
+    """The list itself is read by the engine's list rule ("\\u0000" is ''), unchanged."""
+    assert _NUL_SPELLING in _select(_q(cypher))
