@@ -24,7 +24,7 @@ def FLOAT_GUARD(var: str) -> str:  # noqa: N802  (stands for typed_kinds.node_fl
     """FloatText's shape for string text `var`: nan, inf, -inf, or a digit after an optional - with a . or an e."""
     return (f'((({var} = "nan") || ({var} = "inf") || ({var} = "-inf") || '
             f'(($Find("0123456789", $Extract({var}, 1 + ($Extract({var}) = "-"))) > 1) && '
-            f'($Find({var}, ".") + $Find({var}, "e")))) && ($ASCII($ListBuild({var}), 2) < 3))')
+            f'($Find({var}, ".") + $Find({var}, "e")))) && ($ListBuild({var}) = $ListBuild({var} _ "")))')
 
 
 def _guard(var: str) -> str:
@@ -84,12 +84,12 @@ def test_the_case_spelling_is_built_from_the_twins_table():
 
 #: Graph.KG.Cypher.TypedCmp.SortKey's rule for an unmarked stored value (tag "v"), which the executor's typed OrderKey
 #: and EmitGroups spell inline (one call per key, as the untyped key costs): change both
-TYPED_V_RULE = 'Quit:(pK="v")&&($ASCII($ListBuild(pV), 2)<3)&&($IsValidNum(pV)||(pV="NaN")) "l"_pV'
+TYPED_V_RULE = 'Quit:(pK="v")&&($ListBuild(pV) = $ListBuild(pV _ ""))&&($IsValidNum(pV)||(pV="NaN")) "l"_pV'
 
 
 def _typed_key(var: str) -> str:
     return (f'$Select({var} = "": "z", $Extract({var}) = "[": ##class(Graph.KG.Cypher.TypedCmp).SortKey({var}, "v"), '
-            f'($ASCII($ListBuild({var}), 2) < 3) && ($IsValidNum({var}) || ({var} = "NaN")): "l" _ {var}, '
+            f'($ListBuild({var}) = $ListBuild({var} _ "")) && ($IsValidNum({var}) || ({var} = "NaN")): "l" _ {var}, '
             f'1: ##class(Graph.KG.Cypher.SortKey).Key({var}, "x"))')
 
 
@@ -196,24 +196,27 @@ def test_a_typed_sort_key_costs_one_call_per_value(method, var):
         if "TypedCmp" in value:
             assert cond.strip() == f'$Extract({var}) = "["', (method, alt)
     if method == "OrderKey":
-        # the whole method, per matched row: Props.Get, then the guarded Typed (a marker lookup) or the key
-        assert body.count("##class(") + body.count("..") <= 7, body
+        # the whole method, per matched row: Props.Get, then the guarded Typed (a marker lookup) or the key; the fast
+        # path's key is its own Quit's (perf-g C1b), so SortKey.Key(tVal, "x") is written twice and called once
+        assert body.count("##class(") + body.count("..") <= 8, body
 
 
 def test_a_typed_group_is_found_by_its_values_distinct_keys():
     """A typed plan's aggregate groups by value, as SQL's typed GROUP BY does (CY_SORT_T(x, 'd')): a key list not met
     before joins the group of an equal one (NewGroup, by GroupKey: each value's TypedCmp.SortKey kind "d"), so 1 and
-    1.0 are one group and 'true' and true two. Every new group, interpreted (GroupOf) or compiled (Gen), is NewGroup's."""
+    1.0 are one group and 'true' and true two. Every new group another key list can equal, interpreted (GroupOf) or
+    compiled (Gen), is NewGroup's; an untyped plan's, and one plain text's, is made inline (test_266_group_fast_path)."""
     text = EXEC.read_text()
     group_of = _method(text, "GroupOf")
-    assert group_of.count("..NewGroup(.pQ, tVals)") == 2
-    assert '$Increment(^||IVG.CypherRun("g")), ^||IVG.CypherRun("g", tG) = $Char(1)_tVals' not in group_of
+    # short values, a JSON that fits a subscript, and a longer JSON (the "grpl" chain)
+    assert group_of.count("..NewGroup(.pQ, tVals)") == 3
+    assert group_of.count('$Increment(^||IVG.CypherRun("g")), ^||IVG.CypherRun("g", tG) = $Char(1)_tVals') == 1
     new = _method(text, "NewGroup")
     assert 'Set tTyped = $Get(pQ("typed"))' in new and "If tTyped {" in new and "..GroupKey(.pQ, pVals)" in new
     key = _method(text, "GroupKey")
     assert '##class(Graph.KG.Cypher.TypedCmp).SortKey(tV, "d")' in key and "$ListData(pVals, tJ)" in key
     gen = GEN.read_text()
-    assert "..NewGroup(.pQ, kv)" in gen and 'Set g = $Increment(^||IVG.CypherRun(""g""))' not in gen
+    assert gen.count("..NewGroup(.pQ, kv)") == 1 and gen.count('Set g = $Increment(^||IVG.CypherRun(""g""))') == 1
 
 
 def test_a_typed_groups_sort_key_reads_a_found_empty_string_as_the_empty_string():

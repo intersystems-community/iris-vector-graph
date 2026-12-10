@@ -106,6 +106,34 @@
    "neo4j_property": "accepted",
    "source": "TCK clauses/create/Create1.feature [8] (a string property returns the string); TCK expressions/literals/Literals7.feature [17] and Literals8.feature [17] (text that looks like a list or map is a string); Neo4j: a property value has the type of the value written (Cypher Manual, Values and types, property types)"
   },
+  "str_263_a": {
+   "kind": "string",
+   "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1",
+   "present": true,
+   "neo4j_property": "accepted",
+   "source": "TCK clauses/create/Create1.feature [8] (a string property returns the string); TCK expressions/literals/Literals6.feature [6] (a 100-character string returns whole); Neo4j: a property value has the type of the value written (Cypher Manual, Values and types, property types)"
+  },
+  "str_263_b": {
+   "kind": "string",
+   "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa2",
+   "present": true,
+   "neo4j_property": "accepted",
+   "source": "TCK clauses/create/Create1.feature [8] (a string property returns the string); TCK expressions/literals/Literals6.feature [6] (a 100-character string returns whole); Neo4j: a property value has the type of the value written (Cypher Manual, Values and types, property types)"
+  },
+  "str_259_digits": {
+   "kind": "string",
+   "value": "1111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111",
+   "present": true,
+   "neo4j_property": "accepted",
+   "source": "TCK clauses/create/Create1.feature [8] (a string property returns the string); TCK expressions/literals/Literals6.feature [6] (a 100-character string returns whole); Neo4j: a property value has the type of the value written (Cypher Manual, Values and types, property types)"
+  },
+  "str_132_wide": {
+   "kind": "string",
+   "value": "\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u0401\u04011",
+   "present": true,
+   "neo4j_property": "accepted",
+   "source": "TCK clauses/create/Create1.feature [8] (a string property returns the string); TCK expressions/literals/Literals6.feature [6] (a 100-character string returns whole); Neo4j: a property value has the type of the value written (Cypher Manual, Values and types, property types)"
+  },
   "int_1": {
    "kind": "integer",
    "value": 1,

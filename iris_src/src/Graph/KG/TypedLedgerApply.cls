@@ -200,21 +200,19 @@ ClassMethod NodeMarker(pKind As %String, pText As %String) As %String
 /// typed_kinds.node_reading_480 for a value with no marker).
 ClassMethod NodeValue(pV As %RawString, pMark As %String, Output pKind As %String, Output pText As %String)
 {
-    If $Length(pV) < 40 {
-        Set tT = $ASCII($ListBuild(pV), 2)
-        If (tT = 8) || (tT = 9) {
-            Set pKind = "float", pText = ..FloatText(pV)
-            Quit
+    Set tT = $Select($ListBuild(pV) = $ListBuild(pV _ ""): 1, 1: $ASCII($ListBuild(pV), 2))
+    If (tT = 8) || (tT = 9) {
+        Set pKind = "float", pText = ..FloatText(pV)
+        Quit
+    }
+    If (tT > 3) && (tT < 8) {
+        // an IRIS integer, or a decimal number another writer bound (a float by value)
+        If ("" _ pV) [ "." {
+            Set pKind = "float", pText = ..FloatText($Double(pV))
+        } Else {
+            Set pKind = "integer", pText = "" _ pV
         }
-        If (tT > 3) && (tT < 8) {
-            // an IRIS integer, or a decimal number another writer bound (a float by value)
-            If ("" _ pV) [ "." {
-                Set pKind = "float", pText = ..FloatText($Double(pV))
-            } Else {
-                Set pKind = "integer", pText = "" _ pV
-            }
-            Quit
-        }
+        Quit
     }
     If pMark = "S" {
         Set pKind = "string", pText = pV

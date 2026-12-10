@@ -152,12 +152,28 @@ def node_float_text(stored: str) -> bool:
     return digit != "" and digit in "0123456789" and ("." in stored or "e" in stored)
 
 
+#: Whether ObjectScript value `{v}` is text, at any length and either width ('' too); false for an integer, a decimal
+#: and a $DOUBLE, which concatenation turns into their text. The second byte of `$ListBuild(v)` is its type only
+#: while the item's header is one byte: a string of 255+ bytes has a longer header, whose second byte is its length.
+#: Graph.KG.Cypher.TypedCmp.IsText is this text (tests/unit/test_266_listbuild_probe.py).
+TEXT_OS = '($ListBuild({v}) = $ListBuild({v} _ ""))'
+#: The `$ListBuild` type of `{v}`: 1 for text (TEXT_OS), else a number's type byte (4 and 5 an integer, 6 and 7 a
+#: decimal, 8 and 9 a $DOUBLE), which a number's one-byte header always holds. TypedCmp.LBType is this text.
+LB_TYPE_OS = '$Select($ListBuild({v}) = $ListBuild({v} _ ""): 1, 1: $ASCII($ListBuild({v}), 2))'
+#: Whether `{v}` is plain text: a string other than '' whose typed key is "l" and its text, so that no other value
+#: equals it but its marked-S twin (it starts with none of $Char(1), a digit, - + . space, P, [ or { and is none of
+#: 'true', 'false', 'NaN'). Graph.KG.Cypher.Exec's Plain is this rule over a key list; GroupOf and Gen inline it for a
+#: key list of one (tests/unit/test_266_group_fast_path.py).
+PLAIN_TEXT_OS = ('(({v} \'= "") && ' + TEXT_OS + ' && \'($Char(1)_"0123456789-+. P[{{"[$Extract({v}))'
+                 ' && ({v} \'= "true") && ({v} \'= "false") && ({v} \'= "NaN"))')
+
+
 def node_float_guard_os(var: str) -> str:
     """The ObjectScript the node readers add to their guard for text `var`: `node_float_text`, and the bytes are text
-    (an IRIS number spells its kind; `$ListBuild` type 1 or 2). No `'` or `?`: it goes into SQL function DDL."""
+    (an IRIS number spells its kind; TEXT_OS). No `'` or `?`: it goes into SQL function DDL."""
     return (f'((({var} = "nan") || ({var} = "inf") || ({var} = "-inf") || '
             f'(($Find("0123456789", $Extract({var}, 1 + ($Extract({var}) = "-"))) > 1) && '
-            f'($Find({var}, ".") + $Find({var}, "e")))) && ($ASCII($ListBuild({var}), 2) < 3))')
+            f'($Find({var}, ".") + $Find({var}, "e")))) && {TEXT_OS.format(v=var)})')
 
 
 #: node_guard as a table on the first character of the text, for the native executor's $Case spelling
@@ -193,7 +209,7 @@ def node_guard_case_os(var: str) -> str:
     """`node_guard` for string text `var` as one ObjectScript $Case on its first character (`NODE_GUARD_FIRST`), the
     native executor's spelling: a first character no marked text starts with decides in one comparison. Equal to the
     node readers' chain (`node_float_guard_os` and the texts and prefixes before it) on every text."""
-    text = f"($ASCII($ListBuild({var}), 2) < 3)"
+    text = TEXT_OS.format(v=var)
     has_float = f'($Find({var}, ".") + $Find({var}, "e"))'
 
     def digit(pos: int) -> str:

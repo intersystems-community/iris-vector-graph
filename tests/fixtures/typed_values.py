@@ -43,6 +43,14 @@ class Case:
 _FORTY = "abcdefghij" * 4
 _FORTY_LIST = "[" + ", ".join(["1"] * 12 + ["22"]) + "]"  # 40 characters of text that parses as a JSON list
 assert len(_FORTY) == 40 and len(_FORTY_LIST) == 40
+#: Strings of 255+ bytes, whose $ListBuild header is $Char(0) and the length: its second byte is the length's low byte,
+#: (length + 1) mod 256, which a probe of that byte alone read as a type: 263 characters as a $DOUBLE (8), 259 as an
+#: integer (4); 132 16-bit characters (264 bytes) as a $DOUBLE (9). Two of 263 differ in their last character only.
+LONG_263_A = "a" * 262 + "1"
+LONG_263_B = "a" * 262 + "2"
+LONG_259_DIGITS = "1" * 259
+LONG_132_WIDE = "\u0401" * 131 + "1"
+assert len(LONG_263_A) == len(LONG_263_B) == 263 and len(LONG_259_DIGITS) == 259 and len(LONG_132_WIDE) == 132
 
 CASES: Tuple[Case, ...] = (
     # strings that spell another kind, or a mark (spec Edge Cases; data-model.md "strings that get the marker S")
@@ -85,8 +93,17 @@ CASES: Tuple[Case, ...] = (
     Case("map_nested", {"a": {"b": [1, 2]}}),
 )
 
-CASE_BY_ID: Dict[str, Case] = {c.id: c for c in CASES}
-assert len(CASE_BY_ID) == len(CASES), "duplicate case id"
+#: Strings of 255+ bytes (spec 266: the $ListBuild type probe). Apart from CASES: an id built from a value, or a value
+#: used as an endpoint id, cannot hold them; the filter matrix (tests/e2e/typed266_filters.py) writes them with CASES.
+LONG_CASES: Tuple[Case, ...] = (
+    Case("str_263_a", LONG_263_A, "263 characters: a $ListBuild type probe of its second byte reads a $DOUBLE"),
+    Case("str_263_b", LONG_263_B, "str_263_a but its last character: never equal to it"),
+    Case("str_259_digits", LONG_259_DIGITS, "259 digits: text that spells a number, read by a type probe as an integer"),
+    Case("str_132_wide", LONG_132_WIDE, "132 16-bit characters (264 bytes): read by a type probe as a $DOUBLE"),
+)
+
+CASE_BY_ID: Dict[str, Case] = {c.id: c for c in CASES + LONG_CASES}
+assert len(CASE_BY_ID) == len(CASES) + len(LONG_CASES), "duplicate case id"
 
 
 @dataclass(frozen=True)

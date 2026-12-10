@@ -17,7 +17,7 @@ ClassMethod GetT(pGraph As %String, pS As %String, pKey As %String, Output pFoun
 	Quit:'pFound tVal
 	// a row always has a non-empty s and key; an empty one has no marker (and is no subscript)
 	Quit:(pS="")||(pKey="") tVal
-	If (tVal = "") || (tVal = "true") || (tVal = "false") || ($Extract(tVal) = "[") || ($Extract(tVal) = "{") || ($Extract(tVal) = $Char(1)) || (((tVal = "nan") || (tVal = "inf") || (tVal = "-inf") || (($Find("0123456789", $Extract(tVal, 1 + ($Extract(tVal) = "-"))) > 1) && ($Find(tVal, ".") + $Find(tVal, "e")))) && ($ASCII($ListBuild(tVal), 2) < 3)) {
+	If (tVal = "") || (tVal = "true") || (tVal = "false") || ($Extract(tVal) = "[") || ($Extract(tVal) = "{") || ($Extract(tVal) = $Char(1)) || (((tVal = "nan") || (tVal = "inf") || (tVal = "-inf") || (($Find("0123456789", $Extract(tVal, 1 + ($Extract(tVal) = "-"))) > 1) && ($Find(tVal, ".") + $Find(tVal, "e")))) && ($ListBuild(tVal) = $ListBuild(tVal _ ""))) {
 		Set pKind = $Get(^IVG.PropType($Select(pGraph = "": $Char(0), 1: pGraph), pS, pKey))
 	}
 	Quit:(pKind="S")&&(tVal="") $Char(0)
@@ -111,11 +111,9 @@ ClassMethod RowBySQL(pId As %RawString, pTable As %String) As %RawString [ Priva
 ClassMethod TypedT(pV As %RawString, pGraph As %RawString, pS As %RawString, pKey As %RawString) As %RawString
 {
 	Quit:pV="" pV
-	If $Length(pV) < 400 {
-		Set tT = $ASCII($ListBuild(pV), 2)
-		Quit:(tT=8)||(tT=9) $Char(1)_"D"_pV
-		Quit:(tT>3)&&(tT<8) $Char(1)_"N"_pV
-	}
+	Set tT = $Select($ListBuild(pV) = $ListBuild(pV _ ""): 1, 1: $ASCII($ListBuild(pV), 2))
+	Quit:(tT=8)||(tT=9) $Char(1)_"D"_pV
+	Quit:(tT>3)&&(tT<8) $Char(1)_"N"_pV
 	Set tM = $Select((pS = "") || (pKey = ""): "", 1: $Get(^IVG.PropType($Select(pGraph = "": $Char(0), 1: pGraph), pS, pKey)))
 	Quit:tM="S" $Char(1)_"S"_pV
 	Quit:(tM="B")||(tM="L")||(tM="M") $Char(1)_"J"_pV
