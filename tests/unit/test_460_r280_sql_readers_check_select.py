@@ -22,7 +22,9 @@ CHECK = "##class(Graph.KG.SqlPrivilege).RequireSelect("
 #: (they check the write privilege instead, R289: tests/unit/test_460_r289_sql_writers_check_write.py), and the route
 #: guard, which answers 0 or a refusal and no row. Prop_Set (4.7.0) writes a node property's val slot and answers the
 #: value it was given: it reads the row only to check it holds the old value, after RequireWrite.
-NOT_READERS = {"backfill_temporal_rows", "rebuild_edge_indices", "kg_VEC_ROUTE_GUARD", "Prop_Set"}
+#: Kill_Stale_Markers and Set_Markers (4.9.0 B4) write a bulk load's type markers, after RequireWrite.
+NOT_READERS = {"backfill_temporal_rows", "rebuild_edge_indices", "kg_VEC_ROUTE_GUARD", "Prop_Set",
+               "Kill_Stale_Markers", "Set_Markers"}
 #: The Graph.KG classes a body may name before its check: Adjacency.Indexed() reads the class dictionary only.
 BEFORE_CHECK = {"Graph.KG.SqlPrivilege", "Graph.KG.Adjacency"}
 

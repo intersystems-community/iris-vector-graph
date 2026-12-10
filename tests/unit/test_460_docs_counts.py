@@ -100,8 +100,9 @@ def test_the_docs_state_counts_this_test_reads():
 #: updates; US2's walks CY_VLP_PATHS_T and CY_VLP_CHAIN_T, on the read path the same way; US1's CY_MARK_PROP_T, the
 #: node writers' value expression; and US4's CY_TYPED_AT and CY_RPROP_AT, the as-of readers, which read only their
 #: arguments. Spec 266's SET from an expression: CY_TMARK_X, CY_TARITH_X, CY_TLIST_X, CY_PVAL_X, CY_PLETTER_X,
-#: CY_QSET_X and CY_QWRITES_X (Graph.KG.Cypher.TypedSet), which answer from their arguments alone.
-ADDED_SINCE_460 = {"projected": 4, "catalog": 37, "routines": 33, "read_path": 32}
+#: CY_QSET_X and CY_QWRITES_X (Graph.KG.Cypher.TypedSet), which answer from their arguments alone. B4:
+#: Kill_Stale_Markers and Set_Markers (Graph.KG.SqlProcs), BulkLoader's markers over SQL.
+ADDED_SINCE_460 = {"projected": 6, "catalog": 39, "routines": 33, "read_path": 32}
 
 
 @pytest.mark.parametrize("doc, what, number, context", _stated(), ids=lambda v: v if isinstance(v, str) else None)

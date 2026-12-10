@@ -120,12 +120,12 @@ def _around() -> dict:
 
 
 def test_the_writers_found_are_the_ones_named():
-    """Spec 266 adds three: the typed writers set and kill the type markers of the rows (^IVG.PropType for rdf_props,
+    """Spec 266 adds five: the typed writers set and kill the type markers of the rows (^IVG.PropType for rdf_props,
     ^IVG.QualType for rdf_edges), globals the tables' privileges do not cover; CY_MARK_PROP_T is the node writers'
-    value expression (US1)."""
+    value expression (US1); Kill_Stale_Markers and Set_Markers are BulkLoader's (B4)."""
     writers = _data_writes()
     assert set(writers) == {"backfill_temporal_rows", "rebuild_edge_indices", "CY_SET_PROP_T", "CY_SET_QUAL_T",
-                            "CY_MARK_PROP_T"}, writers
+                            "CY_MARK_PROP_T", "Kill_Stale_Markers", "Set_Markers"}, writers
     assert writers["backfill_temporal_rows"] == [(("Graph.KG.Adjacency", "AssertTemporalRow"), "&SQL")]
     assert writers["rebuild_edge_indices"] == [(("Graph.KG.Ledger", "RebuildEdgeIndices"), "DYNAMIC BUILD INDEX")]
     assert writers["CY_SET_PROP_T"] == [(("Graph.KG.TypedStore", "KillProp"), "^IVG.PropType"),
@@ -133,7 +133,18 @@ def test_the_writers_found_are_the_ones_named():
     assert writers["CY_SET_QUAL_T"] == [(("Graph.KG.TypedStore", "KillQual"), "^IVG.QualType"),
                                         (("Graph.KG.TypedStore", "SetQual"), "^IVG.QualType")]
     assert writers["CY_MARK_PROP_T"] == writers["CY_SET_PROP_T"]
-    assert set(_around()) == {"backfill_temporal_rows", "CY_SET_PROP_T", "CY_SET_QUAL_T", "CY_MARK_PROP_T"}
+    assert set(_around()) == {"backfill_temporal_rows", "CY_SET_PROP_T", "CY_SET_QUAL_T", "CY_MARK_PROP_T",
+                              "Kill_Stale_Markers", "Set_Markers"}
+    # 4.9.0 B4: BulkLoader's markers over SQL, so a loader holding SQL privileges only needs no Native API privilege
+    assert {w for _m, w in writers["Kill_Stale_Markers"]} == {"^IVG.PropType", "^IVG.QualType"}
+    assert {w for _m, w in writers["Set_Markers"]} == {"^IVG.PropType", "^IVG.QualType"}
+
+
+def test_the_bulk_marker_procedures_check_insert_on_the_table_their_store_names():
+    """A bulk load inserts its rows, then kills and sets the markers at their keys: INSERT on rdf_props for "props",
+    on rdf_edges for "edges" (spec 266 B4)."""
+    for name in ("Kill_Stale_Markers", "Set_Markers"):
+        assert CHECK + '..Table($Case(pStore, "props": "rdf_props", : "rdf_edges")), "i")' in _routines()[name][1]
 
 
 @pytest.mark.parametrize("name, table, actions", [("CY_SET_PROP_T", "rdf_props", "iu"),

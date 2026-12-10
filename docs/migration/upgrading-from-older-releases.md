@@ -103,6 +103,9 @@ transaction.
   as a JSON number, so `1.0`, `1e+20` and `1e-07` read back as floats, and NaN and the infinities as NaN and the
   infinities, not as strings. `-0.0` reads back as `-0.0` from `RETURN r.w` and `properties(r)`; 4.8.0's `RETURN r.w`
   answered `0.0`.
+- **A SQL-only `BulkLoader` user needs no new grant.** Setup grants EXECUTE to `_PUBLIC` on the IVG Schema's
+  `Kill_Stale_Markers` and `Set_Markers`, which the loader marks its values through; each checks the caller's
+  INSERT on the table the markers describe before it writes one.
 - **Temporal edge attributes are typed.** The `attrs` of `create_edge_temporal`, `bulk_create_edges_temporal`, an
   NDJSON `temporal_edge` line and a changeset's `create_temporal_edge` read back with their types from
   `get_edge_attrs`, `iter_edges_in_window`, `get_latest_edges` and `export_temporal_edges_ndjson`: a string `'0.95'`

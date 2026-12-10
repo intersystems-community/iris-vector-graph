@@ -196,6 +196,44 @@ ClassMethod SetQualJson(pGraph As %RawString = "", pS As %RawString = "", pP As 
 	Quit ..SetQual(pGraph, pS, pP, pO, pEkey, pJson)
 }
 
+/// SetQual for each row of pJson, a JSON array of [s, p, o_id, ekey, {"leaf": "kind", ...}], in pGraph; answers how
+/// many rows it marked. For a bulk writer that inserts its rows first and marks them after (BulkLoader.load_edges).
+ClassMethod SetQualKeys(pGraph As %RawString = "", pJson As %String = "") As %Integer
+{
+	Set tN = 0
+	Set tIt = ##class(%DynamicArray).%FromJSON(pJson).%GetIterator()
+	While tIt.%GetNext(, .tRow) {
+		Set tMarks = tRow.%Get(4)
+		Set tOverrides = $Select($IsObject(tMarks): tMarks.%ToJSON(), 1: "")
+		Do ..SetQual(pGraph, tRow.%Get(0), tRow.%Get(1), tRow.%Get(2), tRow.%Get(3), tOverrides)
+		Set:tOverrides'="" tN = tN + 1
+	}
+	Quit tN
+}
+
+/// Kill the markers at the natural keys a bulk load inserted, answering how many there were: pJson is [[s, key], ...]
+/// for pStore "props" (KillPropKeys), [[s, p, o_id, ekey], ...] for "edges" (KillQualKeys). Throws for another store.
+/// SQL callers reach it through the IVG Schema's Kill_Stale_Markers, which checks their INSERT first.
+ClassMethod KillStaleMarkers(pStore As %String = "", pGraph As %RawString = "", pJson As %String = "") As %Integer
+{
+	Quit:pStore="props" ..KillPropKeys(pGraph, pJson)
+	Quit:pStore="edges" ..KillQualKeys(pGraph, pJson)
+	Throw ##class(%Exception.General).%New("IVGTypedStore", 5001, , "type markers: the store is props or edges, not "_pStore)
+}
+
+/// Set the markers of the values a bulk load inserted, answering how many it set: pJson is [[s, key, kind], ...] for
+/// pStore "props" (SetPropKeys, only where the namespace stores typed values, On), [[s, p, o_id, ekey, {"leaf":
+/// "kind"}], ...] for "edges" (SetQualKeys). Throws for another store. SQL callers reach it through Set_Markers.
+ClassMethod SetMarkers(pStore As %String = "", pGraph As %RawString = "", pJson As %String = "") As %Integer
+{
+	If pStore = "props" {
+		Quit:'..On() 0
+		Quit ..SetPropKeys(pGraph, pJson)
+	}
+	Quit:pStore="edges" ..SetQualKeys(pGraph, pJson)
+	Throw ##class(%Exception.General).%New("IVGTypedStore", 5001, , "type markers: the store is props or edges, not "_pStore)
+}
+
 /// The row's marker, $ListBuild(leaf, kind, ...) sorted by leaf, "" when it has none.
 ClassMethod GetQual(pGraph As %RawString = "", pS As %RawString = "", pP As %RawString = "", pO As %RawString = "", pEkey As %RawString = "") As %RawString [ CodeMode = expression ]
 {
