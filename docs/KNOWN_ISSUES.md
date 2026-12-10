@@ -272,15 +272,27 @@ coalesce(n.c, 0) + 1`, `CASE`, `size(n.id)`), or the merged relationship's own p
 - **Workaround:** a `SET` after the `MERGE`, which computes the value on every path:
   `MERGE (n:L {id: $id}) SET n.s = size(n.id)`; for the matched case only, a second `MATCH ... SET`.
 
-### `SET n.p = null` leaves `p` in `keys(n)`, and `properties(n)` answers `''` for it
+### A float computed as minus zero is stored as `0.0`
 
-- **Symptom:** after `MATCH (n {id: 'q'}) SET n.z = null`, `keys(n)` still lists `z` and `properties(n)` answers
-  `{z: ''}`; `n.z` and `n.z IS NULL` read null, and a `WHERE n.z IS NOT NULL` filter leaves the node out. A
-  `MERGE ... ON CREATE SET n.p = <value that is null>` (`m.missing + 1`) leaves the key the same way. openCypher
-  removes the property.
-- **Versions:** 4.6.5 and 4.7.0 (found during 4.7.0; planned for 4.7.1).
-- **Workaround:** `REMOVE n.z`, or `SET n += {z: null}`, both of which remove the key.
-- **Check:** `MATCH (n {id: 'q'}) RETURN keys(n)`.
+- **Symptom:** `MATCH ()-[r]->() SET r.f = -r.f` over `r.f = 0.0` stores `0.0`, not `-0.0`, and so does any
+  arithmetic IVG computes in SQL whose result is minus zero (`SET n.f = n.f * -1`). openCypher answers `-0.0`. A
+  `-0.0` written as a parameter or through the Python API (`SET r.f = $v`, `create_edge(qualifiers={"f": -0.0})`) is
+  stored and reads back as `-0.0`.
+- **Cause:** IRIS arithmetic has no negative zero: `$DOUBLE(-1) * 0` is `0`.
+- **Versions:** all. Before 4.9.0 `RETURN r.f` also read a stored `-0.0` as `0.0`.
+- **Workaround:** compute the value in your application and write it as a parameter.
+- **Check:** read the value in Python: `math.copysign(1.0, engine.execute_cypher("MATCH ()-[r]->() RETURN r.f")["rows"][0][0])`
+  is `-1.0` only for a minus zero.
+
+### A relationship property read from a path by position answers null
+
+- **Symptom:** `MATCH p = (a)-[r:R]->(b) RETURN relationships(p)[0].w` answers null for every relationship, whatever
+  `w` holds. `RETURN relationships(p)` and `RETURN r.w` answer the relationship and its property.
+- **Cause:** the SQL for an element of `relationships(p)` read by position takes the relationship's type name as the
+  element and looks the property up as a node's, which finds no row.
+- **Versions:** 4.8.0 and 4.9.0; earlier releases were not checked.
+- **Workaround:** name the relationship in the pattern and read `r.w`.
+- **Check:** `MATCH p = ()-[r]->() RETURN relationships(p)[0].w, r.w LIMIT 1` answers null and the value.
 
 ### A whole-number result of `SET` arithmetic reads back as an integer
 

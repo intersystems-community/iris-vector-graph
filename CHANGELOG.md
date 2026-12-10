@@ -25,6 +25,12 @@ has the steps and every change below with what to do about it.
   as written (`1.0`, `1e+20`, `1e-07`), with its sign (`-0.0`); NaN and the infinities are stored as `"NAN"`,
   `"INF"` and `"-INF"` with a marker and read back as NaN and the infinities. A string that spells a number carries
   a marker, so `WHERE r.p = 0.95` matches the number only and `<> 0.95` the string (US2).
+- **A Cypher `SET` from an expression stores the type of the value it computes.** `SET r.w = r.w + 1`,
+  `SET n.s = toString(n.flag)`, `SET n.p = coalesce(n.missing, $v)`, a `CASE`, a copy from another variable
+  (`SET n.p = m.q`, `SET r.p = n.q`) and `head()` or `last()` of a list stored the result's text, so `toString(true)`
+  read back as the boolean. 4.9.0 writes the result with its type on nodes and
+  relationships: integer arithmetic stays an integer, `1.0 + 1` is `2.0`, and a string is a string whatever it
+  spells (US1, US2).
 - **Filters, `ORDER BY` and arithmetic read the stored type.** Equality, `IN`, `<`, `<=`, `>`, `>=`, `ORDER BY`,
   `DISTINCT`, `+`, `size()` and the conversion functions read a stored string as a string, on nodes and
   relationships: `ORDER BY` sorts `'10'` before `'9'`, and over a stored `'7'` `x.p + 1` answers `'71'` and
@@ -48,7 +54,10 @@ has the steps and every change below with what to do about it.
   `marker_without_row` and `classes_not_typed`, repaired by `engine.prune_type_markers(graph, dry_run=False)` and
   `initialize_schema()`. NDJSON export writes a value whose type differs from its 4.8.0 reading as
   `{"$ivg_type": "<kind>", "value": ...}`, so an export of 4.8.0-era data is byte-identical to 4.8.0's, and a
-  snapshot carries the marker globals (US5).
+  snapshot carries the marker globals. Every exported line is JSON: a NaN or an infinity is `"NaN"`, `"Infinity"` or
+  `"-Infinity"` in a wrapper, and a list or map holding one is wrapped with its JSON text as a string
+  (`{"$ivg_type": "list", "value": "[1.0, NaN]"}`), which the import reads back. The import reads a plain relationship
+  string in a `"kind"`-line file as 4.8.0 did (`"1"` is the integer 1), so a 4.8.0 export imports as it read (US5).
 - **`engine.retype_legacy_booleans(properties, *, graph=None, dry_run=True)`.** IVG before 4.1.0 stored booleans as
   `'1'`/`'0'` or `'True'`/`'False'`, and 4.8.0's `= true` matched them. 4.9.0 reads those rows as the strings they
   hold, so `WHERE n.active = true` stops matching them. The call counts them for the named node property keys, and
@@ -69,7 +78,10 @@ has the steps and every change below with what to do about it.
   to values written before 4.9.0: "A relationship string written before 4.9.0 reads as the number it spells" and "A
   string written before 4.9.0 that spells a boolean, a list or a map reads as one". Changed: "A node NaN or infinity
   the Python API writes is stored as text, and a number filter does not match it" (4.8.0's filters read the text as
-  the infinity). The `+` entry keeps its relationship `*`, `-`, `/` and `size()` parts.
+  the infinity). The `+` entry keeps its relationship `*`, `-`, `/` and `size()` parts. Closed: "`SET n.p = null`
+  leaves `p` in `keys(n)`, and `properties(n)` answers `''` for it". New: "A float computed as minus zero is stored as
+  `0.0`" (IRIS arithmetic has no negative zero) and "A relationship property read from a path by position answers
+  null" (4.8.0 too). The relationship entry gains the NDJSON import of a plain string.
 
 **Added**
 
@@ -157,6 +169,11 @@ has the steps and every change below with what to do about it.
 
 **Fixed**
 
+- **`SET n.p = null` removes the property.** A `SET` of a node property to a null literal or a null parameter
+  (`SET n.p = null`, `SET n.p = $v` with `v = None`, the same inside a `FOREACH`) bound the null into the write and
+  left a row holding SQL NULL: `keys(n)` still listed `p`, `properties(n)` answered `p: ''` and the
+  native executor answered `''` for `n.p`. It now deletes the key, as openCypher does (TCK Set1 [6]); 4.8.0 had the
+  same fault.
 - **ORDER BY on a grouped hop sorts a stored empty string first among the strings in both plans.** In the native
   executor's interpreted plan, `MATCH (a)-[:R]->(m) RETURN m.p AS p, count(*) AS c ORDER BY p` sorted a stored `''`
   with the nulls; it now sorts it first among the strings, as the compiled plan did (spec 266 US3, FR-017's named
