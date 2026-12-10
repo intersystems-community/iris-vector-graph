@@ -13489,7 +13489,13 @@ def _merge_action_list_value(item, context):
     worked = _constant_value(value, context)
     if worked is _NOT_CONSTANT:
         return item
-    return dataclasses.replace(item, value=ast.Literal(json.dumps(worked)))
+    return dataclasses.replace(item, value=_ListLiteralText(json.dumps(worked)))
+
+
+@dataclasses.dataclass(slots=True)
+class _ListLiteralText(ast.Literal):
+    """A node list literal as its JSON text (`_merge_action_list_value`), bound as SET binds it; to the typed marker
+    (`_mark_node_value`) it is the list, not a string that spells one."""
 
 
 def _merge_action_items(items, context) -> list:
@@ -16407,6 +16413,8 @@ def _mark_node_value(context, k, v, rows_sql, rows_params, cte="", guard="") -> 
     raw = _constant_value(v, context)
     if isinstance(v, ast.Variable) and v.is_parameter:  # a list or map parameter: `_constant_value` folds scalars only
         raw = context.input_params.get(v.name, raw)
+    elif isinstance(v, _ListLiteralText):
+        raw = json.loads(v.value)
     if isinstance(raw, str):
         kind = "string"
     elif isinstance(raw, list):
