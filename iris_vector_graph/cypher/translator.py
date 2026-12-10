@@ -8426,28 +8426,55 @@ def _drop_null_coalesce_params(cypher_query, params):
     return _map_ast(cypher_query, leaf)
 
 
-def _pick_literal_list_element(cypher_query):
-    """The query with each element of a list literal at a constant index written as the property it names (spec 266
-    census item 5): `[n.p][0]` is `n.p`, read by the typed reader `RETURN n.p` reads, where JSON_TABLE's VARCHAR column
-    answered a boolean as 1 / 0 and a list or map as null. Only a property is picked, from a list of scalar literals,
-    properties and parameters, at an integer index inside it: a graph value, an expression beside it and an index out
-    of range or not a literal keep their reading. The tree is cached: it is copied."""
+def _row_value_list(expr) -> bool:
+    """A list literal holding a value a row reads (a property, or an expression over properties and parameters) and
+    no graph value: no variable other than a parameter anywhere inside it. Its element is read by CY_LIST_ELEM over
+    its typed JSON (`_is_row_list_elem`); a list of constants folds before (R193)."""
+    if not (type(expr) is ast.Literal and isinstance(expr.value, list)):
+        return False
+    if all(isinstance(e, ast.Literal) for e in expr.value):
+        return False
+    return not any(isinstance(n, ast.Variable) and not n.is_parameter for n in _walk_expr_nodes(expr.value))
+
+
+def _pick_literal_list_element(cypher_query, params=None):
+    """The query with each element of a list literal holding a row value read by position (spec 266 census item 5).
+    `head(L)` is `L[0]` and `last(L)` is `L[-1]`; an integer parameter index is its value. Then an element at an index
+    inside a list of scalar literals, properties and parameters that is a property is that property: `[n.p][0]` is
+    `n.p`, read by the typed reader `RETURN n.p` reads, where JSON_TABLE's VARCHAR column answered a boolean as 1 / 0
+    and a list or map as null. Any other element of such a list is read by `CY_LIST_ELEM` (`_is_row_list_elem`). A
+    graph value keeps its reading. The tree is cached: it is copied."""
+    params = params or {}
 
     def plain(e):
         return (isinstance(e, ast.PropertyReference)
                 or (isinstance(e, ast.Variable) and e.is_parameter)
                 or (isinstance(e, ast.Literal) and not isinstance(e.value, (list, dict))))
 
+    def index_value(i):
+        if type(i) is ast.Literal and type(i.value) is int:
+            return i.value
+        if type(i) is ast.Variable and i.is_parameter and type(params.get(i.name)) is int:
+            return params[i.name]
+        return None
+
     def leaf(n):
-        if not (type(n) is ast.SubscriptExpression and type(n.expression) is ast.Literal
-                and isinstance(n.expression.value, list) and type(n.index) is ast.Literal
-                and type(n.index.value) is int):
+        if type(n) is ast.FunctionCall:
+            name = n.function_name.lower()
+            if name not in ("head", "last") or len(n.arguments) != 1 or not _row_value_list(n.arguments[0]):
+                return None
+            items, i = n.arguments[0], 0 if name == "head" else -1
+        elif type(n) is ast.SubscriptExpression and _row_value_list(n.expression):
+            items, i = n.expression, index_value(n.index)
+            if i is None:
+                return None
+        else:
             return None
-        items, i = n.expression.value, n.index.value
-        if not (-len(items) <= i < len(items)) or not all(plain(e) for e in items):
-            return None
-        picked = items[i]
-        return picked if isinstance(picked, ast.PropertyReference) else None
+        values = items.value
+        in_range = -len(values) <= i < len(values)
+        if in_range and all(plain(e) for e in values) and isinstance(values[i], ast.PropertyReference):
+            return values[i]
+        return ast.SubscriptExpression(expression=_map_ast(items, leaf), index=ast.Literal(i))
 
     return _map_ast(cypher_query, leaf)
 
@@ -8879,7 +8906,7 @@ def _translate_to_sql(cypher_query, params, engine, procedures) -> SQLQuery:
     if _had_dynamic_names:
         _refuse_row_labels_in_reads(cypher_query)
     cypher_query = _drop_null_coalesce_params(cypher_query, params)
-    cypher_query = _pick_literal_list_element(cypher_query)
+    cypher_query = _pick_literal_list_element(cypher_query, params)
     cypher_query = _lower_scoped_calls(cypher_query)
     cypher_query = yield_where_as_with(cypher_query)
     cypher_query = _lower_with_star_items(cypher_query)
@@ -9330,6 +9357,16 @@ def _is_row_list_elem(expr, context) -> bool:
         if len(expr.arguments) != 1:
             return False
         base = expr.arguments[0]
+    elif (
+        isinstance(expr, ast.SubscriptExpression)
+        and _row_value_list(expr.expression)
+        and (
+            not isinstance(expr.index, ast.Literal)
+            or (isinstance(expr.index.value, int) and not isinstance(expr.index.value, bool))
+        )
+    ):
+        # spec 266 census item 5: an element of a list literal holding a row value, at an integer or a row's index
+        return True
     elif (
         isinstance(expr, ast.SubscriptExpression)
         and isinstance(expr.index, ast.Literal)
@@ -27673,6 +27710,11 @@ def _expr_subscript(expr, context, segment):
             f"'$[{i}]' COLUMNS (elem VARCHAR(1000) PATH '$')) __jt)"
         )
     idx_sql = translate_expression(idx, context, segment=segment)
+    if getattr(context, "_typed_list_elem", None) is expr and "?" not in idx_sql:
+        # spec 266 census item 5: a row's index into a list literal holding a row value, typed as a literal index is
+        context._typed_list_elem_done = True
+        context._typed_list_elem_args = (base_sql, idx_sql)
+        return f"{_typed_list_elem_udf(context)}({base_sql}, CAST(({idx_sql}) AS INTEGER))"
     return f"{_fn('JSON_ARRAYGET')}({base_sql}, CAST(({idx_sql}) AS INTEGER))"
 
 

@@ -1,10 +1,12 @@
-"""Spec 266 census item 5: an element of a list literal at a constant index reads as the element it names.
+"""Spec 266 census item 5: an element taken out of a list answers the value the list holds, typed.
 
 `[n.p][0]` is `n.p` (openCypher: the element of a list at an index), so it reads through the same typed reader as
-`RETURN n.p` (`CY_TYPED_ID`, a typed-value column), and `[r.k][0]` through `RETURN r.k`'s (`CY_RPROP_T`). Read through
-JSON_TABLE's VARCHAR column it answered a boolean as 1 / 0 and a list or map as null. Only a property chosen from a
-list of literals, properties and parameters is picked: a graph value, an out-of-range or non-literal index and a list
-holding an expression keep their reading.
+`RETURN n.p` (`CY_TYPED_ID`, a typed-value column), and `[r.k][0]` through `RETURN r.k`'s (`CY_RPROP_T`). So are
+`head([n.p])`, `last([0, n.p])` and `[n.p, $v][$i]` with an integer `$i`: `_pick_literal_list_element` writes each as
+the property it names. An element of a list literal that holds an expression, at any index, reads through
+`CY_LIST_ELEM` over the list's typed JSON (`CY_PJSON_T`, `CY_RPJSON_T`), one call, in a typed-value column: read
+through JSON_TABLE's VARCHAR column or JSON_ARRAYGET it answered a boolean as 1 / 0 and a list or map as null. An
+element of a stored list or of a `collect()` already reads through `CY_LIST_ELEM`. A graph value keeps its reading.
 """
 
 from __future__ import annotations
@@ -66,9 +68,14 @@ def test_a_relationship_property_picked_from_a_list_reads_as_the_property():
     ("MATCH (n) RETURN [1, n.p][-1] AS x", "p"),
     ("MATCH (n) RETURN [n.p, n.q][1] AS x", "q"),
     ("MATCH (n) RETURN [n.q, $v, 'a', n.p][3] AS x", "p"),
+    ("MATCH (n) RETURN [n.p, $v][$i] AS x", "p"),
+    ("MATCH (n) RETURN [n.p, $v][$j] AS x", "p"),
+    ("MATCH (n) RETURN head([n.p]) AS x", "p"),
+    ("MATCH (n) RETURN head([n.q, n.p]) AS x", "q"),
+    ("MATCH (n) RETURN last([0, n.p]) AS x", "p"),
 ])
 def test_the_index_names_the_element_counted_from_either_end(cypher, key):
-    picked = _q(cypher, params={"v": 2})
+    picked = _q(cypher, params={"v": 2, "i": 0, "j": -2})
     plain = _q(f"MATCH (n) RETURN n.{key} AS x")
     assert "JSON_TABLE" not in _sql(picked)
     assert _select(picked) == _select(plain)
@@ -85,11 +92,65 @@ def test_a_picked_property_in_a_where_reads_as_the_property():
 @pytest.mark.parametrize("cypher", [
     "MATCH (n) RETURN [n][0] AS x",               # a graph value: a node taken from a list answers one dict
     "MATCH (n) RETURN [n.p][1] AS x",             # out of range: null
-    "MATCH (n) RETURN [n.p][$i] AS x",            # an index known only from its parameter
+    "MATCH (n) RETURN [n.p][n.i] AS x",           # an index a row holds
     "MATCH (n) RETURN [n.p, size(n.q)][0] AS x",  # a list holding an expression
     "MATCH (n) RETURN [1, 2][0] AS x",            # no property: a literal list folds as before
 ])
 def test_other_subscripts_of_a_list_literal_translate_as_before(cypher, monkeypatch):
     before = _q(cypher, params={"i": 0})
-    monkeypatch.setattr(translator, "_pick_literal_list_element", lambda q: q)
+    monkeypatch.setattr(translator, "_pick_literal_list_element", lambda q, params=None: q)
     assert _sql(_q(cypher, params={"i": 0})) == _sql(before)
+
+
+def test_head_and_last_of_a_relationship_property_read_as_the_property():
+    plain = _select(_q("MATCH (a)-[r:R]->(b) RETURN r.k AS x"))
+    for cypher in ("MATCH (a)-[r:R]->(b) RETURN head([r.k]) AS x", "MATCH (a)-[r:R]->(b) RETURN last([1, r.k]) AS x"):
+        assert _select(_q(cypher)) == plain, cypher
+
+
+#: a list literal holding an expression: one CY_LIST_ELEM over its typed JSON, the column a typed value (budget: one
+#: call per row, no JSON_TABLE, no JSON_ARRAYGET)
+@pytest.mark.parametrize("cypher, index", [
+    ("MATCH (n) RETURN [n.p, size(n.q)][0] AS x", "0"),
+    ("MATCH (n) RETURN [n.p, size(n.q)][-2] AS x", "-2"),
+    ("MATCH (n) RETURN head([n.p, size(n.q)]) AS x", "0"),
+    ("MATCH (n) RETURN last([size(n.q), n.p]) AS x", "-1"),
+    ("MATCH (n) RETURN [n.p, size(n.q)][$i] AS x", "1"),
+])
+def test_an_element_of_a_list_holding_an_expression_reads_typed_json(cypher, index):
+    r = _q(cypher, params={"i": 1})
+    sel = _select(r)
+    assert sel.count("CY_LIST_ELEM(") == 1 and sel.rstrip().endswith(f", {index}) AS x"), sel
+    assert "JSON_TABLE" not in sel and "JSON_ARRAYGET" not in sel
+    assert "CY_PJSON_T(" in sel
+    assert r.typed_value_columns == ["x"]
+
+
+def test_an_element_of_a_relationship_list_holding_an_expression_reads_typed_json():
+    r = _q("MATCH (a)-[r:R]->(b) RETURN [r.k, size(r.q)][0] AS x")
+    sel = _select(r)
+    assert sel.count("CY_LIST_ELEM(") == 1 and "CY_RPJSON_T(" in sel and "JSON_TABLE" not in sel
+    assert r.typed_value_columns == ["x"]
+
+
+def test_an_element_at_an_index_a_row_holds_reads_typed_json():
+    r = _q("MATCH (n) RETURN [n.p, n.q][n.i] AS x")
+    sel = _select(r)
+    assert sel.count("CY_LIST_ELEM(") == 1 and "JSON_ARRAYGET" not in sel
+    assert r.typed_value_columns == ["x"]
+
+
+@pytest.mark.parametrize("cypher, index", [
+    ("MATCH (n) RETURN n.tags[0] AS x", "0"),
+    ("MATCH (n) RETURN n.tags[-1] AS x", "-1"),
+    ("MATCH (n) RETURN head(n.tags) AS x", "0"),
+    ("MATCH (n) RETURN last(n.tags) AS x", "-1"),
+    ("MATCH (n) RETURN collect(n.p)[0] AS x", "0"),
+    ("MATCH (a)-[r:R]->(b) RETURN r.tags[0] AS x", "0"),
+])
+def test_an_element_of_a_stored_or_collected_list_reads_typed_json(cypher, index):
+    r = _q(cypher)
+    sel = _select(r)
+    assert sel.count("CY_LIST_ELEM(") == 1 and sel.rstrip().endswith(f", {index}) AS x"), sel
+    assert "JSON_TABLE" not in sel and "JSON_ARRAYGET" not in sel
+    assert r.typed_value_columns == ["x"]
