@@ -122,6 +122,34 @@ def test_the_import_unwraps_and_reads_plain_relationship_strings_as_4_8_0_did(tm
     assert quals["s"] == "1" and quals["p"] == 1 and math.isnan(quals["f"])
 
 
+def _strict(line):
+    def refuse(c):
+        raise ValueError(f"not JSON: {c}")
+
+    return json.loads(line, parse_constant=refuse)
+
+
+def test_a_list_holding_nan_exports_as_json_and_imports_back(tmp_path):
+    """Census item 19: every exported line is JSON (no bare NaN), and the import gives back the list holding NaN and
+    the infinities, and a relationship's top-level NaN, infinity and minus infinity."""
+    e = _Engine()
+    e.nodes = {"n1": {"l": [1.0, math.nan, math.inf, -math.inf], "m": {"a": [math.nan]}}, "n2": {"x": 2}}
+    e.prop_markers = {"n1": {"l": "L", "m": "M"}}
+    e.edges = [("n1", "R", "n2", json.dumps({"f": "NAN", "i": "INF", "j": "-INF"}), 0)]
+    e.qual_markers = {"n1": {"f": "F", "i": "F", "j": "F"}}
+    path = tmp_path / "g.ndjson"
+    e.export_graph_ndjson(str(path))
+    for line in path.read_text().splitlines():
+        _strict(line)
+    e.import_graph_ndjson(str(path))
+    by = {(kind, sid): v for kind, sid, v in e.created}
+    lst, m = by[("node", "n1")]["l"], by[("node", "n1")]["m"]
+    assert lst[0] == 1.0 and math.isnan(lst[1]) and lst[2] == math.inf and lst[3] == -math.inf, lst
+    assert list(m) == ["a"] and len(m["a"]) == 1 and math.isnan(m["a"][0]), m
+    q = by[("edge", "n1")]
+    assert math.isnan(q["f"]) and q["i"] == math.inf and q["j"] == -math.inf, q
+
+
 class _SnapCursor:
     """``SELECT *`` of each table: rdf_props answers its rows as the 5.4.1 driver does (an IRIS number stored in the
     VARCHAR column comes back as text), with the column the archive asks for its stored kind (``CY_TYPED(val)``)."""

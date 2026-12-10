@@ -16571,6 +16571,14 @@ def _set_node_prop_dml(context, k, v, cte, subquery, subparams, var=None, alias=
                 f'{cte}DELETE FROM {_table("rdf_props")} WHERE s IN ({subquery}) AND "key" = ? AND val IS NULL',
                 _lead_cte(context, cte, [], subparams) + [k],
             )
+    elif val_params and val_params[0] is None:
+        # a null literal or parameter removes `k` (openCypher, TCK Set1 [6]); bound into the UPDATE and the INSERT it
+        # left a row holding NULL, which properties(n) and the native executor read as ''
+        _removed_key(context, alias, k)
+        context.add_dml(
+            f'{cte}DELETE FROM {_table("rdf_props")} WHERE s IN ({subquery}) AND "key" = ?',
+            _lead_cte(context, cte, [], subparams) + [k],
+        )
     else:
         # Literal / parameter value
         val = val_params[0] if val_params else None
