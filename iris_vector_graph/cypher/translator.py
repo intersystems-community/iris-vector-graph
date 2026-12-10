@@ -24766,25 +24766,34 @@ def _cmp_static_value(e, context):
 
 
 def _cmp_list_elem_sql(e, context) -> Optional[str]:
-    """CY_LIST_ELEM of `e`, an element of a list a row holds, read by position: its typed JSON."""
-    if not isinstance(e, ast.SubscriptExpression) or not isinstance(e.expression, ast.Variable):
+    """CY_LIST_ELEM of `e`, an element of a list a row holds, read by position: its typed JSON. The list is a WITH or
+    UNWIND column, a stored list property, a `collect()` or a list literal holding a row value (`_is_row_list_elem`),
+    and `e` its element at an index or its `head()` / `last()` (spec 266 census item 16: `n.tags[0] = true` compared
+    JSON_TABLE's VARCHAR text, `= 1`)."""
+    if isinstance(e, ast.FunctionCall):
+        if not _is_row_list_elem(e, context):
+            return None
+        base = e.arguments[0]
+        idx_sql = "0" if e.function_name.lower() == "head" else "-1"
+    elif isinstance(e, ast.SubscriptExpression):
+        base = e.expression
+        if not _is_row_list_elem(e, context) and not (
+            isinstance(base, ast.Variable)
+            and isinstance(e.index, ast.Variable)
+            and not getattr(e.index, "is_parameter", False)
+            and (
+                getattr(context, "with_value_kinds", {}).get(base.name) == "list"
+                or getattr(context, "static_scalar_kinds", {}).get(base.name) == frozenset({"list"})
+            )
+        ):
+            return None
+        idx_sql = translate_expression(e.index, context, segment="where")
+    else:
         return None
-    base = e.expression
-    if _is_row_list_elem(e, context):
-        pass
-    elif not (
-        isinstance(e.index, ast.Variable)
-        and not getattr(e.index, "is_parameter", False)
-        and (
-            getattr(context, "with_value_kinds", {}).get(base.name) == "list"
-            or getattr(context, "static_scalar_kinds", {}).get(base.name) == frozenset({"list"})
-        )
-    ):
-        return None
-    base_sql = translate_expression(base, context, segment="where")
-    idx_sql = translate_expression(e.index, context, segment="where")
-    if "?" in base_sql or "?" in idx_sql:
-        return None
+    with _plain_empty_json(context, True):
+        base_sql = translate_expression(base, context, segment="where")
+    if _marker_count(base_sql) or _marker_count(idx_sql):
+        return None  # a bind marker in the list or the index (a `?` in quoted text, a regex's, is none)
     return f"{_fn('CY_LIST_ELEM')}({base_sql}, {idx_sql})"
 
 
