@@ -20,9 +20,9 @@ Nodes, `toString` of `s`, `f`, `i`:
 Relationships a -[:T182]-> b<k>, `toString` of `s`, `f`, `i`:
 - b1 `create_edge(qualifiers={s: 0.95, f: 1.0, i: 7})` (JSON numbers 0.95, 1.0, 7): '0.95', '1.0', '7'
 - b2 `create_edge(qualifiers={s: '.95', f: '1.0', i: '007'})` (JSON strings): '.95', '1.0', '007'
-- b3 `CREATE (a)-[:T182 {s: 0.95, f: 1.0, i: 7}]->(b)` (stored as the JSON strings "0.95", "1.0", "7"): '0.95', '1.0', '7'
-- b4 `SET r.s = 0.95, r.f = 1.0, r.i = 7` (stored as the JSON numbers 0.95, 1, 7: the SET writes 1.0 as 1, so its
-  float-ness is gone; docs/KNOWN_ISSUES.md): '0.95', '1', '7'
+- b3 `CREATE (a)-[:T182 {s: 0.95, f: 1.0, i: 7}]->(b)`: '0.95', '1.0', '7'
+- b4 `SET r.s = 0.95, r.f = 1.0, r.i = 7` (spec 266 FR-004: the SET keeps 1.0 a float; 4.8.0 wrote it as 1):
+  '0.95', '1.0', '7'
 - b5 `SET r.s = '.95', r.f = '1.0', r.i = '007'` (JSON strings): '.95', '1.0', '007'
 """
 
@@ -144,7 +144,8 @@ def test_relationship_property(g):
         "b1": ["0.95", "1.0", "7"],
         "b2": [".95", "1.0", "007"],
         "b3": ["0.95", "1.0", "7"],
-        "b4": ["0.95", "1", "7"],
+        # spec 266 FR-004 and openCypher: toString of the float 1.0 is '1.0', however it was written
+        "b4": ["0.95", "1.0", "7"],
         "b5": [".95", "1.0", "007"],
     }
 
