@@ -553,20 +553,15 @@ it is written again.
 - **Workaround:** `RETURN DISTINCT r.p` without the `WITH`, or `WITH toFloat(r.p) AS x` when every value is a number.
 - **Check:** the Symptom's query answers two rows.
 
-### `ORDER BY` of a relationship's durations, or of temporal values of mixed types, sorts by their text
+### `size()` of a stored string that spells a number, a boolean or a map raises
 
-- **Symptom:** over relationships whose `p` is `duration('P2W')`, `duration('P1D')` and `duration('PT1H')`,
-  `MATCH ()-[r:R]->() RETURN r.p ORDER BY r.p` answers `P14D`, `P1D`, `PT1H`, in text order; openCypher sorts
-  durations by length (`PT1H`, `P1D`, `P14D`). Dates, times and datetimes of mixed types sort by text too, and so do
-  datetimes with different offsets (`2020-01-02T03:00:00+02:00` sorts after `2020-01-02T02:00:00Z`, though it is the
-  earlier instant). Dates alone (`2024-01-05`) sort correctly, since their text sorts in date order. A node property
-  sorts as openCypher says.
-- **Cause:** a relationship holds a temporal value as its ISO 8601 text with no type mark, and the typed sort reads
-  that text as a string.
-- **Versions:** 4.9.0. 4.8.0 sorts them as temporal values.
-- **Workaround:** sort by a node property, or by a number that holds the duration's length or the instant
-  (`epochMillis`), stored beside it.
-- **Check:** the Symptom's query answers `P14D` first.
+- **Symptom:** over a node or relationship whose `p` is the string `'7'`, `'true'` or `'{"a": 1}'`,
+  `RETURN size(n.p)` fails the whole statement with `TypeError: InvalidArgumentType: size() takes a list or a string,
+not a number, a boolean or a map`. openCypher answers the string's length (1, 4, 8).
+- **Cause:** `size()` reads the stored text by the kind it spells, not by the type it is stored with.
+- **Versions:** 4.9.0; 4.8.0 raises the same way.
+- **Workaround:** `size(toString(n.p))`.
+- **Check:** the Symptom's query raises.
 
 ### On a namespace without typed storage, a number comparison with a missing property answers false
 
