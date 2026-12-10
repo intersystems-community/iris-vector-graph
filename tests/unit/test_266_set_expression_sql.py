@@ -302,3 +302,31 @@ def test_a_node_value_read_from_a_relationship_is_typed():
     untyped = [s for s, _ in _dml(_MATCH_NR + "SET n.p = r.w", {"b": "b"}, typed=False)
                if s.startswith('INSERT INTO Graph_KG.rdf_props (')]
     assert len(untyped) == 3 and not any("_T(" in s or "_X(" in s for s in untyped)
+
+
+@pytest.mark.parametrize("v", [float("inf"), float("-inf"), float("nan"), "x'y"])
+def test_a_value_worked_out_per_row_takes_no_capture_of_the_whole_value(v):
+    """The 4.8.0 translation reads `coalesce(n.nokey, $v)` through a capture of the whole value, with $v inlined as
+    a literal (inf was the identifier INF: SQLCODE -29 on the container). The typed write needs none."""
+    dml = _dml(_MATCH_N + "SET n.p = coalesce(n.nokey, $v)", {"v": v})
+    assert not any(s.startswith("__capture_pairs__") for s, _ in dml), [s[:80] for s, _ in dml]
+    assert any("COALESCE((SELECT Graph_KG.CY_TYPED_ID(" in s for s, _ in dml)
+
+
+@pytest.mark.parametrize("v", [[1, 2], {"a": 1}, [], 1.5])
+def test_head_of_a_list_parameter_is_written_as_the_parameter(v):
+    """E14 `SET r.p = head([$v])` with $v a list or map: the element is $v, written as `SET r.p = $v` writes it (the
+    4.8.0 JSON_ARRAYGET read it back as text)."""
+    def unspaced(binds):
+        return [b.replace(" ", "") if isinstance(b, str) else b for b in binds]
+
+    got = _rel_update(_MATCH_R + "SET r.p = head([$v])", {"v": v})
+    want = _rel_update(_MATCH_R + "SET r.p = $v", {"v": v})
+    assert "JSON_ARRAYGET" not in got[0]
+    assert got[0] == want[0] and unspaced(got[1]) == unspaced(want[1])
+
+
+@pytest.mark.parametrize("v", [[1, 2], {"a": 1}])
+def test_coalesce_of_a_list_parameter_is_worked_out_typed(v):
+    _, binds = _typed_rel(_MATCH_R + "SET r.p = coalesce(r.nokey, $v)", {"v": v})
+    assert typed_text(v) in binds

@@ -15728,16 +15728,26 @@ def _set_value_translated(v, context, k) -> tuple:
 
 
 def _typed_constant(v, context):
-    """Spec 266: `_constant_value(v)`, and `head()` / `last()` of a list known before the query runs (its first or
-    last element, null for none); `_NOT_CONSTANT` otherwise."""
+    """Spec 266: `_constant_value(v)`; a parameter holding a list or map (which `_constant_value` leaves, as it folds
+    scalars); a list literal of such values; and `head()` / `last()` of a list known before the query runs (its first
+    or last element, null for none). `_NOT_CONSTANT` otherwise."""
+    if isinstance(v, ast.Variable) and v.is_parameter and v.name in context.input_params:
+        held = context.input_params[v.name]
+        if isinstance(held, (list, dict)):
+            return held
     c = _constant_value(v, context)
-    if c is _NOT_CONSTANT and isinstance(v, ast.FunctionCall) and len(v.arguments) == 1:
-        name = v.function_name.lower()
-        if name in ("head", "last"):
-            items = _constant_value(v.arguments[0], context)
-            if isinstance(items, list):
-                return (items[0] if name == "head" else items[-1]) if items else None
-    return c
+    if c is not _NOT_CONSTANT:
+        return c
+    if isinstance(v, ast.Literal) and isinstance(v.value, list):
+        items = [_typed_constant(x if hasattr(x, "__dataclass_fields__") else ast.Literal(x), context)
+                 for x in v.value]
+        return _NOT_CONSTANT if any(x is _NOT_CONSTANT for x in items) else items
+    name = v.function_name.lower() if isinstance(v, ast.FunctionCall) and len(v.arguments) == 1 else None
+    if name in ("head", "last"):
+        items = _typed_constant(v.arguments[0], context)
+        if isinstance(items, list):
+            return (items[0] if name == "head" else items[-1]) if items else None
+    return _NOT_CONSTANT
 
 
 def _staged_qualifiers(json_sql: str, params: list, writes: dict, replace: bool = False) -> Tuple[str, list]:
@@ -16275,36 +16285,26 @@ def _typed_node_prop_read(row, graph, name) -> str:
     )
 
 
-def _set_node_typed_expr_dml(context, k, v, val_sql, val_params, cte, subquery, subparams, var, alias) -> bool:
-    """Spec 266: `SET n.k = <expression>` in a typed namespace, the value worked out per row as typed text and stored
+def _set_node_typed_runtime(context, k, v, var, alias) -> Optional[Tuple[str, list, Optional[str]]]:
+    """Spec 266: `(typed text SQL, params, capture key)` of `SET var.k = v` worked out per row (`_typed_set_text`)
+    over the rows' values as CY_TYPED_ID reads them; the key (None for none) is the one capture it reads through,
+    whose ids then name the rows: the executor chunks a statement by the key its ids are, and a `__PAIR_` of another
+    key reads none of a chunk's ids. None when no part spells it, or it needs two captures (written as before)."""
+    context._set_target, context._typed_set_captures = (var, alias), []
+    try:
+        got = _typed_set_text(v, context, k, _node_typed_prop_sql(context, var))
+        captured = context._typed_set_captures
+    finally:
+        context._set_target, context._typed_set_captures = None, None
+    if got is None or len(set(captured)) > 1:
+        return None
+    return got[0], got[1], (captured[0] if captured else None)
+
+
+def _set_node_typed_write(context, k, t_sql, t_params, cte, subquery, subparams) -> None:
+    """Spec 266: property `k` of the nodes `subquery` selects set to the typed text `t_sql` computes per row, stored
     with its kind (CY_PVAL_X) and marker letter (CY_PLETTER_X): Prop_SetT on the row there, CY_MARK_PROP_T on the
-    row it inserts, and a null removes `k`. A value of one fixed kind (`_set_static_kind`) is the expression as it
-    was translated, marked; one the row decides is `_typed_set_text`'s. False, writing nothing, when neither spells it
-    (the caller writes it as before)."""
-    kind = _set_static_kind(v)
-    if kind is not None:
-        t_sql, t_params = f"{_fn('CY_TMARK_X')}({val_sql}, '{kind}')", list(val_params)
-    elif var is None:
-        return False
-    else:
-        # read from the written row itself, so a capture the value's 4.8.0 translation took (coalesce, CASE and lists
-        # are read through one) only names the rows; a part read through another variable gives None. A CASE
-        # condition is read through a capture of its own (`_typed_set_condition`), whose ids then name the rows: the
-        # executor chunks a statement by the key its ids are, and a `__PAIR_` of another key reads none of a chunk's
-        # ids, so a value needing two captures is written as before.
-        context._set_target, context._typed_set_captures = (var, alias), []
-        try:
-            got = _typed_set_text(v, context, k, _node_typed_prop_sql(context, var))
-            captured = context._typed_set_captures
-        finally:
-            context._set_target, context._typed_set_captures = None, None
-        if got is None:
-            return False
-        t_sql, t_params = got
-        if len(set(captured)) > 1:
-            return False
-        if captured:
-            cte, subquery, subparams = "", f"__IDS_{captured[0]}__", []
+    row it inserts, and a null removes `k`."""
 
     def rows(sql: str, row: str, graph: str) -> str:
         return sql.replace(_SET_ROW, row).replace(_SET_GRAPH, graph)
@@ -16338,6 +16338,16 @@ def _set_node_prop_dml(context, k, v, cte, subquery, subparams, var=None, alias=
     """
     if var and _set_node_from_rel_dml(context, k, v, var, alias):
         return
+    if var and _typed_on() and _set_static_kind(v) is None and _typed_constant(v, context) is _NOT_CONSTANT:
+        # spec 266: worked out per row before the 4.8.0 translation, whose capture of the whole value would run
+        # though unused (and binds a parameter as a literal: `coalesce(n.nokey, $v)` of inf was SQLCODE -29)
+        got = _set_node_typed_runtime(context, k, v, var, alias)
+        if got is not None:
+            t_sql, t_params, captured = got
+            if captured:
+                cte, subquery, subparams = "", f"__IDS_{captured}__", []
+            _set_node_typed_write(context, k, t_sql, t_params, cte, subquery, subparams)
+            return
     context._set_target = (var, alias) if var else None
     context._set_pair_key_used = None
     try:
@@ -16348,8 +16358,11 @@ def _set_node_prop_dml(context, k, v, cte, subquery, subparams, var=None, alias=
     context._set_pair_key_used = None
     if pair is not None:
         cte, subquery, subparams = "", f"__IDS_{pair}__", []
-    if is_expr and _typed_on() and _set_node_typed_expr_dml(context, k, v, val_sql, val_params, cte, subquery,
-                                                              subparams, var, alias):
+    kind = _set_static_kind(v) if is_expr and _typed_on() else None
+    if kind is not None:
+        # spec 266: a value of one fixed kind is the expression as translated, marked with it
+        _set_node_typed_write(context, k, f"{_fn('CY_TMARK_X')}({val_sql}, '{kind}')", list(val_params), cte,
+                              subquery, subparams)
         return
     if is_expr:
         # Expression value: inline SQL in UPDATE SET clause.
