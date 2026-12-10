@@ -33,7 +33,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from tests.fixtures import cypher_compare as cc
-from tests.fixtures.typed_values import CASE_BY_ID, CASES, ORACLE, Oracle, mismatch
+from tests.fixtures.typed_values import CASE_BY_ID, CASES, LONG_263_A, LONG_CASES, ORACLE, Oracle, mismatch
 
 LABEL = "T266F"
 REL = "T266FR"
@@ -48,6 +48,8 @@ PROBES: Tuple[Tuple[str, str, Any], ...] = (
     ("str_true", "'true'", "true"), ("str_1", "'1'", "1"), ("str_0_95", "'0.95'", "0.95"), ("str_inf", "'inf'", "inf"),
     ("str_empty", "''", ""), ("str_list", "'[1, 2]'", "[1, 2]"), ("str_a", "'a'", "a"), ("list_12", "[1, 2]", [1, 2]),
     ("map_a1", "{a: 1}", {"a": 1}), ("null", "null", None),
+    # 263 characters (a $ListBuild type probe read its second byte as a $DOUBLE's): equal to str_263_a only
+    ("str_263_a", f"'{LONG_263_A}'", LONG_263_A),
 )
 PROBE_BY_ID = {p[0]: p for p in PROBES}
 SURFACES = ("sql", "native")
@@ -262,5 +264,6 @@ def judge(cell: Cell, rows: List[list], written: Dict[str, Any], case_of: Dict[s
 
 
 #: the values the matrix writes: every T002 case
-WRITTEN_CASES = tuple(c.id for c in CASES)
+#: every value case, and the strings of 255+ bytes (LONG_CASES)
+WRITTEN_CASES = tuple(c.id for c in CASES + LONG_CASES)
 VALUE_OF = {c: CASE_BY_ID[c].value for c in WRITTEN_CASES}

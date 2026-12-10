@@ -12,6 +12,9 @@ equivalence: numbers by value, -0.0 equal to 0, a string never equal to a number
 - `zeros`: 0, -0.0 and 0.0, one group.
 - `true`: the boolean true and the string 'true' (which the writer marks S), two groups.
 - `plain`: plain strings, grouped by their text: the fast path's own case.
+- `long`, `long_263`, `long_wide`: plain strings of 451 and 263 characters and 132 16-bit ones, two equal and one
+  differing only in its last character: two groups. `$ListBuild` writes such a string with a longer header, whose second byte is its length,
+  not its type, so a type probe on that byte alone reads it as a number.
 
 And two cases where text starting with "P" or a digit must key as the typed path keys it (the fast path leaves such
 text out): the string "P1D" beside `duration('P1D')`, and the string "2026-01-01" beside `date('2026-01-01')`. A
@@ -33,10 +36,16 @@ from collections import Counter
 import pytest
 
 from tests.e2e import ns262, scratch_vars
+from tests.fixtures.typed_values import LONG_132_WIDE, LONG_259_DIGITS, LONG_263_A, LONG_263_B
 
 NS = os.environ.get("IVG_NS_IVG470TFM", "")
 pytestmark = [pytest.mark.e2e, ns262.requires_container, scratch_vars.requires("IVG_NS_IVG470TFM")]
 
+#: 451 characters (253 family_b's key), 263 (a $ListBuild probe of the second byte reads a $DOUBLE) and 132 16-bit
+#: characters (264 bytes, read so too): tests/fixtures/typed_values' long strings
+LONG1, LONG2 = "b" * 450 + "1", "b" * 450 + "2"
+L263A, L263B = LONG_263_A, LONG_263_B
+WIDE1, WIDE2 = LONG_132_WIDE, "\u0401" * 131 + "2"
 #: (case, [(node suffix, value written, marker set after the write or None)], {group: count}); a group is
 #: ("number", value) or ("string", text) or ("boolean", value), the kind and value openCypher answers
 CASES = [
@@ -47,7 +56,17 @@ CASES = [
     ("true", [("b", True, None), ("s", "true", None)], {("boolean", True): 1, ("string", "true"): 1}),
     ("plain", [("a1", "alpha", None), ("a2", "alpha", None), ("b", "beta", None), ("e", "", None)],
      {("string", "alpha"): 2, ("string", "beta"): 1, ("string", ""): 1}),
+    ("long", [("a1", LONG1, None), ("a2", LONG1, None), ("b", LONG2, None)],
+     {("string", LONG1): 2, ("string", LONG2): 1}),
+    ("long_263", [("a1", L263A, None), ("a2", L263A, None), ("b", L263B, None)],
+     {("string", L263A): 2, ("string", L263B): 1}),
+    ("long_wide", [("a1", WIDE1, None), ("a2", WIDE1, None), ("b", WIDE2, None)],
+     {("string", WIDE1): 2, ("string", WIDE2): 1}),
 ]
+#: ORDER BY a list value: lists of 150+ items (their JSON text 400+ characters) sort by their items, as openCypher
+#: compares lists, not by their text ("..., 10]" sorts before "..., 9]" as text)
+ORDER_LISTS = [("ten", [1] * 150 + [10]), ("nine", [1] * 150 + [9]), ("two", [2])]
+ORDER_WANT = ["nine", "ten", "two"]
 #: (case, [(node suffix, value or ("cypher", expression))], text of the one group): one stored value, one group
 TEMPORAL_CASES = [
     ("duration_text", [("s", "P1D"), ("d", ("cypher", "duration('P1D')"))], "P1D"),
@@ -55,7 +74,8 @@ TEMPORAL_CASES = [
 ]
 SHAPES = {
     "scan": "MATCH (n:{L}) RETURN n.p AS v, count(*) AS c",
-    "scan_filtered": "MATCH (n:{L}) WHERE n.id <> 'none' RETURN n.p AS v, count(*) AS c",
+    # n.k, not n.id: the native planner leaves a filter on id to the SQL path (4.8.0 too)
+    "scan_filtered": "MATCH (n:{L}) WHERE n.k <> 'none' RETURN n.p AS v, count(*) AS c",
     "hop": "MATCH (a:{A})-[:{R}]->(m) RETURN m.p AS v, count(*) AS c",
 }
 MODES = ("off", "sync")
@@ -89,22 +109,24 @@ def world():
         for suffix, value, mark in values:
             nid = f"{tag}_{case}_{suffix}"
             if isinstance(value, tuple):
-                res = native.execute_cypher(f"CREATE (:{label} {{id: $id, p: {value[1]}}})", {"id": nid})
+                res = native.execute_cypher(f"CREATE (:{label} {{id: $id, k: 'x', p: {value[1]}}})", {"id": nid})
                 assert res.error is None, res.error
             else:
-                assert native.create_node(nid, labels=[label], properties={"id": nid, "p": value}), nid
+                assert native.create_node(nid, labels=[label], properties={"id": nid, "k": "x", "p": value}), nid
             if mark:
                 nat.classMethodValue("Graph.KG.TypedStore", "SetProp", "", nid, "p", mark)
             assert native.create_edge(anchor, f"R{label}", nid), nid
+    for suffix, value in ORDER_LISTS:
+        nid = f"{tag}_order_{suffix}"
+        assert native.create_node(nid, labels=[f"G266{tag}order"], properties={"id": nid, "p": value}), nid
     conn.commit()
     yield {"tag": tag, "native": native, "sql": sql, "nat": nat}
     nat.classMethodValue("Graph.KG.Cypher.Gen", "Mode", "")
     conn.close()
 
 
-def _rows(world, surface, mode, case, shape):
-    label = f"G266{world['tag']}{case}"
-    q = SHAPES[shape].format(L=label, A=f"A{label}", R=f"R{label}")
+def _run(world, surface, mode, q):
+    """The rows `surface` answers q with in executor mode `mode`; a native surface must answer it natively."""
     eng = world[surface]
     world["nat"].classMethodValue("Graph.KG.Cypher.Gen", "Mode", mode)
     before = getattr(eng, "_native_answers", 0)
@@ -113,6 +135,11 @@ def _rows(world, surface, mode, case, shape):
     if surface == "native":
         assert getattr(eng, "_native_answers", 0) - before == 1, f"the native executor did not answer {q}"
     return res.rows
+
+
+def _rows(world, surface, mode, case, shape):
+    label = f"G266{world['tag']}{case}"
+    return _run(world, surface, mode, SHAPES[shape].format(L=label, A=f"A{label}", R=f"R{label}"))
 
 
 def _answer(world, surface, mode, case, shape):
@@ -145,3 +172,38 @@ def test_sql_groups_are_opencypher_groups(world, case, values, want, shape):
 def test_text_starting_p_or_a_digit_groups_with_the_temporal_it_spells(world, surface, mode, case, values, text, shape):
     rows = _rows(world, surface, mode, case, shape)
     assert [(str(v), c) for v, c in rows] == [(text, 2)], rows
+
+
+#: the native executor files a row under its sort key, a subscript: a key of 500+ bytes overflows it (<SUBSCRIPT> in
+#: SortRef, 4.8.0 too) and the statement falls back to the SQL path, which answers right
+SORT_KEY_OVERFLOW = pytest.mark.xfail(strict=True, raises=AssertionError,
+                                      reason="native ORDER BY of a 500+ byte sort key falls back to SQL (SortRef)")
+
+
+@pytest.mark.parametrize("surface, mode", [pytest.param("native", "off", marks=SORT_KEY_OVERFLOW),
+                                           pytest.param("native", "sync", marks=SORT_KEY_OVERFLOW), ("sql", "off")])
+def test_long_lists_order_by_their_items(world, surface, mode):
+    # n.node_id, not n.id: the native planner leaves a returned id property to the SQL path
+    rows = _run(world, surface, mode, f"MATCH (n:G266{world['tag']}order) RETURN n.node_id AS id ORDER BY n.p")
+    assert [r[0].rsplit("_", 1)[1] for r in rows] == ORDER_WANT, rows
+
+
+#: the Cypher writers of a long text (CREATE with a parameter, SET with a literal: the typed writers' marker, CY_MARK_PROP_T
+#: and TypedSet.TMark), each read back on both surfaces as the text written
+CREATE_PARAM, SET_LITERAL = "CREATE (:{L} {{id: $id, p: $v}})", "CREATE (n:{L} {{id: $id}}) SET n.p = '{V}'"
+LONG_WRITES = [
+    ("create_param", CREATE_PARAM, L263A),
+    ("set_literal", SET_LITERAL, L263B),
+    ("create_wide", CREATE_PARAM, WIDE1),
+    ("set_digits", SET_LITERAL, LONG_259_DIGITS),
+]
+
+
+@pytest.mark.parametrize("how, stmt, text", LONG_WRITES, ids=[w[0] for w in LONG_WRITES])
+def test_a_long_text_written_by_cypher_reads_back_as_that_text(world, how, stmt, text):
+    label, nid = f"G266{world['tag']}w{how}", f"{world['tag']}_w_{how}"
+    res = world["native"].execute_cypher(stmt.format(L=label, V=text), {"id": nid, "v": text})
+    assert res.error is None, res.error
+    for surface, mode in (("sql", "off"), ("native", "off"), ("native", "sync")):
+        rows = _run(world, surface, mode, f"MATCH (n:{label}) RETURN n.p AS v")
+        assert rows == [[text]], (surface, mode, [len(str(r[0])) for r in rows])

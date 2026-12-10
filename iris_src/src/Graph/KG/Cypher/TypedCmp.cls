@@ -31,7 +31,7 @@ ClassMethod Cmp(pA As %String, pTA As %String, pB As %String, pTB As %String, pO
 		If ka = "number" {
 			// a $DOUBLE ($ListBuild types 8 and 9) against a decimal: both as $DOUBLE, so a float parameter 0.95 equals
 			// the $DOUBLE a float was stored as (IRIS compares a $DOUBLE with a decimal exactly)
-			If ($ASCII($ListBuild(x), 2) > 7) || ($ASCII($ListBuild(y), 2) > 7) {
+			If ($Select($ListBuild(x) = $ListBuild(x _ ""): 1, 1: $ASCII($ListBuild(x), 2)) > 7) || ($Select($ListBuild(y) = $ListBuild(y _ ""): 1, 1: $ASCII($ListBuild(y), 2)) > 7) {
 				Set x = $Double(x), y = $Double(y)
 			}
 			If (x '= x) || (y '= y) {
@@ -141,7 +141,7 @@ ClassMethod SortKey(pV As %String, pK As %String) As %String
 	Quit:pK="I" ##class(Graph.KG.Cypher.SortKey).Key(pV, "number")
 	// DISTINCT reads a float's text as its $DOUBLE, which a written float's bytes hold (SortKey.Key spells the two apart)
 	Quit:pK="F" ##class(Graph.KG.Cypher.SortKey).Key($Select(tD || ($ZConvert(pV, "L") [ "n"): $Double(pV), 1: pV), "number")
-	Quit:(pK="v")&&($ASCII($ListBuild(pV), 2)<3)&&($IsValidNum(pV)||(pV="NaN")) "l"_pV
+	Quit:(pK="v")&&($ListBuild(pV) = $ListBuild(pV _ ""))&&($IsValidNum(pV)||(pV="NaN")) "l"_pV
 	Set tKey = ##class(Graph.KG.Cypher.SortKey).Key(pV, "x")
 	// DISTINCT: a time or datetime keys by its instant, and two spellings of one instant are two rows
 	Quit:tD&&("fgij"[$Extract(tKey)) tKey_$Char(1)_pV
@@ -175,7 +175,7 @@ ClassMethod Operand(pV As %String, pT As %String, Output pX, Output pS As %Boole
 	If pT = "b" { Set pX = (pV = 1) || (pV = "true")  Quit "boolean" }
 	If (pT = "v") || (pT = "w") {
 		// an IRIS number ($ListBuild types 4 to 9: integers, decimals, $DOUBLE) says its kind
-		Set tB = $ASCII($ListBuild(pV), 2)
+		Set tB = $Select($ListBuild(pV) = $ListBuild(pV _ ""): 1, 1: $ASCII($ListBuild(pV), 2))
 		If (tB > 3) && (tB < 10) { Set pX = pV  Quit "number" }
 		If (pT = "v") && ((pV = "true") || (pV = "false")) { Set pX = (pV = "true")  Quit "boolean" }
 		If "[{"[$Extract(pV) {
@@ -319,6 +319,22 @@ ClassMethod BareKey(pB As %String) As %String [ Private ]
 		Set tK = tK _ ##class(Graph.KG.Cypher.SortKey).Key(tE, $Select(tT = "string": "x", 1: tT)) _ $Char(1)
 	}
 	Quit tK
+}
+
+/// Whether pV is text, at any length and either width ('' too): false for an integer, a decimal and a $DOUBLE, which
+/// concatenation turns into their text. The second byte of $ListBuild(pV) is its type only while the item's header
+/// is one byte; a string of 255+ bytes has a longer header, whose second byte is its length. Hot paths inline this
+/// text (iris_vector_graph.typed_kinds.TEXT_OS; tests/unit/test_266_listbuild_probe.py holds each copy to it).
+ClassMethod IsText(pV As %RawString) As %Boolean [ CodeMode = expression ]
+{
+($ListBuild(pV) = $ListBuild(pV _ ""))
+}
+
+/// The $ListBuild type of pV: 1 for text (IsText), else a number's type byte (4 and 5 an integer, 6 and 7 a decimal,
+/// 8 and 9 a $DOUBLE), which a number's one-byte header always holds (typed_kinds.LB_TYPE_OS).
+ClassMethod LBType(pV As %RawString) As %Integer [ CodeMode = expression ]
+{
+$Select($ListBuild(pV) = $ListBuild(pV _ ""): 1, 1: $ASCII($ListBuild(pV), 2))
 }
 
 }

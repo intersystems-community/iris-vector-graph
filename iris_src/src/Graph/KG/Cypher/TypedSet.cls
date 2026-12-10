@@ -18,7 +18,7 @@ ClassMethod Decode(pT As %RawString, Output pVal As %RawString) As %String
 {
 	Set pVal = ""
 	Quit:pT="" "null"
-	Set tLB = $ASCII($ListBuild(pT), 2)
+	Set tLB = $Select($ListBuild(pT) = $ListBuild(pT _ ""): 1, 1: $ASCII($ListBuild(pT), 2))
 	If (tLB = 8) || (tLB = 9) {
 		Set pVal = pT
 		Quit "float"
@@ -127,7 +127,7 @@ ClassMethod TMark(pV As %RawString, pKind As %String) As %RawString
 {
 	Quit:pV="" ""
 	If pKind = "string" {
-		Set tLB = $ASCII($ListBuild(pV), 2)
+		Set tLB = $Select($ListBuild(pV) = $ListBuild(pV _ ""): 1, 1: $ASCII($ListBuild(pV), 2))
 		Quit:(tLB=8)||(tLB=9) $Char(1) _ "S" _ ##class(Graph.KG.funcCYTOSTRING).CYTOSTRING(pV)
 		Quit $Char(1) _ "S" _ pV
 	}
@@ -137,7 +137,7 @@ ClassMethod TMark(pV As %RawString, pKind As %String) As %RawString
 		Throw ##class(%Exception.General).%New("TypeError", 5001, , "TypeError: not a boolean: " _ pV)
 	}
 	If (pKind = "integer") || (pKind = "float") || (pKind = "number") {
-		Set tLB = $ASCII($ListBuild(pV), 2), tF = 0
+		Set tLB = $Select($ListBuild(pV) = $ListBuild(pV _ ""): 1, 1: $ASCII($ListBuild(pV), 2)), tF = 0
 		If (tLB = 8) || (tLB = 9) {
 			Set tF = 1
 		} ElseIf ((tLB = 4) || (tLB = 5)) = 0 {
@@ -150,7 +150,7 @@ ClassMethod TMark(pV As %RawString, pKind As %String) As %RawString
 		Quit $Char(1) _ "N" _ ((+pV) \ 1)
 	}
 	Quit:(pKind="list")||(pKind="map") $Char(1) _ "J" _ pV
-	Set tLB = $ASCII($ListBuild(pV), 2)
+	Set tLB = $Select($ListBuild(pV) = $ListBuild(pV _ ""): 1, 1: $ASCII($ListBuild(pV), 2))
 	Quit:(tLB=8)||(tLB=9) $Char(1) _ "D" _ ..FloatText(pV)
 	Quit:(tLB=4)||(tLB=5) $Char(1) _ "N" _ pV
 	Quit:((tLB=6)||(tLB=7))&&(("" _ pV)[".") $Char(1) _ "D" _ ..FloatText($DOUBLE(pV))
@@ -277,7 +277,7 @@ ClassMethod ListAdd(pAcc As %RawString, pE As %RawString) As %RawString
 /// Whether typed text pT has a mark (Decode reads unmarked text as a node's stored bytes).
 ClassMethod Marked(pT As %RawString) As %Boolean [ CodeMode = expression ]
 {
-($Extract(pT) = $Char(1)) && ($Length(pT) > 1) && ("NDSJ" [ $Extract(pT, 2)) && ($ASCII($ListBuild(pT), 2) < 3)
+($Extract(pT) = $Char(1)) && ($Length(pT) > 1) && ("NDSJ" [ $Extract(pT, 2)) && ($ListBuild(pT) = $ListBuild(pT _ ""))
 }
 
 /// CY_PVAL_X: what a node SET stores in rdf_props.val for typed text pT (typed_kinds.node_stored): an integer or a

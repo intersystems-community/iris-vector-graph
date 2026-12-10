@@ -42,7 +42,7 @@ def test_budget_the_plain_test_calls_nothing():
 def test_plain_text_excludes_every_spelling_that_keys_as_another_kind():
     plain = _method(EXEC.read_text(), "Plain")
     # a value IRIS holds as a number, and text a reader reads as a number, a time, a duration, a list, a map, a node
-    assert "$ASCII($ListBuild(tV), 2) > 2" in plain
+    assert "'($ListBuild(tV) = $ListBuild(tV _ \"\"))" in plain
     assert '$Char(1)_"0123456789-+. P[{"' in plain
     assert '(tV = "true") || (tV = "false") || (tV = "NaN")' in plain
     assert "'$ListData(pVals, tJ)" in plain and '(tV = "")' in plain
@@ -85,8 +85,27 @@ def test_order_key_takes_4_8_0s_key_for_a_number_and_plain_text():
     with a character no marked text, number, time, NaN or 'true'/'false'/'nan'/'inf' starts with, go straight to
     SortKey.Key(x), 4.8.0's call; the typed work sits behind the test."""
     body = _method(EXEC.read_text(), "OrderKey")
-    fast = ('Set tFast = tFound && (($ASCII($ListBuild(tVal), 2) > 2) || ((tVal \'= "") && '
+    fast = ('Set tFast = tFound && (\'($ListBuild(tVal) = $ListBuild(tVal _ "")) || ((tVal \'= "") && '
             '\'($Char(0, 1)_"[{-+. 0123456789tfniN"[$Extract(tVal))))')
     assert fast in body
     assert body.index(fast) < body.index("If 'tFast {") < body.index("$Case($Extract(tVal)")
     assert body.rstrip().endswith('Quit ##class(Graph.KG.Cypher.SortKey).Key(tVal, "x")')
+
+
+#: whether key k fits a ^|| subscript (511 encoded bytes): measured on IRIS 2026.3, a character from $Char(0) to 31
+#: costs 2 bytes and any other 1 (505 of $Char(1025) fit, 250 of $Char(1)); a $List key holds such bytes in its headers,
+#: and a 16-bit text's $List is its bytes, half of them control characters (130 Cyrillic letters overflowed)
+FITS = '(($Length({k}) < 250) || (((2 * $Length({k})) - $Length($ZStrip({k}, "*C"))) < 480))'
+
+
+def test_a_key_goes_in_a_subscript_only_when_it_fits():
+    """A 132-character 16-bit text's group key overflowed GroupOf's "grpv" subscript (<SUBSCRIPT>, the plan fell back
+    to SQL; 4.8.0 too), and DISTINCT's "seen" had no length test at all."""
+    text = EXEC.read_text()
+    group_of, new, seen = _method(text, "GroupOf"), _method(text, "NewGroup"), _method(text, "Seen")
+    assert "tShort = " + FITS.format(k="tVals") in group_of
+    assert "tShort = " + FITS.format(k="tDK") in new
+    assert "Set tTwin = $Select(tShort: ..TwinVals(tDK), 1: \"\")" in new
+    assert "tShort = " + FITS.format(k="tKey") in seen
+    gen = (ROOT / "iris_src/src/Graph/KG/Cypher/Gen.cls").read_text()
+    assert '"If ' + FITS.format(k="kv").replace('"', '""') + ' {"' in gen
