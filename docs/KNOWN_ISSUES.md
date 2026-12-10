@@ -804,6 +804,18 @@ tables`), as such a write fails anyway (the entry below).
   or keep a list of one kind per parameter.
 - **Check:** the answer holds a list where you passed a string, or `'1'` where you passed `true`.
 
+### An `UNWIND` element `true` passed through `WITH` still matches a stored `'1'`
+
+- **Symptom:** `UNWIND [true] AS e WITH e MATCH (n) WHERE n.f = e DETACH DELETE n` (and `{f: e}`, `{id: e}`, `SET`,
+  `REMOVE`, and the read `UNWIND [true] AS e MATCH (n) WHERE n.f = e RETURN n`) also finds a node whose `f` is the
+  string `'1'`. The literal `WHERE n.f = true`, and the write with no `WITH`, find only a stored `true` (FR-008).
+- **Cause:** these forms compare the element through the 4.8.0 path, which reads `true` as `1`; the write with no
+  `WITH` takes the typed comparison.
+- **Versions:** 4.8.0 and 4.9.0.
+- **Workaround:** for a write, put no `WITH` between the `UNWIND` and the `MATCH`; for a read, pass booleans and
+  strings in separate lists.
+- **Check:** the element is a boolean and the query has `WITH e` (or reads with `RETURN`).
+
 ### A `CREATE` or `MERGE` after `UNWIND $p AS e WITH e` fails with SQLCODE -119
 
 - **Symptom:** `UNWIND $p AS e WITH e CREATE (:X {v: e})`, and `MERGE` in the same place, raise `GraphWriteError`
