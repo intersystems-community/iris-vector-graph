@@ -113,8 +113,10 @@ CASES = [
      [[1, 3, [2, 3]]], "JSON_ARRAY"),
     ("list concat", "MATCH (x:P262 {name: 'a'}) RETURN [x.n] + [x.n + 1] AS v", [[[1, 2]]], "LIST_CONCAT"),
     ("range", "MATCH (x:P262 {name: 'c'}) RETURN range(1, x.n) AS v", [[[1, 2, 3]]], "CypherFn_IVGRANGE"),
-    # A RETURN of a relationship property reads it with CY_REL_PROP since R093 (a number keeps its type)
-    ("JSON property", "MATCH (:P262 {name: 'a'})-[r:K262]->() RETURN r.since AS v", [[2]], "CY_REL_PROP"),
+    # A RETURN of a relationship property reads it with CY_REL_PROP since R093 (a number keeps its type), and on a typed
+    # namespace with its typed twin CY_RPROP_T, which reads the row's marker (spec 266 FR-005, FR-006)
+    ("JSON property", "MATCH (:P262 {name: 'a'})-[r:K262]->() RETURN r.since AS v", [[2]],
+     {False: "CY_REL_PROP", True: "CY_RPROP_T"}),
     ("JSON keys", "MATCH (:P262 {name: 'a'})-[r:K262]->() RETURN keys(r) AS v", [[["since"]]], "JSON_KEYS"),
     ("comparison", "MATCH (x:P262) WHERE x.n > 1 RETURN x.name AS v ORDER BY v", [["b"], ["c"]], None),
     ("sort key", "MATCH (x:P262) RETURN x.n AS v ORDER BY v DESC", [[3], [2], [1]], None),
@@ -139,6 +141,8 @@ def test_each_helper_family_answers_through_the_ivg_schema(graph, family, query,
     result = graph.execute_cypher(query, raise_on_error=True)
     assert [[_value(v) for v in r] for r in result.rows] == expected
     sql = result.sql or ""
+    if isinstance(fn, dict):
+        fn = fn[getattr(graph, "_typed_storage", False) is True]
     if fn:
         assert fn in sql, f"{family}: the SQL calls no {fn}: {sql[:300]}"
     assert ns262.names_outside(sql, SCHEMA) == []
