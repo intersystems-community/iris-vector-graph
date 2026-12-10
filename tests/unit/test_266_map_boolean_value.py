@@ -76,3 +76,28 @@ def test_a_boolean_map_entry_is_spelled_as_a_json_boolean(entry, params, typed):
 def test_a_map_entry_that_is_not_boolean_keeps_its_own_spelling(entry, typed):
     sqls, _ = _translate(f"MATCH (n) RETURN n.node_id AS i, {{k: {entry}}} AS m", {}, typed)
     assert _BOOL_JSON not in _map_entry(sqls[-1])
+
+
+#: shapes an earlier branch of the map spells, or that reach the boolean branch another way: (query, params, whether
+#: the boolean spelling is in the map's SQL)
+OTHER_SHAPES = [
+    ("MATCH (n) WITH n, n.p = 1 AS b RETURN n.node_id AS i, {k: b} AS m", {}, True),
+    ("MATCH (n) RETURN n.node_id AS i, {k: CASE WHEN n.p = 1 THEN true ELSE false END} AS m", {}, True),
+    ("MATCH (n) RETURN n.node_id AS i, {a: {k: n.p = 1}} AS m", {}, True),
+    ("MATCH (n) RETURN n.node_id AS i, n {k: n.p = 1} AS m", {}, True),
+    ("MATCH (n) RETURN n.node_id AS i, {k: true, i: n.node_id} AS m", {}, False),
+    ("MATCH (n) RETURN n.node_id AS i, {k: $b} AS m", {"b": True}, False),
+]
+
+
+@pytest.mark.parametrize("typed", [True, False], ids=["typed", "untyped"])
+@pytest.mark.parametrize("cypher,params,spelled", OTHER_SHAPES, ids=[q for q, _, _ in OTHER_SHAPES])
+def test_other_boolean_map_shapes(cypher, params, spelled, typed):
+    sqls, binds = _translate(cypher, params, typed)
+    assert (_BOOL_JSON in sqls[-1]) is spelled
+    assert [_markers(s) for s in sqls] == [len(b) for b in binds]
+    if params:
+        # a known parameter is bound as its JSON: true, not the 1 IRIS would bind for True
+        assert "true" in binds[-1]
+    if not spelled and not params:
+        assert "\":true'" in sqls[-1]
