@@ -425,14 +425,27 @@ ORDER_SENSITIVE = {
 }
 
 
+#: Files that rebuild the IVG tables or state of the namespace they are given, and how. In a worker's own namespace
+#: every file after them on that worker inherits it: gates 1 and 2 on fa515166 read numbers as text ('5' for 5) for the
+#: rest of the run on the worker that ran test_227_migration, and on no other worker.
+RESHAPES_NAMESPACE = {
+    "tests/e2e/test_227_migration.py":
+        "drops every Graph_KG table of its namespace and replays 3.2.0's frozen DDL",
+    "tests/e2e/test_234_multigraph_storage_e2e.py":
+        "its pre-234 downgrade drops rdf_edges' ekey and triggers and turns typed storage off",
+    "tests/e2e/test_upgrade_snapshot_restore_e2e.py":
+        "sets its namespace up at an old release's embedding width (rewidth) and restores that release's archive",
+}
+
+
 def serial_reason(rel: str, source: str, groups: Iterable[str]) -> Optional[str]:
     """Why the test file `rel` (relative to the repo) runs in the serial phase, or None: it makes or drops namespaces,
-    it runs only in USER (a worker runs in a namespace of its own), or it is ORDER_SENSITIVE."""
+    it runs only in USER (a worker runs in a namespace of its own), it is ORDER_SENSITIVE, or it RESHAPES_NAMESPACE."""
     if makes_namespaces(source, groups):
         return "makes or drops namespaces"
     if "requires_user_namespace(" in source:
         return "runs only in USER"
-    return ORDER_SENSITIVE.get(rel)
+    return ORDER_SENSITIVE.get(rel) or RESHAPES_NAMESPACE.get(rel)
 
 
 def serial_files(repo: Path, paths: Iterable) -> List[str]:

@@ -517,8 +517,10 @@ def test_upgrade_from_pre_234(iris_connection, ledger_reset):
 
     conn = iris_connection
     _to_234(conn)
+    # read before the try: when _downgrade's asserts fail, the finally still turns typed storage back on
+    typed = str(_iris(conn).get("^IVG.Typed", "on") or "") == "1"
     try:
-        typed = _downgrade(conn)
+        _downgrade(conn)
         engine = make_engine(conn)
         iris_obj = _iris(conn)
         seed_graph(engine, 5, 4, prefix="ivg234:u")
@@ -567,5 +569,7 @@ def test_upgrade_from_pre_234(iris_connection, ledger_reset):
                 ("ivg234:a", PRED, "ivg234:b", G_STORE),
             )
     finally:
-        _to_234(conn)
-        _restore_adjacency_index(conn, typed)
+        try:
+            _to_234(conn)
+        finally:
+            _restore_adjacency_index(conn, typed)
