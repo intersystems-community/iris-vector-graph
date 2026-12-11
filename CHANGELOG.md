@@ -48,8 +48,10 @@ has the steps and every change below with what to do about it.
 - **The upgrade keeps every existing value's reading.** `initialize_schema()` declares four triggers on `rdf_props`
   and `rdf_edges` that drop a row's markers when it is updated or deleted outside a typed write, turns typed storage
   on for the namespace and records the deployed classes' fingerprint. It writes no marker and changes no value, so a
-  value written before it reads as 4.8.0's `RETURN x.p` read it until it is written again; it took TODO(T076) per
-  million values. The dry run reports the step (`typed_storage`) and writes nothing. `status().typed_storage` reports
+  value written before it reads as 4.8.0's `RETURN x.p` read it until it is written again. On the enterprise
+  container a namespace of 10 million values took 6.3 s (0.63 s per million values; the typed-storage step 0.44 s of
+  it) and held 0 markers afterwards (`scripts/bench/typed_upgrade_10m.py`). The dry run reports the step
+  (`typed_storage`) and writes nothing. `status().typed_storage` reports
   `on`, `classes_typed` and the markers per graph. `verify_graph()` reports `marker_contradicts_value`,
   `marker_without_row` and `classes_not_typed`, repaired by `engine.prune_type_markers(graph, dry_run=False)` and
   `initialize_schema()`. NDJSON export writes a value whose type differs from its 4.8.0 reading as

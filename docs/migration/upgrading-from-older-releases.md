@@ -67,7 +67,10 @@ transaction.
 2. `engine.initialize_schema()` compiles the typed classes, declares four triggers on `rdf_props` and `rdf_edges`
    (they drop a row's type markers when the row is updated or deleted outside a typed write), turns typed storage on
    for every graph in the namespace, and records the deployed classes' fingerprint. It writes no type marker and
-   changes no stored value. On the enterprise container it took TODO(T076) per million property values. An
+   changes no stored value. Every existing value stays unmarked (0 markers after the upgrade), so it keeps the
+   reading 4.8.0 gave it until it is written again. On the enterprise container a namespace of 10 million property
+   values took 6.3 s, 0.63 s per million values, of which the typed-storage step took 0.44 s
+   (`scripts/bench/typed_upgrade_10m.py`). An
    interrupted run is finished by the next one, and a second run reports `"step": "present"` and changes nothing.
 3. `engine.status().typed_storage` answers `{"on": True, "classes_typed": True, "markers": {}}`. `markers` counts the
    type markers per graph (`""` is the default graph); the upgrade writes none, so it starts empty and 4.9.0's writes
