@@ -33,13 +33,15 @@ import os
 import pytest
 
 from tests.e2e import ns460alt as alt
+from tests.e2e import scratch_vars
 
-#: an IVG460FX* scratch namespace set up for `Graph_KG` (scripts/dev/make_scratch_namespace.py IVG460FXI)
-NS = os.environ.get("IVG_NAMESPACE", "")
+#: a scratch namespace of this file's own, set up for `Graph_KG` (the gate's exclusive `r184` group; by hand
+#: scripts/dev/make_scratch_namespace.py IVG470R184): the fixture empties it first, so no other file may share it
+NS = os.environ.get("IVG_R184_NS", "")
 
 pytestmark = [
     pytest.mark.e2e,
-    pytest.mark.skipif(not NS.startswith("IVG460FX"), reason="IVG_NAMESPACE must name an IVG460FX* scratch namespace"),
+    scratch_vars.requires("IVG_R184_NS"),
     pytest.mark.skipif(not alt.container_running(), reason=f"{alt.CONTAINER} is not running"),
 ]
 
@@ -89,8 +91,15 @@ def engine():
         eng.create_node(_id(n), labels=["R184"], graph=GRAPH)
     conn.commit()
     eng.sync()
-    yield eng
-    conn.close()
+    try:
+        yield eng
+    finally:
+        # what it wrote goes with it: the named graph, then the default graph's nodes (and their edges)
+        eng.erase_graph(GRAPH)
+        for n in sorted(DEFAULT_NODES):
+            eng.delete_node(_id(n))
+        conn.commit()
+        conn.close()
 
 
 def _graphs_with_edges(engine) -> list:
