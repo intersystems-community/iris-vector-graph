@@ -77,7 +77,7 @@ def test_both_tables_have_a_gap(world):
         i = order.index("")
         assert "gap266b" in order[i:], (table, order)  # an empty slot with a live column after it
         assert "gap266a" not in order, (table, order)
-        for col in ("graphid", "s", "val" if table == "rdf_props" else "o_id"):
+        for col in ("graphid", "s", "val" if table == "rdf_props" else "oid"):  # storage holds property names
             assert col in order, (table, order)
 
 

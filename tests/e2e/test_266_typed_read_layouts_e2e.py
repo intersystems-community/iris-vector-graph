@@ -98,7 +98,7 @@ def _storage_order(cur, schema):
     cls = cur.fetchone()[0]
     cur.execute("SELECT Value FROM %Dictionary.CompiledStorageDataValue WHERE parent %STARTSWITH ? "
                 "ORDER BY CAST(Name AS INT)", [f"{cls}||Default||"])
-    return [r[0].lower() for r in cur.fetchall()]
+    return [(r[0] or "").lower() for r in cur.fetchall()]  # a dropped column's empty Value reads as None
 
 
 def _fill(conn, native, schema, node):
