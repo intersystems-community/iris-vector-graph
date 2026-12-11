@@ -376,6 +376,24 @@ def test_13_a_qualifier_that_could_not_be_read_leaves_the_relationship_without_i
     assert w.verify().ok
 
 
+def test_13b_marking_one_qualifier_unreadable_keeps_the_kinds_of_the_others(w):
+    """Spec 266 FR-002 (the ledger's apply): a relationship's "9" and "8" are strings that spell numbers, so they carry a
+    row marker. Marking another qualifier of the row unreadable rewrites the row; the kept leaves still read as the
+    strings they were written as, and verify() finds nothing. The mark's record is the one an untyped apply writes."""
+    led = w.engine.ledger
+    led.enable()
+    a, b = f"{P}a", f"{P}b"
+    _commit(w, lambda c: (c.create_node(a), c.create_node(b), c.create_relationship(a, "KNOWS", b, {"w": "2", "x": "9", "y": "8"})))
+    q = "MATCH (s {id: $a})-[r:KNOWS]->() RETURN r.x, r.y"
+    assert w.engine.execute_cypher(q, {"a": a}, raise_on_error=True)["rows"] == [["9", "8"]]
+    rev = _commit(w, lambda c: c.mark_qualifier_unreadable((a, "KNOWS", b), "w", "error"))
+    [rec] = led.get_revision(rev.revision_id).records
+    assert (rec.op, rec.attr, rec.prior, rec.flags) == ("mark_unreadable", "qual:w", "2", [])
+    assert w.engine.execute_cypher(q, {"a": a}, raise_on_error=True)["rows"] == [["9", "8"]]
+    report = w.verify()
+    assert report.ok, report.differences
+
+
 def test_14_deleting_a_relationship_takes_its_unreadable_qualifiers_with_it(w):
     led = w.engine.ledger
     led.enable()
@@ -424,7 +442,8 @@ def test_16_the_export_of_a_state_with_unreadable_items_is_version_2_and_its_roo
         lambda cs: (
             cs.create_node(a, ["L"], {"k": "v"}),
             cs.create_node(b),
-            cs.create_relationship(a, "R", b, {"w": "1"}),
+            # a string 4.8.0 reads as that string, so the state holds no typed value and the export is 4.8.0's (v1/v2)
+            cs.create_relationship(a, "R", b, {"w": "one"}),
         ),
     )
     plain = tmp_path / "plain.ndjson"
@@ -458,3 +477,27 @@ def test_16_the_export_of_a_state_with_unreadable_items_is_version_2_and_its_roo
     with pytest.raises(ValueError, match="unreadable"):
         w.engine.import_graph_ndjson(str(path))
     assert _node_rows(w, c) == [] and _props(w, a) == {}
+
+
+def test_16b_a_typed_qualifier_makes_the_export_version_3_and_its_unreadable_mark_is_kept(w, tmp_path):
+    """Spec 266 FR-023 (contracts/ledger-format.md, "Export"): a relationship "1" is a string that spells a number, so
+    its record is typed and the export of a state holding it is version 3, the leaf written {"type", "value"}. Marking
+    it unreadable leaves no typed value, and the export is version 2 again."""
+    import json
+
+    led = w.engine.ledger
+    led.enable()
+    a, b = f"{P}a", f"{P}b"
+    made = _commit(w, lambda cs: (cs.create_node(a), cs.create_node(b), cs.create_relationship(a, "R", b, {"w": "1"})))
+    typed = tmp_path / "typed.ndjson"
+    led.export_reconstruction(made.revision_id, str(typed))
+    lines = typed.read_text(encoding="utf-8").splitlines()
+    assert lines[0] == '{"format":"ivg-ledger-export","type":"header","version":3}'
+    [rel] = [json.loads(x) for x in lines[1:] if json.loads(x)["type"] == "rel"]
+    assert rel["quals"] == {"w": {"type": "string", "value": "1"}}
+    rev = _commit(w, lambda cs: cs.mark_qualifier_unreadable((a, "R", b), "w", "error"))
+    after = tmp_path / "after.ndjson"
+    led.export_reconstruction(rev.revision_id, str(after))
+    lines = after.read_text(encoding="utf-8").splitlines()
+    assert lines[0] == '{"format":"ivg-ledger-export","type":"header","version":2}'
+    assert f'{{"graph":null,"o":"{b}","p":"R","quals":{{"w":{{"unreadable":true}}}},"s":"{a}","type":"rel"}}' in lines

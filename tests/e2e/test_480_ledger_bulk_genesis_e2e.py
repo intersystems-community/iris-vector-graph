@@ -145,7 +145,9 @@ def test_2_a_qualifier_changed_outside_the_ledger_is_a_difference_naming_that_ed
     stmt = _genesis_creates(w)[("v472b2", "R480", "v472b3")]
     assert report.result == "diverges"
     assert [(d.entity_kind, d.entity_id, d.attr, d.before, d.after) for d in report.differences] == [
-        ("rel", stmt, "qual:w", ".5", "0.75")
+        # spec 266 FR-019: a typed genesis records a float as repr(float), "0.5" (4.8.0's genesis wrote IRIS's ".5";
+        # a 4.8.0 chain keeps it and verifies: tests/e2e/test_266_us5_ledger_upgrade_e2e.py)
+        ("rel", stmt, "qual:w", "0.5", "0.75")
     ]
 
 
