@@ -505,6 +505,31 @@ ClassMethod PersistLeaves(pSchema As %String, pEdgeId As %String, pS, pP, pO, pG
     Return ""
 }
 
+/// One qualifier of a live relationship could not be read (LedgerApply.MarkQual's typed twin): the row is rewritten
+/// without it through PersistLeaves, so the leaves it keeps keep their markers. The record is LedgerApply.MarkQual's,
+/// byte for byte (its prior is the leaf's text, no type flags).
+ClassMethod MarkQual(pOp As %DynamicObject, ByRef pCtx, ByRef pRecords, ByRef pFirst As %String, ByRef pLast As %String, pMark As %String) As %String
+{
+    Set tSchema = pCtx("schema"), tSeq = pCtx("seq")
+    Set tReason = ..ResolveRef(pOp.%Get("ref"), .pCtx, .tStmt, .tEdgeId, .tS, .tP, .tO, .tG, .tCur, .tFlags, .pFirst, .pLast)
+    If tReason '= "" Return tReason
+    Set tKey = ##class(Graph.KG.Ledger).MetaGet(pOp, "key", "")
+    If tKey = "" Return "qualifier key is required"
+    If ..RelUnread(tS, tP, tO, tG, "q:" _ tKey) Return ""
+    Set tPrior = ..EncNull()
+    If tCur.%IsDefined(tKey) {
+        Set tPrior = ..Enc("" _ tCur.%Get(tKey))
+        Set tReason = ..RelLeaves(tSchema, tEdgeId, tS, tP, tO, tG, .tL, .tM, .tEkey)
+        If tReason '= "" Return tReason
+        Kill tL(tKey), tM(tKey)
+        Set tReason = ..PersistLeaves(tSchema, tEdgeId, tS, tP, tO, tG, tEkey, .tL, .tM)
+        If tReason '= "" Return tReason
+    }
+    Do ..Rec(.pRecords, "mark_unreadable", "rel", tStmt, "qual:" _ tKey, tPrior, ..Enc(pMark), tG, tFlags)
+    Set ^IVG.Ledger("unread", "rel", tS, tP, tO, ##class(Graph.KG.Ledger).GKey(tG), "q:" _ tKey) = $ListBuild(tSeq, pMark)
+    Return ""
+}
+
 /// Set the row marker of (pG, pS, pP, pO, pEkey) to the letters pM; none sets none.
 ClassMethod MarkRow(pS, pP, pO, pG, pEkey, ByRef pM) [ Private ]
 {

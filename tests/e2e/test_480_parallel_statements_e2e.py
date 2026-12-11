@@ -124,7 +124,9 @@ def test_the_engine_delete_edge_is_a_tuple_level_delete_and_removes_every_statem
 def test_cypher_delete_r_removes_the_row_r_is_bound_to_and_not_its_parallel_mate(w):
     _preload(w)
     w.engine.execute_cypher(
-        "MATCH (a {id: $a})-[r:KNOWS]->(b {id: $b}) WHERE r.since = '2021' DELETE r",
+        # spec 266 FR-014: the preloaded "2021" has no marker, and 4.8.0's RETURN reads such a relationship string as
+        # the number, so a filter does too: 2021, not '2021', names the row
+        "MATCH (a {id: $a})-[r:KNOWS]->(b {id: $b}) WHERE r.since = 2021 DELETE r",
         {"a": P + "alice", "b": P + "bob"},
     )
     assert _live(w) == [{"since": "2020"}]

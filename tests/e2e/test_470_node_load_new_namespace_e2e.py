@@ -122,7 +122,8 @@ def test_a_new_namespace_loads_10k_nodes_in_flat_chunks():
             try:
                 return real(c, cls, method, *args, **kwargs)
             finally:
-                if method == "BulkIngestNodesSQL":
+                # spec 266 FR-002: a typed namespace loads through TypedNodeWrite.BulkIngestNodesSQLT
+                if method in ("BulkIngestNodesSQL", "BulkIngestNodesSQLT"):
                     chunk_refs.append(_refs(native) - before - 1)
 
         schema_mod._call_classmethod_large = counted

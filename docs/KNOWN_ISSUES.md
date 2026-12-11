@@ -330,6 +330,8 @@ coalesce(n.c, 0) + 1`, `CASE`, `size(n.id)`), or the merged relationship's own p
   `"1e20"` and `"inf"` stay strings. A value 4.9.0 writes keeps its type: a Cypher write stores a number as a JSON
   number, and a string that spells a number carries a type marker, so `WHERE r.score = 0.95` matches the number and
   `<> 0.95` the string, as openCypher does.
+- **Symptom (string filters):** such a value no longer equals the string it spells. On a namespace upgraded from 4.8.0,
+  `WHERE r.since = '2021'` matched a stored `{"since": "2021"}` and now matches no row; write `WHERE r.since = 2021`.
 - **Symptom (nodes):** a node number that `create_node`, `bulk_create_nodes`, `store_node` or another Python writer
   stored under 4.6.3 or earlier is the text `'0.95'`, and reads as the string `'0.95'`, as in 4.8.0. A node string
   4.9.0 or 4.8.0 wrote reads as the string.

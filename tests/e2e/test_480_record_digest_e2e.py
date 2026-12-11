@@ -150,7 +150,14 @@ def test_2_the_three_kinds_of_record_the_note_covers_are_among_them(w):
     non_ascii = [r for r in records if r["entity_id"] in IDS and r["op"] == "create_node"]
     assert sorted(r["entity_id"] for r in non_ascii) == sorted(IDS)
     nul_graph = [r for r in records if r["graph"] == "\x00"]
-    assert nul_graph and all(r["flags"] == ["genesis"] and r["entity_kind"] == "rel" for r in nul_graph)
+    # Spec 266 FR-019 (contracts/ledger-format.md, "Genesis and adoption"): a typed genesis records a qualifier leaf
+    # with flags genesis,pt=null,nt=<kind>,rv=2; the existence record keeps the bare genesis flag.
+    def _genesis_flags(flags):
+        return flags == ["genesis"] or (len(flags) == 4 and flags[0] == "genesis" and flags[1] == "pt=null"
+                                        and flags[2].startswith("nt=") and flags[3] == "rv=2")
+
+    assert nul_graph and all(_genesis_flags(r["flags"]) and r["entity_kind"] == "rel" for r in nul_graph)
+    assert any(r["flags"] == ["genesis"] for r in nul_graph)
     # a genesis record of a node in the default graph has no graph; the SQL view says NULL, not the empty string
     assert any(r["graph"] is None and r["flags"] == ["genesis"] and r["entity_kind"] == "node" for r in records)
     # the server writes the NUL as the six characters \u0000
