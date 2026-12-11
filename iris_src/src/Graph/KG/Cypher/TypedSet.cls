@@ -241,7 +241,12 @@ ClassMethod Push(pL As %DynamicArray, pKind As %String, pV As %RawString, pSprea
 	If pSpread && (pKind = "list") {
 		Set tIt = pV.%GetIterator()
 		While tIt.%GetNext(.tI, .tE, .tT) {
-			Do pL.%Push(tE, tT)
+			// a nested list or map takes no type argument (<ILLEGAL VALUE>): it is pushed as itself
+			If $IsObject(tE) {
+				Do pL.%Push(tE)
+			} Else {
+				Do pL.%Push(tE, tT)
+			}
 		}
 		Quit
 	}
