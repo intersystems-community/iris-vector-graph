@@ -148,6 +148,7 @@ def test_relationship_properties_on_the_gapped_edges_table(world):
 
 def test_the_ledger_writes_and_verifies_on_gapped_tables(world):
     w, _ = world
+    w.reset()  # the cases above wrote outside the ledger: verify would report those rows as a divergence
     a, b = P + "la", P + "lb"
     w.commit(lambda c: (c.create_node(a, [LABEL], {"k": 30, "t": "30"}), c.create_node(b, [LABEL])))
     w.commit(lambda c: c.create_relationship(a, REL, b, {"k": 0.5, "t": "1"}))
