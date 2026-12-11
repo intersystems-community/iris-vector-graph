@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 
 # 4.9.0: under pytest-xdist with IVG_XDIST_NAMESPACES=1 (scripts/dev/e2e_parallel.sh) a worker's namespace is its own
 # (IVG470W<n>), put in the environment here, before IVG_NAMESPACE is read below and by every module after this one.
+from tests import typed_probe  # noqa: E402
 from tests import xdist_ivg  # noqa: E402
 
 xdist_ivg.apply_worker_namespace(os.environ)
@@ -505,6 +506,37 @@ _SESSION_NATIVE_NS_CHECK: list = [None]
 _SESSION_NATIVE_RETIRE: list = [None]
 
 
+#: Set by `iris_connection` when IVG_TYPED_PROBE=1: a no-argument callable answering the session namespace's typed
+#: state (tests/typed_probe.py) on the session's dedicated Native API connection. None otherwise.
+_SESSION_TYPED_STATE: list = [None]
+_TYPED_PROBE: list = [None]
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    """Keep each phase's report on the item (``item.rep_call``), for the typed-state probe."""
+    outcome = yield
+    rep = outcome.get_result()
+    setattr(item, f"rep_{rep.when}", rep)
+
+
+@pytest.fixture(autouse=True)
+def _typed_state_probe(request):
+    """IVG_TYPED_PROBE=1: after each test, record a change of the namespace's typed state and the state of each failed
+    test (tests/typed_probe.py). Observes only; off by default."""
+    yield
+    reader = _SESSION_TYPED_STATE[0]
+    if reader is None:
+        return
+    if _TYPED_PROBE[0] is None:
+        _TYPED_PROBE[0] = typed_probe.Probe(typed_probe.file_writer())
+    state = reader()
+    rep = getattr(request.node, "rep_call", None)
+    if rep is not None and rep.failed:
+        _TYPED_PROBE[0].failed(request.node.nodeid, state)
+    _TYPED_PROBE[0].after_test(request.node.nodeid, state)
+
+
 @pytest.fixture(scope="module", autouse=True)
 def _session_native_retired_per_module(request):
     """At the end of each module the session's native process is probed, then replaced, so a process one module left
@@ -787,6 +819,13 @@ def iris_connection(iris_test_container):
 
     _SESSION_NATIVE_NS_CHECK[0] = _native_namespace_check
 
+    if typed_probe.enabled():
+        def _typed_state():
+            _open_native_iris_object()  # the dedicated native connection, opened again after a module retired it
+            return typed_probe.read_state(_original_createIRIS(_native_conn_holder[0]))
+
+        _SESSION_TYPED_STATE[0] = _typed_state
+
     def _retire_native(module: str) -> None:
         live = _native_conn_holder[0]
         if live is None:
@@ -834,6 +873,7 @@ def iris_connection(iris_test_container):
     _SESSION_HEARTBEAT.unregister("iris_connection")
     _SESSION_NATIVE_NS_CHECK[0] = None
     _SESSION_NATIVE_RETIRE[0] = None
+    _SESSION_TYPED_STATE[0] = None
     _RESOLVED_SESSION_CONN[0] = None
     _restore_session_embedding_width(conn)
 

@@ -2603,6 +2603,32 @@ class SchemaMixin:
                 created.append(declared_routine_name(stmt))
         return {"created": sorted((n for n in created if n), key=str.upper), "unchanged": unchanged, "failed": {}}
 
+    def _adopt_typed_state(self, typed_storage: Dict[str, Any]) -> bool:
+        """Spec 266: set this engine's typed switch from the namespace after setup's install step (``typed_storage``,
+        ``_install_typed_storage``'s answer), and answer it.
+
+        The switch is ``^IVG.Typed("on")``, read again through ``_typed_storage``: an install step that failed for a
+        passing reason (a lock timeout on the trigger DDL) leaves a namespace that already stores typed values typed,
+        and an engine that took the step's answer would read and write it as 4.8.0 does for the rest of its life. Where
+        the two disagree the reason is an ERROR, and the engine follows the namespace."""
+        self.__dict__.pop("_typed_on", None)
+        on = self._typed_storage
+        step_on = bool(typed_storage.get("on"))
+        if on and not step_on:
+            why = typed_storage.get("error") or typed_storage.get("skipped") or typed_storage.get("triggers")
+            logger.error(
+                "this namespace stores typed values (^IVG.Typed(\"on\") is 1), but initialize_schema() could not "
+                "install typed storage this time (%s): this engine reads and writes typed values; a typed write may "
+                "refuse with ivg_typed_classes_not_deployed until initialize_schema() runs again and succeeds",
+                _one_line(str(why), 300),
+            )
+        elif step_on and not on:
+            logger.error(
+                "initialize_schema() turned typed storage on, but the namespace does not say so (^IVG.Typed(\"on\") "
+                "is not 1): this engine reads and writes untyped values; run initialize_schema() again",
+            )
+        return on
+
     def _install_typed_storage(self, cursor) -> Dict[str, Any]:
         """Spec 266: declare the marker triggers (``GraphSchema.ensure_typed_triggers``), then turn typed storage on for
         the classes just deployed (``Graph.KG.TypedStore.MarkTyped``: ``^IVG.Typed("on")`` and the deploy's
@@ -2984,8 +3010,9 @@ class SchemaMixin:
             # spec 266 B4: BulkLoader marks a load's values through these procedures, which check the caller's INSERT
             GraphSchema.grant_marker_procedures(cursor)
             typed_storage = self._install_typed_storage(cursor)
-            # spec 266 US1: the node writers mark what they write from now on (_typed_writes); the store asks again
-            self.__dict__["_typed_on"] = bool(typed_storage.get("on"))
+            # spec 266 US1: the node writers mark what they write from now on (_typed_writes); the store asks again.
+            # The switch is the namespace's ^IVG.Typed("on"), never the install step's answer alone.
+            self._adopt_typed_state(typed_storage)
             self._adjacency_indexed_cached = None
             self._native_executor_cached = None  # the deploy may just have brought Exec to PLAN_VERSION
             self._ekey_guard_cached = None  # spec 234's migration may just have added rdf_edges.ekey
