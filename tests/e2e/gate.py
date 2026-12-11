@@ -142,6 +142,9 @@ GROUPS: Dict[str, Group] = {
     # is exclusive.
     "lay266": Group("IVG_R266_NS", "266RN", "graph_kg"),
     "lay266legacy": Group("IVG_R266_LEGACY_NS", "266RL", "graph_kg", exclusive=True),
+    # spec 266 gate R (seq-gw1): typed reads and writes on rdf_props and rdf_edges with a storage gap a dropped column
+    # leaves (tests/e2e/test_266_storage_gap_e2e.py); the gap is permanent, so exclusive
+    "gap266": Group("IVG_R266_GAP_NS", "266GP", "graph_kg", exclusive=True),
     # 4.8.0: setup with no embedding_dimension keeps the width (tests/e2e/test_480_setup_keeps_width_e2e.py, which
     # makes and drops its namespace)
     "llx480w": Group("IVG_NS_IVG470LXW", "LXW", "name"),

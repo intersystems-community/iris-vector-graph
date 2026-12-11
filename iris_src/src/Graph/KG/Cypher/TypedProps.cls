@@ -47,6 +47,9 @@ ClassMethod RowLayout(pTable As %String) As %List
 		If (tData.Structure = "listnode") && (tData.Subscript = "") {
 			For tI = 1:1:tData.Values.Count() {
 				Set tValue = tData.Values.GetAt(tI)
+				// a column dropped by ALTER TABLE ... DROP COLUMN keeps its slot with an empty Value: the slot holds
+				// nothing a reader needs, and an empty subscript would stop every read with <SUBSCRIPT>
+				Continue:tValue.Value=""
 				Set tSlot($ZConvert(tValue.Value, "L")) = +tValue.Name
 			}
 			If $Get(tSlot("graphid")) && $Get(tSlot("s")) && $Get(tSlot("key")) && $Get(tSlot("val")) {

@@ -32,8 +32,10 @@ def _plan(env=None, **kw):
 def test_the_r308_group_is_exclusive():
     assert gate.GROUPS["r308"].exclusive
     # and the purges group (test_470_gate_purges_and_prefixes.py), spec 266's lay266legacy (it rebuilds rdf_props in
-    # 3.2.0's layout), and 4.8.0's retune480 (it tunes its tables)
-    assert [g for g, grp in gate.GROUPS.items() if grp.exclusive] == ["r308", "purges", "lay266legacy", "retune480"]
+    # 3.2.0's layout) and gap266 (it leaves a dropped column's slot in rdf_props and rdf_edges), and 4.8.0's
+    # retune480 (it tunes its tables)
+    assert [g for g, grp in gate.GROUPS.items() if grp.exclusive] == ["r308", "purges", "lay266legacy", "gap266",
+                                                                      "retune480"]
 
 
 def test_only_the_r308_files_read_its_namespace_and_they_read_no_other():
