@@ -445,6 +445,8 @@ RESHAPES_NAMESPACE = {
         "narrows its namespace's embedding table (rewidth) and relies on a later test to widen it back",
     "tests/e2e/test_252_drifted_install_e2e.py":
         "drops its namespace's adjacency index idx_edges_adj and relies on teardown to declare it again",
+    "tests/e2e/test_props_value_key_index_e2e.py":
+        "drops rdf_props.val_key to build a pre-4.3 table, which leaves an empty storage slot in its namespace",
 }
 
 
