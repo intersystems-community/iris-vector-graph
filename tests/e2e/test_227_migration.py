@@ -426,8 +426,31 @@ def _restore_400(conn) -> None:
     """
     from iris_vector_graph import IRISGraphEngine
 
-    with contextlib.suppress(Exception):
-        IRISGraphEngine(conn).initialize_schema(auto_deploy_objectscript=False)
+    # setup raises here when it fails: a suppressed failure left the rebuilt tables, their typed-storage triggers
+    # dropped with them, under ^IVG.Typed("on") = 1, and every later file on the worker read numbers as strings
+    IRISGraphEngine(conn).initialize_schema(auto_deploy_objectscript=False)
+    _assert_typed_whole(conn)
+
+
+def _assert_typed_whole(conn) -> None:
+    """Typed storage on (spec 266) means the deployed classes are the ones it was marked for and all four marker
+    triggers are declared: the namespace the next test file gets is a whole 4.9.0 one."""
+    import iris
+
+    from iris_vector_graph.schema import GraphSchema
+
+    native = iris.createIRIS(conn)
+    if str(native.classMethodValue("Graph.KG.TypedStore", "On")) != "1":
+        return
+    cursor = conn.cursor()
+    try:
+        triggers = GraphSchema.typed_trigger_status(cursor)
+    finally:
+        cursor.close()
+    deployed = str(native.classMethodValue("Graph.KG.TypedStore", "Deployed"))
+    assert deployed == "1" and set(triggers.values()) == {"present"}, (
+        f"the restored namespace stores typed values but is not whole: Deployed={deployed}, triggers={triggers}"
+    )
 
 
 # --- US5 scenario 1 -----------------------------------------------------------------

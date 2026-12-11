@@ -250,3 +250,21 @@ def test_the_whole_tree_collection_test_is_out_of_the_default_unit_run_and_ci_pa
         assert "whole_tree" not in (REPO / script).read_text(), script  # neither overrides the default -m
     parity = (REPO / "scripts/ci-parity.sh").read_text()
     assert "-m whole_tree tests/unit/test_490_worker_namespaces_pass_skip_checks.py" in parity
+
+
+def test_a_file_that_rebuilds_its_namespaces_tables_is_serial_and_says_why():
+    """Gates 1 and 2 on fa515166: the worker that ran test_227_migration (gw1, then gw3) read numbers as text for the
+    rest of its run ('5' for 5, '.94999999999999995559' for 0.95), and every other worker did not. The file drops
+    every Graph_KG table of the namespace it is given and replays 3.2.0's frozen DDL; test_234's downgrade drops
+    rdf_edges' triggers, ekey and ^IVG.Typed("on"); the snapshot-restore file sets the namespace up at an old
+    release's width (rewidth) and restores its archive. In a worker's own namespace the files after them inherit
+    that, so they run in the serial phase, each for its reason."""
+    serial = set(x.serial_files(REPO, [E2E]))
+    for rel in ("tests/e2e/test_227_migration.py", "tests/e2e/test_234_multigraph_storage_e2e.py",
+                "tests/e2e/test_upgrade_snapshot_restore_e2e.py", "tests/e2e/test_230_ifind_helper_repair_e2e.py",
+                "tests/e2e/test_235_lazy_fhir_tables_e2e.py", "tests/e2e/test_upgrade_migrate_globals_e2e.py",
+                "tests/e2e/test_230_embedding_width_isolation.py", "tests/e2e/test_252_drifted_install_e2e.py"):
+        assert rel in serial, rel
+        assert x.serial_reason(rel, (REPO / rel).read_text(), set()) == x.RESHAPES_NAMESPACE[rel]
+    for rel in x.RESHAPES_NAMESPACE:
+        assert (REPO / rel).is_file(), rel  # a renamed file would silently go back to the workers
