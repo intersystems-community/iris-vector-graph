@@ -232,7 +232,7 @@ def test_7_the_same_pair_twice_is_byte_identical_and_a_report_writes_nothing(w):
     assert {"entity_kind": "node", "entity_id": A, "attr": "prop:wu", "before": "w", "after": None} in wire["missing"]
     # spec 266 FR-022: a side whose record carried a kind says it; the node "" is recorded as a string
     [empty] = [c for c in wire["changed"] if c["attr"] == "prop:empty"]
-    assert {k: v for k, v in empty.items() if not k.endswith("_kind")} == {
+    assert {k: v for k, v in empty.items() if k not in ("before_kind", "after_kind")} == {
         "entity_kind": "node", "entity_id": A, "attr": "prop:empty", "before": "e", "after": ""}
     assert empty["after_kind"] == "string" and empty.get("before_kind") in (None, "string"), empty
     unread = led.diff_report(r1.revision_id, r2.revision_id).to_wire()["unreadable"]
