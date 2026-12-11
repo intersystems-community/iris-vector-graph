@@ -942,6 +942,30 @@ CREATE INDEX idx_edges_confidence ON Graph_KG.rdf_edges(JSON_VALUE(qualifiers, '
         "{graph_id*O},{s*O},{p*O},{o_id*O},{ekey*O}) { Set %ok = 0 } } }"
     )
 
+    #: The procedures BulkLoader marks a load's values through (Graph.KG.SqlProcs, spec 266 B4). Each checks the
+    #: caller's INSERT on the table its markers describe, so EXECUTE for every user gives nobody a write it lacks.
+    MARKER_PROCEDURES = ("Kill_Stale_Markers", "Set_Markers")
+
+    @staticmethod
+    def grant_marker_procedures(cursor) -> Dict[str, str]:
+        """``GRANT EXECUTE ... TO _PUBLIC`` on MARKER_PROCEDURES, so a loader holding SQL privileges only loads as it
+        did on 4.8.0 with no new grant. Answers ``{procedure: "granted" | "failed: <why>"}``; a failure is logged as a
+        warning naming the GRANT a SQL-only loader then needs. The cursor is a ``SchemaCursor`` on another IVG Schema."""
+        out: Dict[str, str] = {}
+        for name in GraphSchema.MARKER_PROCEDURES:
+            try:
+                cursor.execute(f"GRANT EXECUTE ON Graph_KG.{name} TO _PUBLIC")
+            except Exception as exc:  # noqa: BLE001 - reported in the answer and the log, never silent
+                why = str(exc)
+                out[name] = f"failed: {why}"
+                logger.warning(
+                    "EXECUTE on the IVG Schema's %s not granted to _PUBLIC (%s); a BulkLoader user without %%All "
+                    "needs GRANT EXECUTE ON that procedure", name, why.splitlines()[0][:300] if why else "",
+                )
+            else:
+                out[name] = "granted"
+        return out
+
     @staticmethod
     def ensure_ekey_trigger(cursor) -> Dict[str, Any]:
         """Declare the row trigger ``ekey_outside_multigraph`` on ``rdf_edges`` (4.9.0 item 11): ``{"ekey_trigger":

@@ -2981,6 +2981,8 @@ class SchemaMixin:
                     "only where the adjacency index is declared, and not for %%NOINDEX: %s",
                     GraphSchema.EKEY_TRIGGER, exc,
                 )
+            # spec 266 B4: BulkLoader marks a load's values through these procedures, which check the caller's INSERT
+            GraphSchema.grant_marker_procedures(cursor)
             typed_storage = self._install_typed_storage(cursor)
             # spec 266 US1: the node writers mark what they write from now on (_typed_writes); the store asks again
             self.__dict__["_typed_on"] = bool(typed_storage.get("on"))

@@ -72,8 +72,11 @@ ClassMethod KillProp(pGraph As %RawString = "", pS As %RawString = "", pKey As %
 	Quit 1
 }
 
-/// Kill the markers of the node keys in pJson, a JSON array of [s, key] pairs, in pGraph; answers how many there were.
-/// For a writer that inserts rows without the triggers (BulkLoader's %NOTRIGGER insert).
+/// Kill the markers of the node keys in pJson, a JSON array of [s, key] pairs, in pGraph, where the key has no row in
+/// rdf_props; answers how many it killed. A marker whose row is there is that row's and stays: a caller that holds
+/// INSERT only cannot change how a row it did not write reads. For a writer that inserts rows without the triggers
+/// (BulkLoader, before its INSERT). The row probe reads rdf_props' primary key index, so a row an earlier %NOINDEX load
+/// inserted, with its indices not rebuilt since, is not seen, and its marker is killed.
 ClassMethod KillPropKeys(pGraph As %RawString = "", pJson As %String = "") As %Integer
 {
 	Set tN = 0, tG = ..Sub(pGraph)
@@ -81,10 +84,14 @@ ClassMethod KillPropKeys(pGraph As %RawString = "", pJson As %String = "") As %I
 	Set tIt = ##class(%DynamicArray).%FromJSON(pJson).%GetIterator()
 	While tIt.%GetNext(, .tPair) {
 		Set tS = ..Sub(tPair.%Get(0)), tK = ..Sub(tPair.%Get(1))
-		If $Data(^IVG.PropType(tG, tS, tK)) {
-			Kill ^IVG.PropType(tG, tS, tK)
-			Set tN = tN + 1
+		Continue:'$Data(^IVG.PropType(tG, tS, tK))
+		&sql(SELECT TOP 1 1 INTO :tHit FROM Graph_KG.rdf_props WHERE graph_id = :tG AND s = :tS AND "key" = :tK)
+		If SQLCODE < 0 {
+			Throw ##class(%Exception.SQL).CreateFromSQLCODE(SQLCODE, %msg)
 		}
+		Continue:SQLCODE=0
+		Kill ^IVG.PropType(tG, tS, tK)
+		Set tN = tN + 1
 	}
 	Quit tN
 }
@@ -196,6 +203,142 @@ ClassMethod SetQualJson(pGraph As %RawString = "", pS As %RawString = "", pP As 
 	Quit ..SetQual(pGraph, pS, pP, pO, pEkey, pJson)
 }
 
+/// SetQual for each row of pJson, a JSON array of [s, p, o_id, ekey, {"leaf": "kind", ...}], in pGraph; answers how
+/// many rows it marked. For a bulk writer that inserts its rows first and marks them after (BulkLoader.load_edges).
+ClassMethod SetQualKeys(pGraph As %RawString = "", pJson As %String = "") As %Integer
+{
+	Set tN = 0
+	Set tIt = ##class(%DynamicArray).%FromJSON(pJson).%GetIterator()
+	While tIt.%GetNext(, .tRow) {
+		Set tMarks = tRow.%Get(4)
+		Set tOverrides = $Select($IsObject(tMarks): tMarks.%ToJSON(), 1: "")
+		Do ..SetQual(pGraph, tRow.%Get(0), tRow.%Get(1), tRow.%Get(2), tRow.%Get(3), tOverrides)
+		Set:tOverrides'="" tN = tN + 1
+	}
+	Quit tN
+}
+
+/// The IVG Schema table whose rows pStore's markers describe: rdf_props for "props", rdf_edges for "edges". Throws for
+/// another store.
+ClassMethod StoreTable(pStore As %String = "") As %String
+{
+	Quit:pStore="props" "Graph_KG.rdf_props"
+	Quit:pStore="edges" "Graph_KG.rdf_edges"
+	Throw ##class(%Exception.General).%New("IVGTypedStore", 5001, , "type markers: the store is props or edges, not "_pStore)
+}
+
+/// Kill the markers at the natural keys a bulk load is about to insert, where the key has no row (KillPropKeys,
+/// KillQualKeys), answering how many it killed: pJson is [[s, key], ...] for pStore "props", [[s, p, o_id, ekey], ...]
+/// for "edges". First records the load floor, the table's highest row id, in ^||IVG.LoadFloor(pStore): SetMarkers then
+/// needs only INSERT for the rows above it. Throws for another store. SQL callers reach it through the IVG Schema's
+/// Kill_Stale_Markers, which checks their INSERT first.
+ClassMethod KillStaleMarkers(pStore As %String = "", pGraph As %RawString = "", pJson As %String = "") As %Integer
+{
+	Do ..RecordFloor(pStore)
+	Quit $Select(pStore="props": ..KillPropKeys(pGraph, pJson), 1: ..KillQualKeys(pGraph, pJson))
+}
+
+/// Set the markers of the values a bulk load inserted, answering how many it set: pJson is [[s, key, kind], ...] for
+/// pStore "props" (SetPropKeys, only where the namespace stores typed values, On), [[s, p, o_id, ekey, {"leaf":
+/// "kind"}], ...] for "edges" (SetQualKeys). A key whose row is above this process's load floor (KillStaleMarkers) was
+/// inserted since; any other key needs UPDATE on the table, as a change of how an existing row reads. With no floor,
+/// every key needs it. pJson "" (or $Char(0), how SQL hands over '') drops the floor and answers 0. Throws for another
+/// store. SQL callers reach it through Set_Markers, which checks their INSERT first.
+ClassMethod SetMarkers(pStore As %String = "", pGraph As %RawString = "", pJson As %String = "") As %Integer
+{
+	Set tTable = ..StoreTable(pStore)
+	If (pJson = "") || (pJson = $Char(0)) {
+		Kill ^||IVG.LoadFloor(pStore), ^||IVG.LoadScan(pStore), ^||IVG.LoadNew(pStore)
+		Quit 0
+	}
+	Quit:(pStore="props")&&('..On()) 0
+	Do ..ScanNew(pStore)
+	Set tG = ..Sub(pGraph), tOld = 0
+	Set tIt = ##class(%DynamicArray).%FromJSON(pJson).%GetIterator()
+	While tIt.%GetNext(, .tRow) {
+		If pStore = "props" {
+			Set tNew = $Data(^||IVG.LoadNew("props", tG, ..Sub(tRow.%Get(0)), ..Sub(tRow.%Get(1))))
+		} Else {
+			Set tNew = $Data(^||IVG.LoadNew("edges", tG, ..Sub(tRow.%Get(0)), ..Sub(tRow.%Get(1)), ..Sub(tRow.%Get(2)), ..Sub(tRow.%Get(3))))
+		}
+		If 'tNew {
+			Set tOld = 1
+			Quit
+		}
+	}
+	Do:tOld ##class(Graph.KG.SqlPrivilege).RequireWrite(tTable, "u")
+	Quit $Select(pStore="props": ..SetPropKeys(pGraph, pJson), 1: ..SetQualKeys(pGraph, pJson))
+}
+
+/// Record pStore's load floor: its table's highest row id, in ^||IVG.LoadFloor(pStore), and forget the keys an earlier
+/// load's SetMarkers scanned. Process-private, so a floor is the caller's own connection's.
+ClassMethod RecordFloor(pStore As %String = "") [ Private ]
+{
+	Do ..StoreTable(pStore)
+	Set tMax = ""
+	If pStore = "props" {
+		&sql(SELECT MAX(%ID) INTO :tMax FROM Graph_KG.rdf_props)
+	} Else {
+		&sql(SELECT MAX(%ID) INTO :tMax FROM Graph_KG.rdf_edges)
+	}
+	If SQLCODE < 0 {
+		Throw ##class(%Exception.SQL).CreateFromSQLCODE(SQLCODE, %msg)
+	}
+	Kill ^||IVG.LoadNew(pStore)
+	Set ^||IVG.LoadFloor(pStore) = +tMax, ^||IVG.LoadScan(pStore) = +tMax
+}
+
+/// Add to ^||IVG.LoadNew(pStore, natural key...) the keys of pStore's rows above the last row id scanned (the floor at
+/// first), reading the table's rows, not its indices (a %NOINDEX insert leaves those to a rebuild). Nothing without a
+/// floor. Each SetMarkers call of a load reads only the rows inserted since the one before.
+ClassMethod ScanNew(pStore As %String = "") [ Private ]
+{
+	Quit:'$Data(^||IVG.LoadFloor(pStore))
+	Set tFrom = +$Get(^||IVG.LoadScan(pStore)), tLast = tFrom
+	If pStore = "props" {
+		&sql(DECLARE cNewProps CURSOR FOR
+			SELECT %ID, graph_id, s, "key" INTO :tId, :tG, :tS, :tK
+			FROM %IGNOREINDEX * Graph_KG.rdf_props WHERE %ID > :tFrom)
+		&sql(OPEN cNewProps)
+		If SQLCODE < 0 {
+			Throw ##class(%Exception.SQL).CreateFromSQLCODE(SQLCODE, "TypedStore.ScanNew OPEN cNewProps: "_$Get(%msg))
+		}
+		For {
+			&sql(FETCH cNewProps)
+			If SQLCODE < 0 {
+				Set tCode = SQLCODE, tMsg = $Get(%msg)
+				&sql(CLOSE cNewProps)
+				Throw ##class(%Exception.SQL).CreateFromSQLCODE(tCode, "TypedStore.ScanNew FETCH cNewProps: "_tMsg)
+			}
+			Quit:SQLCODE'=0
+			Set ^||IVG.LoadNew("props", ..Sub(tG), ..Sub(tS), ..Sub(tK)) = ""
+			Set:tId>tLast tLast = tId
+		}
+		&sql(CLOSE cNewProps)
+	} Else {
+		&sql(DECLARE cNewEdges CURSOR FOR
+			SELECT %ID, graph_id, s, p, o_id, ekey INTO :tId, :tG, :tS, :tP, :tO, :tE
+			FROM %IGNOREINDEX * Graph_KG.rdf_edges WHERE %ID > :tFrom)
+		&sql(OPEN cNewEdges)
+		If SQLCODE < 0 {
+			Throw ##class(%Exception.SQL).CreateFromSQLCODE(SQLCODE, "TypedStore.ScanNew OPEN cNewEdges: "_$Get(%msg))
+		}
+		For {
+			&sql(FETCH cNewEdges)
+			If SQLCODE < 0 {
+				Set tCode = SQLCODE, tMsg = $Get(%msg)
+				&sql(CLOSE cNewEdges)
+				Throw ##class(%Exception.SQL).CreateFromSQLCODE(tCode, "TypedStore.ScanNew FETCH cNewEdges: "_tMsg)
+			}
+			Quit:SQLCODE'=0
+			Set ^||IVG.LoadNew("edges", ..Sub(tG), ..Sub(tS), ..Sub(tP), ..Sub(tO), ..Sub(tE)) = ""
+			Set:tId>tLast tLast = tId
+		}
+		&sql(CLOSE cNewEdges)
+	}
+	Set ^||IVG.LoadScan(pStore) = tLast
+}
+
 /// The row's marker, $ListBuild(leaf, kind, ...) sorted by leaf, "" when it has none.
 ClassMethod GetQual(pGraph As %RawString = "", pS As %RawString = "", pP As %RawString = "", pO As %RawString = "", pEkey As %RawString = "") As %RawString [ CodeMode = expression ]
 {
@@ -247,7 +390,9 @@ ClassMethod KillQual(pGraph As %RawString = "", pS As %RawString = "", pP As %Ra
 	Quit 1
 }
 
-/// Kill the markers of the rows in pJson, a JSON array of [s, p, o_id, ekey], in pGraph; answers how many there were.
+/// Kill the markers of the rows in pJson, a JSON array of [s, p, o_id, ekey], in pGraph, where rdf_edges has no such
+/// row; answers how many it killed. A live row's marker stays, as in KillPropKeys, whose %NOINDEX caveat holds here for
+/// the u_spo_graph_ekey index.
 ClassMethod KillQualKeys(pGraph As %RawString = "", pJson As %String = "") As %Integer
 {
 	Set tN = 0, tG = ..Sub(pGraph)
@@ -255,10 +400,15 @@ ClassMethod KillQualKeys(pGraph As %RawString = "", pJson As %String = "") As %I
 	Set tIt = ##class(%DynamicArray).%FromJSON(pJson).%GetIterator()
 	While tIt.%GetNext(, .tRow) {
 		Set tS = ..Sub(tRow.%Get(0)), tP = ..Sub(tRow.%Get(1)), tO = ..Sub(tRow.%Get(2)), tE = ..Sub(tRow.%Get(3))
-		If $Data(^IVG.QualType(tG, tS, tP, tO, tE)) {
-			Kill ^IVG.QualType(tG, tS, tP, tO, tE)
-			Set tN = tN + 1
+		Continue:'$Data(^IVG.QualType(tG, tS, tP, tO, tE))
+		Set tEkey = +tE
+		&sql(SELECT TOP 1 1 INTO :tHit FROM Graph_KG.rdf_edges WHERE graph_id = :tG AND s = :tS AND p = :tP AND o_id = :tO AND ekey = :tEkey)
+		If SQLCODE < 0 {
+			Throw ##class(%Exception.SQL).CreateFromSQLCODE(SQLCODE, %msg)
 		}
+		Continue:SQLCODE=0
+		Kill ^IVG.QualType(tG, tS, tP, tO, tE)
+		Set tN = tN + 1
 	}
 	Quit tN
 }

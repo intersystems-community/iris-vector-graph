@@ -159,23 +159,23 @@ def test_bulk_create_edges_marks_each_inserted_edge():
 
 
 def test_bulk_loader_sets_markers_after_the_load():
+    """The row markers go through the IVG Schema's Set_Markers procedure, one call for the batch (B4: SQL, not the
+    Native API, so a loader holding SQL privileges only loads; test_266_bulk_loader_sql_markers)."""
     from iris_vector_graph import bulk_loader as bl
 
-    native = MagicMock()
-    native.isDefined.return_value = 0
     conn = MagicMock()
     cur = conn.cursor.return_value
     cur.fetchall.return_value = []
+    cur.fetchone.return_value = (0,)
     loader = bl.BulkLoader(conn)
     loader._executemany_batched = lambda c, sql, params, label="", **k: len(params)
     loader._register_endpoints = lambda c, e: 0
     loader._may_skip_triggers = lambda c: False
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr("iris_vector_graph.host.host_for", lambda c: MagicMock(native=native))
-        loader.load_edges([("a", "R", "b", {"p": "0.95"}), ("c", "R", "d", {"p": math.inf}), ("e", "R", "f", {"p": 2})])
-    calls = [c.args for c in native.classMethodValue.call_args_list if c.args[1] == "SetQualJson"]
-    assert calls == [("Graph.KG.TypedStore", "SetQualJson", "", "a", "R", "b", 0, '{"p": "S"}'),
-                     ("Graph.KG.TypedStore", "SetQualJson", "", "c", "R", "d", 0, '{"p": "F"}')]
+    loader.load_edges([("a", "R", "b", {"p": "0.95"}), ("c", "R", "d", {"p": math.inf}), ("e", "R", "f", {"p": 2})])
+    calls = [c.args[1] for c in cur.execute.call_args_list if ".Set_Markers(" in c.args[0]]
+    assert [(c[0], c[1], json.loads(c[2]) if c[2] else c[2]) for c in calls] == [
+        ("edges", "", [["a", "R", "b", 0, {"p": "S"}], ["c", "R", "d", 0, {"p": "F"}]]),
+        ("edges", "", "")]  # the last call drops the load's row-id floor
 
 
 def test_bulk_loader_refuses_nan_inside_a_list_before_writing():

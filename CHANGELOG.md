@@ -69,6 +69,10 @@ has the steps and every change below with what to do about it.
 - **Reads check the caller's SELECT privilege.** Each typed read checks SELECT on the table the value belongs to
   (`rdf_props` or `rdf_edges`), caching a pass for at most 1 second per process. Against 4.8.0, a grouping ran about 11–12%
   slower, an `ORDER BY ... LIMIT` about 8% and a relationship `RETURN r.p` about 4%.
+- **`BulkLoader` writes its markers through two procedures.** `Kill_Stale_Markers` and `Set_Markers`, in the IVG
+  Schema, each check the caller's INSERT on the table the markers describe, and UPDATE for a marker at a row the
+  caller's own load did not insert; setup grants EXECUTE on both to `_PUBLIC`, so a loader holding SQL privileges only
+  loads as it did on 4.8.0, with no new grant.
 - **An older IVG on an upgraded namespace is unsupported.** Values IVG 4.8.0 writes there carry no marker, and its
   `initialize_schema()` puts 4.8.0's classes back; 4.9.0 then refuses typed writes with
   `ivg_typed_classes_not_deployed: run initialize_schema()` until its own `initialize_schema()` runs.

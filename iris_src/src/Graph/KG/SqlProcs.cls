@@ -202,6 +202,24 @@ ClassMethod rebuildedgeindices(pSchema As %String = "Graph_KG") As %Integer [ Sq
     Quit ##class(Graph.KG.Ledger).RebuildEdgeIndices(pSchema)
 }
 
+// ---------------------------------------------------------------- spec 266: a bulk load's type markers (B4)
+
+/// Graph.KG.TypedStore.KillStaleMarkers over SQL, so BulkLoader needs no Native API privilege. The caller must hold
+/// INSERT on the table the markers describe (rdf_props for "props", else rdf_edges), checked before any marker is
+/// touched. initialize_schema grants EXECUTE to _PUBLIC: the check gives nobody a write it lacks.
+ClassMethod KillStaleMarkers(pStore As %String = "", pGraph As %RawString = "", pJson As %String = "") As %Integer [ SqlName = Kill_Stale_Markers, SqlProc ]
+{
+    Do ##class(Graph.KG.SqlPrivilege).RequireWrite(..Table($Case(pStore, "props": "rdf_props", : "rdf_edges")), "i")
+    Quit ##class(Graph.KG.TypedStore).KillStaleMarkers(pStore, pGraph, pJson)
+}
+
+/// Graph.KG.TypedStore.SetMarkers over SQL, with KillStaleMarkers' INSERT check and EXECUTE grant.
+ClassMethod SetMarkers(pStore As %String = "", pGraph As %RawString = "", pJson As %String = "") As %Integer [ SqlName = Set_Markers, SqlProc ]
+{
+    Do ##class(Graph.KG.SqlPrivilege).RequireWrite(..Table($Case(pStore, "props": "rdf_props", : "rdf_edges")), "i")
+    Quit ##class(Graph.KG.TypedStore).SetMarkers(pStore, pGraph, pJson)
+}
+
 /// Graph.KG.Ledger's Records query, as the procedure the Python ledger client pages through.
 Query LedgerRecords(pSeqFrom As %Integer, pSeqTo As %Integer, pOrdinalFrom As %Integer = 1, pPageSize As %Integer = 5000) As %Query(ROWSPEC = "seq:%Integer,ordinal:%Integer,op:%String,entity_kind:%String,entity_id:%String,attr:%String,prior:%String,prior_null:%Integer,new:%String,new_null:%Integer,graph:%String,flags:%String,digest:%String,redacted_op:%String") [ SqlName = ledger_records, SqlProc ]
 {

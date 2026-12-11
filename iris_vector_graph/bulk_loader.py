@@ -35,7 +35,7 @@ from iris_vector_graph.prop_values import prop_value
 from iris_vector_graph.schema import _call_classmethod
 from iris_vector_graph.schema_name import schema_package
 from iris_vector_graph.typed_kinds import rel_write
-from iris_vector_graph.typed_writes import node_mark, typed_on
+from iris_vector_graph.typed_writes import node_mark
 from iris_vector_graph.utils import execute_decoded, is_list_error
 
 logger = logging.getLogger(__name__)
@@ -130,62 +130,61 @@ class BulkLoader:
                 self._notrigger = False
         return self._notrigger
 
-    #: Rows per Graph.KG.TypedStore.Kill*Keys call (each a JSON array well under IRIS's longest string).
+    #: Keys per Kill_Stale_Markers / Set_Markers call (each a JSON array well under IRIS's longest string).
     MARKER_KILL_CHUNK = 2000
 
-    def _kill_stale_markers(self, store: str, keys: List[List]) -> int:
-        """Kill spec 266's type markers at the natural keys this load inserted, answering how many there were.
+    def _marker_proc(self, cursor, proc: str, store: str, rows: List[List]) -> int:
+        """Call the IVG Schema's procedure ``proc`` (Kill_Stale_Markers or Set_Markers, Graph.KG.SqlProcs) on the
+        load's cursor, one call per MARKER_KILL_CHUNK rows, answering the sum of its answers.
+
+        SQL, not the Native API: a loader that holds SQL privileges only (SELECT and INSERT on the tables) loads as it
+        did on 4.8.0, and each procedure checks the caller's write privilege on the table its markers describe
+        before it touches a marker. A refusal raises and fails the load; no marker step is skipped."""
+        n = 0
+        for i in range(0, len(rows), self.MARKER_KILL_CHUNK):
+            cursor.execute(f"SELECT {self.schema}.{proc}(?, ?, ?)",
+                           [store, self.graph, json.dumps(rows[i : i + self.MARKER_KILL_CHUNK])])
+            row = cursor.fetchone()
+            n += int((row[0] if row else 0) or 0)
+        return n
+
+    def _kill_stale_markers(self, cursor, store: str, keys: List[List]) -> int:
+        """Kill spec 266's type markers at the natural keys this load is about to insert, answering how many there
+        were. Called before the INSERT: the procedure kills a marker only where its row is absent, and records the
+        table's row-id floor, above which ``_set_markers`` needs only INSERT.
 
         An INSERT runs no trigger (and ``%NOTRIGGER`` no trigger at all), so a marker that outlived its row (a
         ``TRUNCATE``, a ``%NOTRIGGER`` delete) would otherwise type the value loaded at its key, which this loader
-        writes untyped (data-model.md, "Lifecycle"). One ``$Data`` of the graph's markers when there are none, which is
-        every namespace without typed values in that graph. ``store`` is ``props`` (keys ``[s, key]``) or ``edges``
-        (keys ``[s, p, o_id, ekey]``)."""
-        if not keys:
-            return 0
-        from iris_vector_graph.host import host_for
-
-        native = host_for(self.conn).native
-        gname, method = (("^IVG.PropType", "KillPropKeys") if store == "props"
-                         else ("^IVG.QualType", "KillQualKeys"))
-        if not int(native.isDefined(gname, self.graph or "\x00") or 0):
-            return 0
-        killed = 0
-        for i in range(0, len(keys), self.MARKER_KILL_CHUNK):
-            chunk = json.dumps(keys[i : i + self.MARKER_KILL_CHUNK])
-            killed += int(native.classMethodValue("Graph.KG.TypedStore", method, self.graph, chunk) or 0)
+        writes untyped (data-model.md, "Lifecycle"). ``store`` is ``props`` (keys ``[s, key]``) or ``edges`` (keys
+        ``[s, p, o_id, ekey]``)."""
+        killed = self._marker_proc(cursor, "Kill_Stale_Markers", store, keys)
         if killed:
             logger.info("BulkLoader: %d type marker(s) at keys this load inserted were stale and are removed", killed)
         return killed
 
-    def _set_markers(self, marks: List[List]) -> int:
-        """Set spec 266's type markers ``[s, key, letter]`` of the values this load inserted, in a namespace that
-        stores typed values (``^IVG.Typed("on")``), after the stale ones are killed; answers how many were set."""
-        if not marks:
-            return 0
-        from iris_vector_graph.host import host_for
+    def _set_markers(self, cursor, marks: List[List]) -> int:
+        """Set spec 266's type markers ``[s, key, letter]`` of the node values this load inserted, after the stale
+        ones are killed, in a namespace that stores typed values (``^IVG.Typed("on")``; the procedure answers 0
+        elsewhere); answers how many were set."""
+        try:
+            return self._marker_proc(cursor, "Set_Markers", "props", marks)
+        finally:
+            self._drop_floor(cursor, "props")
 
-        native = host_for(self.conn).native
-        if not typed_on(native):
-            return 0
-        n = 0
-        for i in range(0, len(marks), self.MARKER_KILL_CHUNK):
-            chunk = json.dumps(marks[i : i + self.MARKER_KILL_CHUNK])
-            n += int(native.classMethodValue("Graph.KG.TypedStore", "SetPropKeys", self.graph, chunk) or 0)
-        return n
+    def _drop_floor(self, cursor, store: str) -> None:
+        """``Set_Markers(store, graph, '')``: the procedure drops the row-id floor the load's kill recorded, so a later
+        call on this connection needs UPDATE for every key."""
+        cursor.execute(f"SELECT {self.schema}.Set_Markers(?, ?, ?)", [store, self.graph, ""])
+        cursor.fetchone()
 
-    def _set_edge_markers(self, marked: List[Tuple[str, str, str, Dict[str, str]]]) -> None:
+    def _set_edge_markers(self, cursor, marked: List[Tuple[str, str, str, Dict[str, str]]]) -> None:
         """Set spec 266's row marker of each inserted edge ``(s, p, o, {leaf: letter})`` at ekey 0, after the load's
         INSERT: an ambiguous string or a NaN leaf (``typed_kinds.rel_write``). A ``%NOTRIGGER`` insert loses nothing,
         as a new row has no marker (research.md R4, "Coexistence")."""
-        if not marked:
-            return
-        from iris_vector_graph.host import host_for
-
-        native = host_for(self.conn).native
-        for s, p, o, marks in marked:
-            native.classMethodValue("Graph.KG.TypedStore", "SetQualJson", self.graph or "", s, p, o, 0,
-                                    json.dumps(marks))
+        try:
+            self._marker_proc(cursor, "Set_Markers", "edges", [[s, p, o, 0, marks] for s, p, o, marks in marked])
+        finally:
+            self._drop_floor(cursor, "edges")
 
     def _executemany_batched(
         self,
@@ -462,9 +461,9 @@ class BulkLoader:
                     f"INSERT{hint} INTO {self._table('rdf_props')} "
                     "(graph_id, s, \"key\", val) VALUES (?, ?, ?, ?)"
                 )
+                self._kill_stale_markers(cursor, "props", [[nid, k] for _, nid, k, _ in prop_params])
                 n_props = self._executemany_batched(cursor, prop_sql, prop_params, "Props")
-                self._kill_stale_markers("props", [[nid, k] for _, nid, k, _ in prop_params])
-                self._set_markers(marks)
+                self._set_markers(cursor, marks)
             else:
                 logger.info(f"Phase 3: No new properties to load")
         except Exception:
@@ -584,9 +583,9 @@ class BulkLoader:
                 "(graph_id, s, p, o_id, qualifiers) VALUES (?, ?, ?, ?, ?)"
             )
 
+            self._kill_stale_markers(cursor, "edges", [[src, pred, tgt, 0] for _, src, pred, tgt, _ in edge_params])
             n_edges = self._executemany_batched(cursor, sql, edge_params, "Edges")
-            self._kill_stale_markers("edges", [[src, pred, tgt, 0] for _, src, pred, tgt, _ in edge_params])
-            self._set_edge_markers([(src, pred, tgt, marks) for src, pred, tgt, (_q, marks) in deduped if marks])
+            self._set_edge_markers(cursor, [(src, pred, tgt, marks) for src, pred, tgt, (_q, marks) in deduped if marks])
             n_skipped = (len(edges) - len(deduped)) + self._skipped
             self._skipped = n_skipped
         except Exception:
