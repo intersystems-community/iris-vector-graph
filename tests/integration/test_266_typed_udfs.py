@@ -313,10 +313,14 @@ def test_rprop_t_reads_every_json_kind_and_the_4_8_0_spellings(more, leaf):
 #: CY_RPROP_T answers it unmarked, and a comparison and a sort read it as the temporal value, as 4.8.0 did
 #: (test_460_r307_value_matrix_e2e); text that spells no temporal value stays the marked string
 TEMPORAL = ('{"d":"P1D","w":"P14D","t":"PT1H30M","y":"P1Y2M","dt":"2019-12-31","ts":"2020-01-02T03:04:05Z",'
-            '"lt":"2020-01-02T03:04:05","tm":"12:00:00","s":"Pat","p":"P","n":"007","x":"2019-12-31x"}')
+            '"lt":"2020-01-02T03:04:05","tm":"12:00:00","s":"Pat","p":"P","n":"007","x":"2019-12-31x",'
+            '"pa":"Paris","pt":"PT1H","neg":"P-1D","half":"P0.5D","dot":"P.5D","ptn":"PT-1H","pz":"Pz1D"}')
 TEMPORAL_WANT = {"d": "P1D", "w": "P14D", "t": "PT1H30M", "y": "P1Y2M", "dt": "2019-12-31",
                  "ts": "2020-01-02T03:04:05Z", "lt": "2020-01-02T03:04:05", "tm": "12:00:00", "s": MARK + "SPat",
-                 "p": MARK + "SP", "n": MARK + "S007", "x": MARK + "S2019-12-31x"}
+                 "p": MARK + "SP", "n": MARK + "S007", "x": MARK + "S2019-12-31x",
+                 # the 'P' prefilter: only a second character SortKey's duration rule reads ('-', '.', a digit, 'T')
+                 "pa": MARK + "SParis", "pt": "PT1H", "neg": "P-1D", "half": "P0.5D", "dot": "P.5D", "ptn": "PT-1H",
+                 "pz": MARK + "SPz1D"}
 
 
 @pytest.fixture
