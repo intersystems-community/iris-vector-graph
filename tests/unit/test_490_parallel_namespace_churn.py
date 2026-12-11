@@ -262,7 +262,8 @@ def test_a_file_that_rebuilds_its_namespaces_tables_is_serial_and_says_why():
     serial = set(x.serial_files(REPO, [E2E]))
     for rel in ("tests/e2e/test_227_migration.py", "tests/e2e/test_234_multigraph_storage_e2e.py",
                 "tests/e2e/test_upgrade_snapshot_restore_e2e.py", "tests/e2e/test_230_ifind_helper_repair_e2e.py",
-                "tests/e2e/test_235_lazy_fhir_tables_e2e.py", "tests/e2e/test_upgrade_migrate_globals_e2e.py"):
+                "tests/e2e/test_235_lazy_fhir_tables_e2e.py", "tests/e2e/test_upgrade_migrate_globals_e2e.py",
+                "tests/e2e/test_230_embedding_width_isolation.py", "tests/e2e/test_252_drifted_install_e2e.py"):
         assert rel in serial, rel
         assert x.serial_reason(rel, (REPO / rel).read_text(), set()) == x.RESHAPES_NAMESPACE[rel]
     for rel in x.RESHAPES_NAMESPACE:

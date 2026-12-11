@@ -441,6 +441,10 @@ RESHAPES_NAMESPACE = {
         "drops its namespace's FHIR graph tables and runs setup without deploying the classes",
     "tests/e2e/test_upgrade_migrate_globals_e2e.py":
         "kills its namespace's ^KG and writes an old release's layout there for the migration to move",
+    "tests/e2e/test_230_embedding_width_isolation.py":
+        "narrows its namespace's embedding table (rewidth) and relies on a later test to widen it back",
+    "tests/e2e/test_252_drifted_install_e2e.py":
+        "drops its namespace's adjacency index idx_edges_adj and relies on teardown to declare it again",
 }
 
 
