@@ -54,7 +54,11 @@ class _Cursor:
 
 
 class _Native:
-    """The Native API calls setup makes, answered as Community IRIS without the Arno library does."""
+    """The Native API calls setup makes, answered as Community IRIS without the Arno library does. ``globals`` is the
+    namespace's, shared by every handle (``iris.createIRIS`` makes a new one per call): MarkTyped sets
+    ``^IVG.Typed("on")`` as Graph.KG.TypedStore.MarkTyped does, which setup reads back for the engine's switch."""
+
+    globals: dict = {}
 
     def classMethodValue(self, cls, method, *args):
         if (cls, method) == ("%SYSTEM.SYS", "NameSpace"):
@@ -62,6 +66,7 @@ class _Native:
         if (cls, method) == ("Graph.KG.TypedStore", "Sub"):  # spec 266: deployed with the others, and it runs
             return "\x00"
         if (cls, method) == ("Graph.KG.TypedStore", "MarkTyped"):
+            _Native.globals[("^IVG.Typed", "on")] = 1
             return 1
         if (cls, method) == ("Graph.KG.TypedStore", "Deployed"):  # spec 266: typed storage was not on before
             return 0
@@ -73,8 +78,8 @@ class _Native:
         self.classMethodValue(cls, method, *args)
 
     def get(self, *subscripts):
-        """An empty namespace: no global holds anything (spec 262 reads ^IVG.Deploy("schema"))."""
-        return None
+        """An empty namespace but for what MarkTyped set (spec 262 reads ^IVG.Deploy("schema"))."""
+        return _Native.globals.get(subscripts)
 
     def set(self, value, *subscripts):
         pass
@@ -87,6 +92,7 @@ def _deploy(cursor, path, conn=None, force=None, schema=None):
 
 @pytest.fixture
 def run(caplog):
+    _Native.globals = {}
     conn = MagicMock(spec=["cursor", "commit", "rollback", "close"])
     conn.cursor.side_effect = _Cursor
     with patch("iris.createIRIS", lambda c: _Native(), create=False), \
