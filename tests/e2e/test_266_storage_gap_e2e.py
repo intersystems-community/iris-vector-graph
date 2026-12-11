@@ -154,7 +154,8 @@ def test_the_ledger_writes_and_verifies_on_gapped_tables(world):
     w.commit(lambda c: c.set_property(a, "t", 31))
     assert w.node_read(a, "k") == (True, "integer", 30), w.node_read(a, "k")
     assert w.node_read(a, "t") == (True, "integer", 31), w.node_read(a, "t")
-    got = _rows(w, f"MATCH (a)-[r:{REL}]->(b) WHERE a.id = $a RETURN r.k, r.t", {"a": a})
+    # {id: ...} matches node_id: a ledger create_node stores no id property, so WHERE a.id = $a finds none
+    got = _rows(w, f"MATCH (a {{id: $a}})-[r:{REL}]->(b) RETURN r.k, r.t", {"a": a})
     assert got == [[0.5, "1"]], got
     report = w.ledger.verify()
     assert report.ok, report
