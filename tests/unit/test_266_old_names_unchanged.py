@@ -67,6 +67,8 @@ IN_PLACE_266 = {
     "sql:CY_TOSTRING": "a 255+ byte string read as a number (4.8.0 bug)",
     "sql:CY_ARITH": "a 255+ byte string read as a number (4.8.0 bug)",
     "sql:CY_VALUE_TYPE": "a 255+ byte string read as a number (4.8.0 bug)",
+    "sql:CY_LIST_KINDS": "gate: a typed collect()'s '' (\"\\u0000\") unwound as '\\x00'; its \"j\" is \"\" "
+                         "(test_470_unwound_values_e2e, as 4.8.0 answered)",
 }
 
 
