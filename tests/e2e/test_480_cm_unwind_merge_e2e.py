@@ -48,7 +48,8 @@ def _snapshot(e):
         _run(e, "MATCH (m:CMA)-[:R]->(t:CMB) RETURN m.id, t.id, t.q ORDER BY m.id, t.id"),
         _run(e, "MATCH (n:CMB) RETURN n.id, n.q ORDER BY n.id"),
         _run(e, "MATCH (n:CMA) RETURN count(n)"),
-        _run(e, "MATCH ()-[r:R]->() RETURN count(r)"),
+        # this file's own edges only: the namespace is shared, and another file's :R edges are not this test's
+        _run(e, "MATCH (:CMA)-[r:R]->(:CMB) RETURN count(r)"),
     )
 
 
