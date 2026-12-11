@@ -959,12 +959,12 @@ tables`), as such a write fails anyway (the entry below).
 
 - **Symptom:** over the same data on the enterprise test container, 4.9.0 with typed storage on ran a grouping
   (`RETURN n.p, count(*)`) about 11–12% slower than 4.8.0, an `ORDER BY ... LIMIT` about 8% slower, and a relationship
-  `RETURN r.p` about 4% slower. A relationship `RETURN r.p` over 100,000 edges whose property is a string beginning
-  with `P` (`'Pat'`), or an unmarked one beginning with a digit that spells no date or time (`'007'`), runs about 20%
-  slower than over 4.9.0's other values.
+  `RETURN r.p` about 4% slower. A relationship `RETURN r.p` over 100,000 edges whose property is a string with no type
+  marker that begins with a digit and spells no date or time (`'007'`, `'2019-12-31x'`) runs about 20% slower than
+  over 4.9.0's other values.
 - **Cause:** each typed read checks every row's type marker, so a query that reads, sorts or groups many values pays
-  that check once per row. A relationship string beginning with `P` or a digit is also checked for a duration, date or
-  time it may spell.
+  that check once per row. A relationship string with no type marker that begins with a digit is also checked for a
+  date or time it may spell.
 - **Versions:** 4.9.0.
 - **Workaround:** none; the answers are correct. The next release works on the per-row cost.
 - **Check:** time the query on 4.8.0 and on 4.9.0 over the same data.
