@@ -4,8 +4,8 @@
 Graph.KG.rdfprops held 1=s 2=key 3=val 4= 5=graphid 6= 7= 8= 9=valkey, and every CY_TYPED_ID read there stopped
 with <SUBSCRIPT>RowLayout+14 (TypedProps.RowLayout subscripted its slot map by the Value). Here both tables get a gap
 (ADD two columns, DROP the first: an empty slot with a live one after it), then the typed surfaces answer by value
-and kind: Cypher RETURN, WHERE, ORDER BY, the same-text typed SET (PropWrite.SetVal's in-place write), get_node,
-relationship properties, and a ledger commit with its verify.
+and kind: Cypher RETURN, WHERE, ORDER BY, get_node, relationship properties, and a ledger commit with its verify.
+The same-text typed SET (PropWrite.SetVal's in-place write) is refused there, as 4.8.0 refuses it: a strict xfail.
 
 The gap is permanent, so the namespace is the gate's ``gap266`` group's, exclusive:
 
@@ -109,9 +109,11 @@ def test_order_by_sorts_numbers_as_numbers(world):
     assert got == [[9], [10], [100]], got  # as text: 10, 100, 9
 
 
+@pytest.mark.xfail(strict=True, reason="next release: PropWrite.Layout refuses a gapped rdf_props, as 4.8.0 does")
 def test_the_same_text_typed_set_writes_in_place(world):
-    """SET n.p = toInteger(n.p) over the string '30': PropWrite.SetVal writes the integer into val's slot, found by
-    name on the gapped table (it refused any layout but graphid,s,key,val,valkey)."""
+    """SET n.p = toInteger(n.p) over the string '30': PropWrite.SetVal writes the integer into val's slot. It refuses
+    any layout but graphid,s,key,val,valkey (docs/KNOWN_ISSUES.md, "After a column of rdf_props is dropped"); the fix
+    is on branch 266-propwrite-layout-next."""
     w, _ = world
     n = P + "retype"
     assert w.engine.create_node(n, [LABEL], {"p": "30"})

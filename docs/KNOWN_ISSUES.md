@@ -1205,6 +1205,20 @@ idx_edges_s_p`, where tuned statistics give cost 200 and `Read index map Graph_K
 - **Workaround:** size purge windows by that rate (about 25,000 edges a second).
 - **Check:** time a purge and divide by `deleted` in its result.
 
+### After a column of `rdf_props` is dropped, a `SET` that changes only a value's type is refused
+
+- **Symptom:** after `ALTER TABLE Graph_KG.rdf_props DROP COLUMN ...` (any column, one you added included), a Cypher
+  `SET` whose new value has the stored value's text and another type fails with `PropWriteLayout`
+  (`MATCH (n) SET n.p = toInteger(n.p)` over the string `'30'`). Nothing is written. Every other read and write of
+  the table answers as usual.
+- **Cause:** a dropped column leaves an empty slot in the table's storage. The in-place write of a same-text value
+  checks the storage against the five columns IVG creates, in order, and refuses any other layout.
+- **Versions:** 4.8.0 and 4.9.0. Planned for the next release.
+- **Workaround:** write the value through a parameter of another text first, then the one you want, or keep the
+  table's columns as IVG creates them.
+- **Check:** `SELECT LIST(Value) FROM %Dictionary.CompiledStorageDataValue WHERE parent %STARTSWITH 'Graph.KG.rdfprops||'`
+  lists an empty entry.
+
 ### `percentileDisc` answers a float
 
 - **Symptom:** `UNWIND [1, 2, 3, 4] AS x RETURN percentileDisc(x, 0.5)` answers `2.0`; the manuals answer a discrete
