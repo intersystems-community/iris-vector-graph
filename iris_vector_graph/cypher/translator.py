@@ -24090,7 +24090,10 @@ def _list_predicate_sql(expr, context, segment):
         _sentinel_size = max(len(_sentinel_json) + 1, 256)
         source_sql = f"CAST('{_sentinel_json.replace(chr(39), chr(39)+chr(39))}' AS VARCHAR({_sentinel_size}))"
     else:
-        source_sql, _pek_src = _translate_list_source(expr.source, context, segment)
+        # spec 266 (r307 rel any_beside): JSON_TABLE reads this list, so a relationship leaf holding a Cypher-written
+        # NaN or infinity is listed as its stored text, as 4.8.0's list held it (`_jt_nonfinite_text`)
+        with _jt_nonfinite_text(context):
+            source_sql, _pek_src = _translate_list_source(expr.source, context, segment)
         context._list_sources.append(source_sql)  # read back by _expr_list_predicate
     _m_source = _param_mark(context)
     # 4.6.0 R307: JSON_TABLE drops an empty list or map element and reads "" as null; CY_LIST_SRC spells them for it.
@@ -25641,6 +25644,19 @@ def _plain_empty_json(context, on: bool):
         context._plain_empty_json = before
 
 
+@contextlib.contextmanager
+def _jt_nonfinite_text(context):
+    """Translate a list JSON_TABLE reads: a relationship leaf CY_RPJSON_T spells NaN, Infinity or -Infinity (no JSON
+    IRIS parses; the statement failed -400 "3:Parsing error") is listed as its stored text, the JSON string "NAN",
+    "INF" or "-INF", the string 4.8.0's list held. A list RETURN reads keeps the float."""
+    before = getattr(context, "_jt_nonfinite_text", False)
+    context._jt_nonfinite_text = True
+    try:
+        yield
+    finally:
+        context._jt_nonfinite_text = before
+
+
 def _typed_path_leaf_text(expr, context) -> Optional[str]:
     """Spec 266: the JSON text of `x.k` for a loop or UNWIND variable `x` over a typed path's relationship objects (a
     typed walk's, CY_VLP_PATHS_T, or a fixed path's, CY_RPROPS_MAP_T), which hold each leaf with its kind already:
@@ -25668,6 +25684,9 @@ def _list_element_text_plain(expr, sql, context=None) -> Optional[str]:
         sql = _rel_prop_scalar_read(sql)
         # spec 266: on a typed translation the leaf's JSON with its kind (a string a marker says is a string stays one)
         typed = _typed_rel_leaf_sql(sql, context, "CY_RPJSON_T", "'null'")
+        if typed and getattr(context, "_jt_nonfinite_text", False):
+            typed = (f"CASE {typed} WHEN 'NaN' THEN '\"NAN\"' WHEN 'Infinity' THEN '\"INF\"' "
+                     f"WHEN '-Infinity' THEN '\"-INF\"' ELSE {typed} END")
         return _empty_as_iris_empty(typed, context) if typed else _json_leaf_text(sql)
     if context is not None and _is_property_read(expr) and "?" not in sql and (
         "rdf_props" in sql or re.fullmatch(r"(%EXACT\()?p\d+\.val\)?", sql.strip())

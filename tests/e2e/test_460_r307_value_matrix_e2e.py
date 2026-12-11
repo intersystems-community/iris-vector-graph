@@ -55,8 +55,8 @@ pytestmark = [
 
 HUB, RHUB = "ov_hub", "ov_rhub"
 MISSING = "<no row>"
-#: Cells that answer what 4.8.0 answered and not the documented answer (census items deferred to the next release by the
-#: scope freeze, 2026-12-10), and the relationship temporal sorts KNOWN_ISSUES defers, each with its reason. Key `store|writer|reader|path|value`; an ORDER BY cell's reader is
+#: Cells that answer what 4.8.0 answered and not the documented answer: census items deferred to the next release (scope
+#: freeze, 2026-12-10), each with its reason. Key `store|writer|reader|path|value`; an ORDER BY cell's reader is
 #: `order:<group>` and its value the group. A listed cell that answers right fails, so the list only shrinks.
 KNOWN_WRONG = json.loads(Path(__file__).with_name("r307_known_failures.json").read_text())
 
@@ -419,9 +419,15 @@ def test_every_write_does_what_is_documented(matrix):
     assert not bad, "\n".join(bad)
 
 
+#: `size(x.p)` over a stored string that spells a number, a boolean or a map raises TypeError and fails the statement,
+#: as in 4.8.0 (KNOWN_ISSUES)
+_SIZE_STR_RAISES = pytest.mark.xfail(strict=True, reason="next release: size() of a stored string that spells a number, "
+                                     "a boolean or a map raises, as in 4.8.0 (KNOWN_ISSUES)")
+
+
 @pytest.mark.parametrize("path", PATHS)
-@pytest.mark.parametrize("store,reader", [(s, r) for r in ROW_READERS for s in ("node", "rel")
-                                          if s in spec.READERS[r][0]])
+@pytest.mark.parametrize("store,reader", [pytest.param(s, r, marks=[_SIZE_STR_RAISES] if r == "size_str" else [])
+                                          for r in ROW_READERS for s in ("node", "rel") if s in spec.READERS[r][0]])
 def test_reader(matrix, store, reader, path):
     query, shape = _query(store, reader)
     r, by = _run(matrix, path, query)

@@ -309,6 +309,41 @@ def test_rprop_t_reads_every_json_kind_and_the_4_8_0_spellings(more, leaf):
     _same(_decoded(got), MORE_WANT[leaf])
 
 
+#: R6: a temporal value's leaf is its ISO 8601 text with no marker, the same bytes as a string that spells it, so
+#: CY_RPROP_T answers it unmarked, and a comparison and a sort read it as the temporal value, as 4.8.0 did
+#: (test_460_r307_value_matrix_e2e); text that spells no temporal value stays the marked string
+TEMPORAL = ('{"d":"P1D","w":"P14D","t":"PT1H30M","y":"P1Y2M","dt":"2019-12-31","ts":"2020-01-02T03:04:05Z",'
+            '"lt":"2020-01-02T03:04:05","tm":"12:00:00","s":"Pat","p":"P","n":"007","x":"2019-12-31x",'
+            '"pa":"Paris","pt":"PT1H","neg":"P-1D","half":"P0.5D","dot":"P.5D","ptn":"PT-1H","pz":"Pz1D"}')
+TEMPORAL_WANT = {"d": "P1D", "w": "P14D", "t": "PT1H30M", "y": "P1Y2M", "dt": "2019-12-31",
+                 "ts": "2020-01-02T03:04:05Z", "lt": "2020-01-02T03:04:05", "tm": "12:00:00", "s": MARK + "SPat",
+                 "p": MARK + "SP", "n": MARK + "S007", "x": MARK + "S2019-12-31x",
+                 # the 'P' prefilter: only a second character SortKey's duration rule reads ('-', '.', a digit, 'T')
+                 "pa": MARK + "SParis", "pt": "PT1H", "neg": "P-1D", "half": "P0.5D", "dot": "P.5D", "ptn": "PT-1H",
+                 "pz": MARK + "SPz1D"}
+
+
+@pytest.fixture
+def temporal(world):
+    cur = world["cur"]
+    cur.execute("INSERT INTO Graph_KG.rdf_edges (graph_id, s, p, o_id, qualifiers) VALUES (?, ?, ?, ?, ?)",
+                ["", world["b"], "RT", world["a"], TEMPORAL])
+    world["conn"].commit()
+    try:
+        yield world
+    finally:
+        cur.execute("DELETE FROM Graph_KG.rdf_edges WHERE s = ?", [world["b"]])
+        world["conn"].commit()
+
+
+@pytest.mark.parametrize("leaf", sorted(TEMPORAL_WANT))
+def test_rprop_t_answers_a_temporal_value_s_text_unmarked(temporal, leaf):
+    got = _one(temporal["cur"], "SELECT Graph_KG.CY_RPROP_T(qualifiers, graph_id, s, p, o_id, ekey, ?) "
+               "FROM Graph_KG.rdf_edges WHERE graph_id = ? AND s = ? AND p = 'RT'", [leaf, "", temporal["b"]])
+    assert got == TEMPORAL_WANT[leaf]
+    assert read_prop_value(got) == got.replace(MARK + "S", "", 1)  # RETURN r.p answers the text, as before
+
+
 def _rpjson_t(w, leaf, g="", s=None):
     return _one(w["cur"], "SELECT Graph_KG.CY_RPJSON_T(qualifiers, graph_id, s, p, o_id, ekey, ?) FROM Graph_KG.rdf_edges "
                 "WHERE graph_id = ? AND s = ?", [leaf, g, s or w["a"]])

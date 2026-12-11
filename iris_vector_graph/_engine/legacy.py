@@ -315,14 +315,15 @@ _DICTIONARY_PROBES = ("##class(Graph.KG.Adjacency).Indexed()",)
 #: %Prepare or fetch is SQLCODE -99). The dictionary class answers only whether a method is compiled. The privilege
 #: check, Graph.KG.SqlPrivilege, reads no global (tests/unit/test_460_r280_sql_readers_check_select.py). Spec 266's
 #: typed comparison, Graph.KG.Cypher.TypedCmp, compares its two operands and reads no global; the classes it names are
-#: read-path functions' or Graph.KG.Cypher.SortKey, CY_SORT_KEY's body as a class (tests/unit/test_266_typed_cmp.py).
+#: read-path functions' or Graph.KG.Cypher.SortKey, CY_SORT_KEY's body as a class, which names no global and no class
+#: but the dynamic array (tests/unit/test_266_typed_cmp.py); CY_RPROP_T names it to tell a temporal value's text.
 #: The classes of PURE_CLASSES answer from their arguments alone (tests/unit/test_266_typed_set_pure.py reads their
 #: sources).
 PURE_CLASSES = frozenset({"Graph.KG.Cypher.TypedSet"})
 _WITHIN_PRIVILEGES = frozenset({
     "%Library.DynamicArray", "%Library.DynamicObject", "%DynamicArray", "%DynamicObject", "%Regex.Matcher",
     "%Exception.General", "%Exception.StatusException", "%Exception.SQL", "%SQL.Statement",
-    "%Dictionary.CompiledMethod", "Graph.KG.SqlPrivilege", "Graph.KG.Cypher.TypedCmp",
+    "%Dictionary.CompiledMethod", "Graph.KG.SqlPrivilege", "Graph.KG.Cypher.TypedCmp", "Graph.KG.Cypher.SortKey",
 }) | PURE_CLASSES
 _CLASS_REF = re.compile(r"##class\(([%\w.]+)\)")
 #: A global named (`^KG(`, `^||x`), and indirection (`@name@(...)`, `@name`), which can read any global and is looked
