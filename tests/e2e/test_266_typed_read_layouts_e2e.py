@@ -254,3 +254,42 @@ def test_the_layout_is_kept_per_namespace_and_table(world):
     assert f"{NS}|Graph_KG.rdf_props|1,2,3,4" in got, out
     assert f"{LEGACY_NS}|Graph_KG.rdf_props|4,1,2,3" in got, out
     assert f"{NS}|RAG.rdf_props|4,1,2,3" in got, out
+
+
+def test_a_dropped_column_leaves_the_layout_readable(world):
+    """ALTER TABLE ... DROP COLUMN leaves the column's storage slot with an empty Value. The readers still answer,
+    from the slots the other columns keep (seq-gw1: <SUBSCRIPT>RowLayout+14 on every CY_TYPED_ID call after a test
+    dropped val_key). tests/unit/test_266_row_layout_empty_slot.py holds the guard."""
+    conn, _ = world["conns"][NS]
+    cur = conn.cursor()
+    schema, node = "IVGDROP", TAG + ":dropped"
+    if _table_exists(cur, schema):
+        pytest.fail(f"{NS} already has an {schema}.rdf_props")
+    try:
+        create, add_graph = _legacy_ddl(schema)
+        cur.execute(create)
+        cur.execute(f"ALTER TABLE {schema}.rdf_props ADD dropme VARCHAR(64)")
+        cur.execute(add_graph)
+        cur.execute(f"ALTER TABLE {schema}.rdf_props DROP COLUMN dropme")
+        _install_readers(cur, schema)
+        conn.commit()
+        order = _storage_order(cur, schema)
+        assert "" in order and "dropme" not in order, order  # the premise: an empty slot
+        cur.execute(f'INSERT INTO {schema}.rdf_props (s, "key", val, graph_id) VALUES (?, ?, ?, ?)',
+                    [node, "i_30", 30, ""])
+        conn.commit()
+        cur.execute(f'SELECT "key", {schema}.CY_TYPED_ID(%ID) FROM {schema}.rdf_props WHERE s = ?', [node])
+        assert dict(cur.fetchall()) == {"i_30": MARK + "N30"}
+        slots = order.index("graphid") + 1, order.index("s") + 1, order.index("key") + 1, order.index("val") + 1
+        import iris
+
+        layout = iris.createIRIS(conn).classMethodValue("Graph.KG.Cypher.TypedProps", "RowLayoutText",
+                                                        f"{schema}.rdf_props")
+        assert layout.split("|")[1:] == [str(s) for s in slots], (layout, order)
+    finally:
+        conn.rollback()
+        if _table_exists(cur, schema):
+            for name in READERS:
+                cur.execute(f"DROP FUNCTION {schema}.{name}")
+            cur.execute(f"DROP TABLE {schema}.rdf_props")
+        conn.commit()
