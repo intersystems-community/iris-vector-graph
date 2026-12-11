@@ -161,6 +161,15 @@ def _calls(engine, conn) -> dict:
         assert level == base + 1
         assert int(_one(conn, f"SELECT {s}Txn_End(?)", [level])) == base
 
+    def markers():
+        # spec 266 B4-tight (Graph.KG.SqlProcs, BulkLoader's SQL-only marker path): a kill at a key whose row is live
+        # kills nothing (the seed's n1 -knows-> n2 and n1's name), and Set_Markers with no JSON drops the load floor
+        # the kill recorded; each answers 0
+        assert int(_one(conn, f"SELECT {s}Kill_Stale_Markers(?, ?, ?)", ["edges", "", '[["n1", "knows", "n2", 0]]'])) == 0
+        assert int(_one(conn, f"SELECT {s}Kill_Stale_Markers(?, ?, ?)", ["props", "", '[["n1", "name"]]'])) == 0
+        assert int(_one(conn, f"SELECT {s}Set_Markers(?, ?, ?)", ["edges", "", ""])) == 0
+        assert int(_one(conn, f"SELECT {s}Set_Markers(?, ?, ?)", ["props", "", ""])) == 0
+
     def dijkstra():
         got = json.loads(_one(conn, f"SELECT {s}DijkstraPath(?, ?)", ["n1", "n3"]))
         text = json.dumps(got)
@@ -207,6 +216,9 @@ def _calls(engine, conn) -> dict:
         # 4.7.0 row 35 (421566c5) added it: Cypher's typed write of rdf_props.val. Another text than the stored one is
         # the UPDATE's own write, so it answers the new value and writes nothing (Graph.KG.PropWrite.SetVal)
         "Prop_Set": eq("Prop_Set(?, ?, ?)", ["1", "30", "31"], "31"),
+        # 4.9.0 spec 266 B4-tight: BulkLoader's type markers through SQL; one round trip calls both
+        "Kill_Stale_Markers": markers,
+        "Set_Markers": markers,
     }
 
 
