@@ -435,6 +435,12 @@ RESHAPES_NAMESPACE = {
         "its pre-234 downgrade drops rdf_edges' ekey and triggers and turns typed storage off",
     "tests/e2e/test_upgrade_snapshot_restore_e2e.py":
         "sets its namespace up at an old release's embedding width (rewidth) and restores that release's archive",
+    "tests/e2e/test_230_ifind_helper_repair_e2e.py":
+        "recompiles the Graph.KG package (CompilePackage ck-d), which drops kg_RRF_FUSE until it is declared again",
+    "tests/e2e/test_235_lazy_fhir_tables_e2e.py":
+        "drops its namespace's FHIR graph tables and runs setup without deploying the classes",
+    "tests/e2e/test_upgrade_migrate_globals_e2e.py":
+        "kills its namespace's ^KG and writes an old release's layout there for the migration to move",
 }
 
 
