@@ -397,17 +397,17 @@ matches, until it is written again, and `q2`'s `'.95'` no longer matches.
 ### A relationship NaN or infinity reads as the text `'NAN'` in some expressions
 
 - **Symptom:** a relationship property holding NaN or an infinity reads back as the float from `RETURN r.w`, but
-  `min(r.w)`, `max(r.w)`, `toString(r.w)`, `r.w + 1`, a variable-length path's `[x IN relationships(p) | x.w]` and a
-  list comprehension answer the text `'NAN'` (`'INF'`, `'-INF'`), and `any(e IN [r.w] WHERE ...)` fails with
-  SQLCODE -400.
+  `min(r.w)`, `max(r.w)`, `toString(r.w)`, `r.w + 1`, a variable-length path's `[x IN relationships(p) | x.w]`, a
+  list comprehension and the element `e` of `any(e IN [r.w] WHERE ...)` answer the text `'NAN'` (`'INF'`, `'-INF'`).
 - **Cause:** the value is stored as the JSON string `"NAN"`, `"INF"` or `"-INF"` with a float marker, and those
   readers read the text. The writers that store one: `set_edge_weight(a, p, b, float("nan"))`,
   `BulkLoader.load_edges` and a Cypher `SET r.w = 0.0 / 0`. `create_edge`, `store_edge`, `bulk_create_edges`,
   `load_networkx` and the NDJSON import of a bare `NaN` refuse such a value with `ValueError`, as 4.8.0 did.
   `create_edge_temporal` refuses a NaN or minus-infinity weight and a NaN or infinite attribute; a weight of
   infinity is stored on the relationship row as `0`.
-- **Versions:** 4.9.0. 4.8.0 stored `set_edge_weight`'s and Cypher's the same way, and `BulkLoader.load_edges` wrote
-  the invalid JSON token `NaN`, which failed every read of the row.
+- **Versions:** 4.9.0. 4.8.0 stored `set_edge_weight`'s and Cypher's the same way and read them as the lower-case
+  text `'nan'` (`'inf'`, `'-inf'`) in the same expressions, and `BulkLoader.load_edges` wrote the invalid JSON token
+  `NaN`, which failed every read of the row. Planned for the next release.
 - **Workaround:** keep NaN and the infinities out of relationship properties (store null, or a flag beside the
   number), or read the value on its own (`RETURN r.w`).
 - **Check:** after `set_edge_weight("a", "R", "b", float("nan"))`, `MATCH ({id: 'a'})-[r:R]->() RETURN toString(r.weight)`
@@ -959,9 +959,12 @@ tables`), as such a write fails anyway (the entry below).
 
 - **Symptom:** over the same data on the enterprise test container, 4.9.0 with typed storage on ran a grouping
   (`RETURN n.p, count(*)`) about 11–12% slower than 4.8.0, an `ORDER BY ... LIMIT` about 8% slower, and a relationship
-  `RETURN r.p` about 4% slower.
+  `RETURN r.p` about 4% slower. A relationship `RETURN r.p` over 100,000 edges whose property is a string beginning
+  with `P` (`'Pat'`), or an unmarked one beginning with a digit that spells no date or time (`'007'`), runs about 20%
+  slower than over 4.9.0's other values.
 - **Cause:** each typed read checks every row's type marker, so a query that reads, sorts or groups many values pays
-  that check once per row.
+  that check once per row. A relationship string beginning with `P` or a digit is also checked for a duration, date or
+  time it may spell.
 - **Versions:** 4.9.0.
 - **Workaround:** none; the answers are correct. The next release works on the per-row cost.
 - **Check:** time the query on 4.8.0 and on 4.9.0 over the same data.
