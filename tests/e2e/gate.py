@@ -145,6 +145,9 @@ GROUPS: Dict[str, Group] = {
     # spec 266 gate R (seq-gw1): typed reads and writes on rdf_props and rdf_edges with a storage gap a dropped column
     # leaves (tests/e2e/test_266_storage_gap_e2e.py); the gap is permanent, so exclusive
     "gap266": Group("IVG_R266_GAP_NS", "266GP", "graph_kg", exclusive=True),
+    # 4.6.0 R184 (tests/e2e/test_460_r184_default_graph_scope_e2e.py) empties its namespace first (EraseAll): in the
+    # shared primary namespace that wiped other files' data, so it has one of its own (seq-gw1, 4.9.0)
+    "r184": Group("IVG_R184_NS", "184", "graph_kg", exclusive=True),
     # 4.8.0: setup with no embedding_dimension keeps the width (tests/e2e/test_480_setup_keeps_width_e2e.py, which
     # makes and drops its namespace)
     "llx480w": Group("IVG_NS_IVG470LXW", "LXW", "name"),
