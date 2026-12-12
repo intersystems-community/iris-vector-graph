@@ -109,6 +109,15 @@ EXEMPT_CLASSES = {
 }
 
 
+#: 4.8.0 names 4.9.0 deletes as a security fix, not a typed-storage change: Graph.KG.Snapshot's server-file and
+#: global-export helpers took any path, ran $System.OBJ.Load and were callable with the graph_reader role; nothing in
+#: IVG called them (tests/unit/test_490_snapshot_no_file_api.py).
+REMOVED_490_SECURITY = {
+    f"method:Graph.KG.Snapshot.{m}"
+    for m in ("ExportGlobals", "ImportGlobals", "ReadFileChunk", "WriteFileChunk", "GetFileSize", "DeleteDir", "FileExists")
+}
+
+
 
 def _exempt(name: str) -> bool:
     if name in IN_PLACE_266:
@@ -119,7 +128,7 @@ def _exempt(name: str) -> bool:
 def test_every_480_name_keeps_its_body():
     changed = {}
     for name, fps in AT_480.items():
-        if _exempt(name):
+        if _exempt(name) or name in REMOVED_490_SECURITY:
             continue
         now = CURRENT.get(name)
         allowed = BEFORE_266[name] if name in BEFORE_266 else fps
@@ -129,6 +138,11 @@ def test_every_480_name_keeps_its_body():
         "FR-026: these 4.8.0 names changed; put typed behaviour behind a new name (a 4.8.0 initialize_schema() "
         f"puts the 4.8.0 body back): {changed}"
     )
+
+
+def test_the_security_removals_are_480_names_that_are_gone():
+    assert REMOVED_490_SECURITY <= set(AT_480)
+    assert not any(CURRENT.get(name) for name in REMOVED_490_SECURITY)
 
 
 def test_each_name_changed_in_place_is_a_480_name_that_changed():

@@ -1,13 +1,13 @@
-"""Line coverage for Graph.KG.Snapshot: the server-side file and global-export helpers.
+"""Graph.KG.Snapshot, deployed, answers none of the server-file and global-export helpers 4.8.0 had (4.9.0 fix).
 
-The helpers work on the IRIS host's own filesystem, so every path lives under a unique
-directory in /tmp inside the container, removed at the end. The exported global is a
-throwaway ^IVGSnapTest.
+Those methods took any path on the IRIS host and ran $System.OBJ.Load, and a graph_reader user could call them over
+the Native API. After ``initialize_schema()`` the compiled class has only the vector-global methods, so each old name
+raises; the vector-global read still answers. The probe file lives under a unique directory in the container's /tmp
+and is never created by IVG.
 """
 
 from __future__ import annotations
 
-import json
 import uuid
 
 import pytest
@@ -15,71 +15,37 @@ import pytest
 from iris_vector_graph.engine import IRISGraphEngine
 
 SN = "Graph.KG.Snapshot"
+REMOVED = {
+    "ReadFileChunk": ("/tmp/ivg_snap_{u}/a.txt",),
+    "WriteFileChunk": ("/tmp/ivg_snap_{u}/a.txt", "x"),
+    "GetFileSize": ("/tmp/ivg_snap_{u}/a.txt",),
+    "FileExists": ("/tmp/ivg_snap_{u}/a.txt",),
+    "DeleteDir": ("/tmp/ivg_snap_{u}/",),
+    "ExportGlobals": ("/tmp/ivg_snap_{u}/", "[]"),
+    "ImportGlobals": ("/tmp/ivg_snap_{u}/",),
+}
 
 
 @pytest.fixture
-def snap(iris_connection):
+def native(iris_connection):
     eng = IRISGraphEngine(iris_connection, embedding_dimension=768)
     eng.initialize_schema()
-    obj = eng._store._iris_obj()
-    root = f"/tmp/ivg_snap_{uuid.uuid4().hex[:8]}/"
-
-    class Handle:
-        dir = root
-
-        def value(self, method, *args):
-            out = obj.classMethodValue(SN, method, *args)
-            return "" if out is None else out
-
-        def void(self, method, *args):
-            obj.classMethodVoid(SN, method, *args)
-
-    yield Handle()
-    obj.kill("IVGSnapTest")
-    obj.classMethodValue(SN, "DeleteDir", root)
+    return eng._store._iris_obj()
 
 
-def test_file_exists_and_size_follow_a_written_file(snap):
-    path = snap.dir + "a.txt"
-    snap.value("ExportGlobals", snap.dir, "[]")  # creates the directory chain
-    assert snap.value("FileExists", path) == 0
-    snap.void("WriteFileChunk", path, "hello")
-    assert snap.value("FileExists", path) == 1
-    assert snap.value("GetFileSize", path) == 5
+@pytest.mark.parametrize("method", sorted(REMOVED))
+def test_a_removed_helper_is_not_callable(native, method):
+    u = uuid.uuid4().hex[:8]
+    args = tuple(a.format(u=u) for a in REMOVED[method])
+    with pytest.raises(Exception, match=r"(?i)method does not exist|METHOD DOES NOT EXIST"):
+        native.classMethodValue(SN, method, *args)
 
 
-def test_chunks_append_and_read_back_from_an_offset(snap):
-    path = snap.dir + "b.txt"
-    snap.value("ExportGlobals", snap.dir, "[]")  # creates the directory chain
-    snap.void("WriteFileChunk", path, "abcdef")
-    snap.void("WriteFileChunk", path, "ghi", 1)
-    assert snap.value("ReadFileChunk", path) == "abcdefghi"
-    assert snap.value("ReadFileChunk", path, 3, 4) == "defg"
-    # a plain write rewinds and replaces what was there
-    snap.void("WriteFileChunk", path, "Z")
-    assert snap.value("ReadFileChunk", path).startswith("Z")
+def test_the_vector_global_read_still_answers(native):
+    # a node with no value answers "" (save_snapshot's NodeValueJSON), not an error
+    assert native.classMethodValue(SN, "NodeValueJSON", "^VecIdx", '["ivg-no-such-index-' + uuid.uuid4().hex + '"]') in ("", None)
 
 
-def test_export_then_import_round_trips_a_global(snap, iris_connection):
-    obj = IRISGraphEngine(iris_connection, embedding_dimension=768)._store._iris_obj()
-    obj.set("v1", "IVGSnapTest", "a")
-    obj.set("v2", "IVGSnapTest", "b", 1)
-    exported = json.loads(snap.value("ExportGlobals", snap.dir, json.dumps([{"name": "IVGSnapTest"}, {"name": ""}])))
-    assert exported == [snap.dir + "IVGSnapTest.gof"]
-    assert snap.value("FileExists", exported[0]) == 1
-    obj.kill("IVGSnapTest")
-    assert json.loads(snap.value("ImportGlobals", snap.dir)) == {"imported": 1}
-    assert obj.get("IVGSnapTest", "a") == "v1"
-    assert obj.get("IVGSnapTest", "b", 1) == "v2"
-
-
-def test_import_from_an_empty_directory_imports_nothing(snap):
-    snap.value("ExportGlobals", snap.dir, "[]")
-    assert json.loads(snap.value("ImportGlobals", snap.dir)) == {"imported": 0}
-
-
-def test_delete_dir_removes_the_tree(snap):
-    snap.value("ExportGlobals", snap.dir, "[]")
-    snap.void("WriteFileChunk", snap.dir + "c.txt", "x")
-    assert snap.value("DeleteDir", snap.dir) == 1
-    assert snap.value("FileExists", snap.dir + "c.txt") == 0
+def test_the_vector_global_read_refuses_another_global(native):
+    with pytest.raises(Exception, match="not a vector-index global"):
+        native.classMethodValue(SN, "NodeValueJSON", "^IVG.Ledger", '["x"]')
