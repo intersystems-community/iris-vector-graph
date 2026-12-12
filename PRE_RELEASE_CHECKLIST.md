@@ -252,6 +252,37 @@ gh release create v$V --title "v$V" --notes-file ~/ivg-notes-$V.md
 
 ## Sign-off
 
+### 4.9.0 — typed storage, a Snapshot class with no server-file access, iFind opt-in, vector search filters (2026-12-12)
+
+Minor release on local branch `release-4.9.0`, 410 commits after 4.8.0's tag (`cebdc3c6`). `origin/main` (`3b25a146`)
+is an ancestor, so main fast-forwards. Scope, from Tom: spec 266 typed storage (2026-12-06), the 4.9.0 short list and
+regressions with performance accepted (scope freeze, 2026-12-10), and the `Graph.KG.Snapshot` security fix as an
+exception (2026-12-12). Twenty-two `.cls` files changed, eleven of them new (`Cypher.TypedCmp`, `TypedProps`,
+`TypedSet`, `TypedAdmin`, `TypedLedger`, `TypedLedgerApply`, `TypedLedgerGenesis`, `TypedLedgerRedact`,
+`TypedNodeWrite`, `TypedPropWrite`, `TypedStore`); every namespace needs `initialize_schema()` once after upgrading.
+
+| Gate                                                    | Commit     | Result                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ------------------------------------------------------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `scripts/ci-parity.sh` (Mac Studio)                     | `63aa2a84` | passed: unit 32,251 passed, 0 failed on each of the three Python/driver pairings (3.12 + 5.4.0, 3.12 + 5.4.1, 3.13 fresh install), docs 196, doc runs 16, installed inventory 21, xdist namespace check, driver matrix, wheel (75 `Graph.KG` classes). `5cf20230` after it changes only `pyproject.toml` and `CHANGELOG.md`                                                                                                                                                                                      |
+| Full E2E, `IVG_GATE=1`, no `IVG_NAMESPACE` (Mac Studio) | `5cf20230` | 62,884 passed, 0 failed, 242 errors in one run of 1 h 47 min (parallel phase 61,686 passed, 44 skipped, 2,281 xfailed; crosstype 4 slices × 35 passed, none of 3,084 case runs disagrees; serial phase 1,058 passed, 16 skipped). The errors are the five environment-dependent files of the 4.8.0 sign-off, same counts: `test_460_r314_call_yield_values_e2e` 211, `test_460_f84_failed_read_surfaces_e2e` 4, `test_embedded_wgproto_e2e` 17, `test_262_alt_schema_fhir` 6, `test_470_ppr_old_namespace_e2e` 4 |
+| TCK, both drivers (5.4.0, 5.4.1)                        | `5cf20230` | 3896 / 3896 eligible on each (1 ignored upstream), 0 failed, 0 skipped by the harness                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| Snapshot fix, live (Mac Studio)                         | `68d07a49` | before: `FileExists("/etc/hosts")` answered 1 on a namespace with 4.8.0's classes; after: `<METHOD DOES NOT EXIST>` for all seven removed methods, `NodeValueJSON` answers and refuses `^IVG.Ledger` (9 passed); snapshot e2e files and the vector-values unit test 172 passed                                                                                                                                                                                                                                   |
+| Benchmark SQL hashes                                    | `68d07a49` | identical to the spec 266 baseline (`hash-e9909719`); performance accepted by Tom on 2026-12-10                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `ruff check`, files changed since 4.8.0                 | `5cf20230` | modified files (136): 152 findings against 154 on the same files at 4.8.0; added files (212): 2 unused imports, both in spec contract stubs                                                                                                                                                                                                                                                                                                                                                                      |
+
+The doc-run harness's namespace `IVG460DOC` held 4.8.0's classes, so the first ci-parity run refused it ("not an
+install of this checkout"); it was reinstalled in place and its baseline recorded again from an empty graph (the old
+baseline is kept beside it). The same run lacked `uv` on PATH for the wheel tests.
+
+Not run for 4.9.0: §2b ObjectScript line coverage (22 classes changed), §3 Python coverage, §4 benchmarks A/B against
+4.8.0 (the SQL hash check stands in for the read path), §8c cold read of the user docs, the integration tests.
+
+Decisions: typed storage ships in 4.9.0 (Tom, 2026-12-06); scope freeze with performance accepted, spec 266 US6
+deferred (2026-12-10); the Snapshot server-file methods are removed in 4.9.0 as a security exception (2026-12-12).
+
+§9: Tom (2026-12-12): version bump and CHANGELOG, sign-off, gate 3 again, then push and check CI. CHANGELOG dated
+2026-12-12 (`5cf20230`). Pushed as branch `release-4.9.0` for GitHub CI and Quickstart. Tag, PyPI and GitHub release wait for Tom.
+
 ### 4.8.0 — version control for graphs, and every tier of the Cypher findings (2026-12-05)
 
 Minor release on local branch `release-4.8.0`, 260 commits after 4.7.2's tag (`dffe4fe7`). `origin/main` (`fd9a0bd4`)
