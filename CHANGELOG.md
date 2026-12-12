@@ -4,6 +4,19 @@
 
 ### Unreleased (4.9.0)
 
+**Security: `Graph.KG.Snapshot` no longer reads, writes or deletes server files**
+
+- **The class's file and global-export helpers are removed.** `ReadFileChunk`, `WriteFileChunk`, `GetFileSize`,
+  `FileExists` and `DeleteDir` took any path on the IRIS host, `ExportGlobals` exported any global to any directory,
+  and `ImportGlobals` ran `$System.OBJ.Load` over every `.gof` file in any directory. A user holding only the
+  `graph_reader` role (which carries `%Native_ClassExecution`) could call them over the Native API, and so read, write
+  or delete any file the IRIS process can reach, or load code into the namespace. Nothing in IVG called them:
+  `save_snapshot` and `restore_snapshot` use only `NodeValueJSON` and `SetNodeJSON`, which read and write the
+  vector-index globals `^IVF`, `^PLAID` and `^VecIdx` and refuse any other. Run `initialize_schema()` once in each
+  namespace: until then the compiled class keeps the old methods. Code that called these methods directly must read
+  and write files on its own side. Reported by an outside review of 4.7.0 (F-C1803); present in every release since
+  the class was added.
+
 **Changed: property values are stored with their type (spec 266)**
 
 Run `initialize_schema()` once in each namespace; [Upgrading, To 4.9.0](docs/migration/upgrading-from-older-releases.md#to-490-typed-storage)
