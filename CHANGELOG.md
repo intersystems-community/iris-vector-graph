@@ -2,7 +2,14 @@
 
 # Changelog
 
-### Unreleased (4.9.0)
+### v4.9.0 (2026-12-12)
+
+Stores every property value with its type, so a value reads back as it was written: a stored string that spells
+`true`, a list or a number reads as a string, and a relationship's number is a number whichever write path stored it,
+the ledger included. It also removes `Graph.KG.Snapshot`'s server-file helpers (a security fix, below), makes the
+iFind index on property values opt-in, adds property and node-id filters to vector search, and fixes a list of Cypher
+wrong answers. Twenty-two ObjectScript classes changed, eleven of them new: run `initialize_schema()` once in each
+namespace after you upgrade ([Upgrading, To 4.9.0](docs/migration/upgrading-from-older-releases.md#to-490-typed-storage)).
 
 **Security: `Graph.KG.Snapshot` no longer reads, writes or deletes server files**
 
